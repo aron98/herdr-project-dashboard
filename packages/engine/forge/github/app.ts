@@ -13,6 +13,7 @@
  * token, anywhere.
  */
 import { createPrivateKey, type KeyObject, sign } from "node:crypto";
+import { ForgeError } from "../types.ts";
 import { type GitHubRepo, repoName } from "./remote.ts";
 
 /** GitHub's REST API. */
@@ -98,18 +99,18 @@ export function describePermission(permission: Pick<Permission, "label" | "level
 }
 
 /** An answer of GitHub's that isn't a success, or no answer. */
-export class GitHubError extends Error {
+export class GitHubError extends ForgeError {
   constructor(
     message: string,
     /** The HTTP status; 0 without an answer. */
-    readonly status: number,
+    status: number,
     /**
      * When GitHub's rate limit refused the call: the time to send nothing
      * until (its `Retry-After`, else the budget's reset, §8.5).
      */
-    readonly waitUntil?: Date,
+    waitUntil?: Date,
   ) {
-    super(message);
+    super(message, status, waitUntil);
     this.name = "GitHubError";
   }
 }

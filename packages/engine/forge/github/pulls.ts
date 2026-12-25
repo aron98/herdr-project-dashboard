@@ -6,50 +6,17 @@
  * hasn't (marking ready, auto-merge) and for the poll, which reads every
  * followed pull request of a repository in one request.
  */
-import type { MergeMethod, PrState } from "@herdr-board/core";
+import type { MergeMethod } from "@herdr-board/core";
+import type {
+  AutoMergeOutcome,
+  ForgePulls,
+  PullCheck,
+  PullRequest,
+  PullReview,
+  RateLimit,
+} from "../types.ts";
 import { type GitHubApp, GitHubError } from "./app.ts";
 import { type GitHubRepo, repoName } from "./remote.ts";
-
-/** A pull request as the engine reads it. */
-export interface PullRequest {
-  number: number;
-  url: string;
-  /** GitHub's GraphQL node id. */
-  id: string;
-  state: PrState;
-  draft: boolean;
-  merged_at: string | null;
-  closed_at: string | null;
-  /** Its head commit. */
-  head: string;
-  /** The parents of its head commit, first parent first (the poll's only). */
-  parents?: string[];
-  auto_merge: boolean;
-  /** `MERGEABLE`, `CONFLICTING` or `UNKNOWN` (the poll's only). */
-  mergeable?: string;
-  /** GitHub's `mergeStateStatus`: `CLEAN`, `BLOCKED`, `BEHIND`, `DIRTY`, … (the poll's only). */
-  merge_state?: string;
-  /** The rollup of the checks at its head (`SUCCESS`, `FAILURE`, `PENDING`, …), `null` without any. */
-  checks?: string | null;
-  /** Its base branch and that branch's head commit (the poll's only). */
-  base?: string;
-  base_sha?: string;
-}
-
-/** A check at a pull request's head (§8.5). */
-export interface PullCheck {
-  name: string;
-  /** Whether the base branch's rules require it. */
-  required: boolean;
-  state: "pending" | "passing" | "failing";
-  /** How it ended (`failure`, `timed_out`, `cancelled`, `success`, …), or its status while pending; lower case. */
-  conclusion: string;
-  url?: string;
-  /** Its output: title, summary and text. */
-  output?: string;
-  /** The GitHub Actions job it is, for the job's log. */
-  job?: number;
-}
 
 /** A check run's conclusions that count as failing (§8.5): a failure, a time-out or cancellation. */
 const FAILING_CONCLUSIONS = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"]);
@@ -57,29 +24,6 @@ const FAILING_CONCLUSIONS = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "START
 const FAILING_STATUSES = new Set(["FAILURE", "ERROR"]);
 /** The longest output a fix request keeps of a check (its text can be long). */
 const MAX_OUTPUT = 10_000;
-
-/** A finding placed on a line of the pull request's diff. */
-export interface ReviewComment {
-  path: string;
-  line: number;
-  body: string;
-}
-
-/** What turning auto-merge on did. */
-export type AutoMergeOutcome =
-  /** It is on: GitHub merges once the checks and rules allow. */
-  | "enabled"
-  /** It could merge at once, so it was merged (GitHub turns auto-merge on only for one that waits). */
-  | "merged"
-  /** The repository doesn't allow auto-merge: the engine merges once it is mergeable (§8.5). */
-  | "not_allowed";
-
-/** How much of GitHub's GraphQL budget is left, from a poll's answer. */
-export interface RateLimit {
-  limit: number;
-  remaining: number;
-  resetAt: Date;
-}
 
 interface RestPull {
   number: number;
@@ -309,7 +253,7 @@ interface PolledNode {
 }
 
 /** The pull requests of one repository, through the board's App. */
-export class GitHubPulls {
+export class GitHubPulls implements ForgePulls {
   private readonly base: string;
 
   constructor(
@@ -317,6 +261,11 @@ export class GitHubPulls {
     readonly repo: GitHubRepo,
   ) {
     this.base = `/repos/${repoName(repo)}`;
+  }
+
+  async defaultBranch(): Promise<string> {
+    const answer = await this.app.request<{ default_branch?: string }>(this.repo, "GET", this.base);
+    return answer.default_branch ?? "main";
   }
 
   /** The newest pull request from `branch`, in any state; `undefined` without one. */
@@ -361,7 +310,7 @@ export class GitHubPulls {
   }
 
   /** A comment on the pull request's conversation. */
-  async comment(number: number, body: string, token?: string): Promise<void> {
+  async comment(number: number, body: string, _key: string, token?: string): Promise<void> {
     const path = `${this.base}/issues/${number}/comments`;
     if (token === undefined) await this.app.request(this.repo, "POST", path, { body });
     else await this.app.requestAs(token, "POST", path, { body });
@@ -395,16 +344,7 @@ export class GitHubPulls {
    * Posts a review at `commit` (§8.5): `COMMENT`, `APPROVE` or
    * `REQUEST_CHANGES`, with inline comments; as the person with `token`.
    */
-  async review(
-    number: number,
-    review: {
-      commit: string;
-      body: string;
-      event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
-      comments?: ReviewComment[];
-    },
-    token?: string,
-  ): Promise<void> {
+  async review(number: number, review: PullReview, _key: string, token?: string): Promise<void> {
     const body = {
       commit_id: review.commit,
       body: review.body,

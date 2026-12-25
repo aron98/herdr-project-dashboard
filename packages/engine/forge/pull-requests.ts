@@ -47,6 +47,7 @@ import {
   type Project,
   type PrRecord,
   pendingFix,
+  prStage,
   type Review,
   type Run,
   systemTransition,
@@ -58,18 +59,21 @@ import { CleanupRetries } from "../dispatch/cleanup.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
-import { type GitHubApp, GitHubError } from "./github/app.ts";
+import { forgeOf } from "./forges.ts";
 import type { GitHubAppService } from "./github/credentials.ts";
+import { currentRecord, latestSubmission, maxFixRuns, mergeMethod } from "./integration.ts";
 import {
-  GitHubPulls,
+  ForgeError,
+  type ForgePulls,
+  type ForgeRepo,
+  ForgeUnreachable,
+  type NodeExec,
   type PullCheck,
   type PullRequest,
   type RateLimit,
   type ReviewComment,
-} from "./github/pulls.ts";
-import { type NodeExec, originIsRepo, pushWithAppToken } from "./github/push.ts";
-import { type GitHubRepo, repoName } from "./github/remote.ts";
-import { currentRecord, latestSubmission, maxFixRuns, mergeMethod, prRepo } from "./integration.ts";
+  WAITS_FOR,
+} from "./types.ts";
 
 /** How often the follower looks at every ticket besides after changes. */
 export const FOLLOW_INTERVAL_MS = 30_000;
@@ -448,22 +452,19 @@ export interface PullRequestIntegration {
  * refuses a step, is a failure with the reason.
  */
 export async function integratePullRequest(
-  github: GitHubAppService | undefined,
+  forges: { runtime: NodeRuntime; github?: GitHubAppService | undefined },
   store: Store,
   project: Project,
   ticket: Pick<Ticket, "key">,
   options: { approval: boolean; now: Date },
 ): Promise<PullRequestIntegration | { ok: false; reason: string }> {
-  const repo = prRepo(project, store.global);
-  if (repo === undefined || github === undefined) {
+  const repo = forgeOf({ ...forges, store, now: () => options.now }, project);
+  if (repo === undefined) {
     return { ok: false, reason: "the board's GitHub App isn't set up ([github], §12.1)" };
   }
-  const state = await github.state();
-  if (!state.configured) return { ok: false, reason: "[github] isn't set" };
-  if (!state.ok) return { ok: false, reason: state.problem };
-  const pulls = new GitHubPulls(state.app, repo);
   const key = ticket.key;
   try {
+    const pulls = await repo.pulls({ fresh: true });
     const record = currentRecord(store, project.slug, key);
     let pull: PullRequest | undefined;
     if (record?.number !== undefined) pull = await pulls.get(record.number);
@@ -493,22 +494,30 @@ export async function integratePullRequest(
       pull = { ...pull, draft: false };
     }
     if (options.approval) {
-      const token = await github.personToken();
+      const token = await repo.personToken();
       const decision = { decision: "approve" as const };
+      // The decision this approval becomes: its number is the ticket's next.
+      const number = 1 + (latestDecision(store.decisions(project.slug), key)?.number ?? 0);
+      const name = decisionKey(key, { ...decision, number });
       if (token !== undefined) {
-        await pulls.review(pull.number, { commit: pull.head, body: "", event: "APPROVE" }, token);
+        await pulls.review(
+          pull.number,
+          { commit: pull.head, body: "", event: "APPROVE" },
+          name,
+          token,
+        );
       } else {
-        await pulls.review(pull.number, {
-          commit: pull.head,
-          body: decisionText(decision),
-          event: "COMMENT",
-        });
+        await pulls.review(
+          pull.number,
+          { commit: pull.head, body: decisionText(decision), event: "COMMENT" },
+          name,
+        );
       }
     }
     const outcome = await pulls.enableAutoMerge(pull, mergeMethod(project));
     const merged = outcome === "merged";
     await store.prs.update(project.slug, key, (current) => ({
-      ...(current ?? { repo: repoName(repo), reviews_posted: 0, decisions_posted: 0 }),
+      ...(current ?? { ...recordRepo(repo), reviews_posted: 0, decisions_posted: 0 }),
       ...recordFields(repo, pull as PullRequest),
       ...(merged
         ? { state: "merged" as const, merged_at: options.now.toISOString(), closed_at: null }
@@ -522,14 +531,57 @@ export async function integratePullRequest(
     }));
     return { ok: true, result: merged ? "merged" : "auto_merge", pullRequest: pull.url };
   } catch (error) {
+    if (error instanceof ForgeUnreachable && (await integrateLater(store, project, key, repo))) {
+      const url = store.prs.get(project.slug, key)?.url ?? "";
+      return { ok: true, result: "auto_merge", pullRequest: url };
+    }
     return { ok: false, reason: errorText(error) };
   }
 }
 
+/**
+ * A forge that can't be reached now doesn't hold the ticket (§8.6): with its
+ * pull request open, the ticket goes on to the state that integrates, where
+ * the follower marks the pull request ready, posts the decision and merges
+ * once it can, each when the forge is back. Without an open one there is
+ * nothing that could merge: `false`.
+ */
+async function integrateLater(
+  store: Store,
+  project: Project,
+  key: string,
+  repo: ForgeRepo,
+): Promise<boolean> {
+  const record = currentRecord(store, project.slug, key);
+  if (record?.state !== "open" || !isOf(record, repo)) return false;
+  await store.prs.update(project.slug, key, (r) =>
+    r === undefined ? r : { ...r, merge_when_ready: true, merge_state: undefined },
+  );
+  return true;
+}
+
+/** Whether the record is of a pull request in `repo`. */
+function isOf(record: PrRecord, repo: ForgeRepo): boolean {
+  return (
+    (record.forge ?? "github") === repo.kind &&
+    record.repo.toLowerCase() === repo.name.toLowerCase()
+  );
+}
+
+/** Which repository a record is of. */
+function recordRepo(repo: ForgeRepo): Pick<PrRecord, "repo" | "forge"> {
+  return { repo: repo.name, ...(repo.kind === "github" ? {} : { forge: repo.kind }) };
+}
+
+/** Names a decision for good, so a forge posts it once ({@link ForgePulls.comment}). */
+function decisionKey(key: string, decision: Pick<Decision, "decision" | "number">): string {
+  return `${key} ${decision.decision} ${decision.number}`;
+}
+
 /** The record's fields that come from the pull request itself. */
-function recordFields(repo: GitHubRepo, pull: PullRequest): Partial<PrRecord> {
+function recordFields(repo: ForgeRepo, pull: PullRequest): Partial<PrRecord> {
   return {
-    repo: repoName(repo),
+    ...recordRepo(repo),
     number: pull.number,
     url: pull.url,
     id: pull.id,
@@ -546,11 +598,11 @@ async function saveRecord(
   store: Store,
   slug: string,
   key: string,
-  repo: GitHubRepo,
+  repo: ForgeRepo,
   pull: PullRequest,
 ): Promise<void> {
   await store.prs.update(slug, key, (current) => ({
-    ...(current ?? { repo: repoName(repo), reviews_posted: 0, decisions_posted: 0 }),
+    ...(current ?? { ...recordRepo(repo), reviews_posted: 0, decisions_posted: 0 }),
     ...recordFields(repo, pull),
   }));
 }
@@ -576,7 +628,7 @@ interface Followed {
   project: Project;
   ticket: Ticket;
   record: PrRecord;
-  repo: GitHubRepo;
+  repo: ForgeRepo;
 }
 
 /** A step of the lifecycle that the follower does for a ticket. */
@@ -624,6 +676,9 @@ function checkRun(check: PullCheck): NonNullable<PrRecord["check_runs"]>[number]
   };
 }
 
+/** Whether a `pr_failed` item only says that the ticket waits for its forge (§8.6). */
+const isWait = (notice: InboxNotice) => notice.reason?.startsWith(WAITS_FOR) === true;
+
 /** The `pr_failed` reason of a step that failed. */
 const failedText = (step: Step, why: string) => `${STEP_TEXT[step]} failed: ${why}`;
 
@@ -663,14 +718,19 @@ export class PullRequestFollower {
   private readonly repos = new Map<
     string,
     {
+      repo: ForgeRepo;
       waitUntil?: number | undefined;
       failingSince?: number | undefined;
       error?: string | undefined;
       nextAt?: number | undefined;
       /** Requests the poll under way has made, for spreading what is left of the budget. */
       requests?: number;
+      /** Whether the latest request found the forge out of reach ({@link ForgeUnreachable}). */
+      unreachable?: boolean;
     }
   >();
+  /** Tickets (`project/key`) whose push waits for the run's node. */
+  private readonly pushWaits = new Set<string>();
   private readonly now: () => Date;
   private readonly onError: (error: unknown) => void;
 
@@ -747,11 +807,12 @@ export class PullRequestFollower {
     const { store } = this.options;
     await this.endStarted();
     for (const project of store.projects()) {
-      const repo = prRepo(project, store.global);
+      const repo = this.repoOf(project);
       if (repo === undefined) continue;
       for (const ticket of store.tickets(project.slug)) {
         try {
           await this.follow(project, ticket, repo);
+          await this.endWait(project.slug, ticket.key, repo);
         } catch (error) {
           this.onError(error);
         }
@@ -782,19 +843,24 @@ export class PullRequestFollower {
     this.endOnStart.set(run.id, this.now().getTime());
   };
 
+  /** The repository of a project whose tickets follow pull requests; `undefined` otherwise. */
+  private repoOf(project: Project): ForgeRepo | undefined {
+    const { store, runtime, github } = this.options;
+    return forgeOf({ store, runtime, github, now: this.now }, project);
+  }
+
   /** The repository's status: its rate-limit wait, and its polls' failures. */
-  private repoStatus(repo: GitHubRepo) {
-    const name = repoName(repo).toLowerCase();
-    let status = this.repos.get(name);
+  private repoStatus(repo: ForgeRepo) {
+    let status = this.repos.get(repo.key);
     if (status === undefined) {
-      status = {};
-      this.repos.set(name, status);
+      status = { repo };
+      this.repos.set(repo.key, status);
     }
     return status;
   }
 
   /** Whether the forge asked the engine to wait (rate limit): nothing is sent to it until then. */
-  private waiting(repo: GitHubRepo): boolean {
+  private waiting(repo: ForgeRepo): boolean {
     const until = this.repoStatus(repo).waitUntil;
     return until !== undefined && this.now().getTime() < until;
   }
@@ -812,7 +878,7 @@ export class PullRequestFollower {
     project: Project,
     ticket: Ticket,
     step: Step,
-    repo: GitHubRepo,
+    repo: ForgeRepo,
     work: () => Promise<void>,
   ): Promise<boolean> {
     const id = `${project.slug}/${ticket.key}`;
@@ -826,12 +892,21 @@ export class PullRequestFollower {
     try {
       await work();
     } catch (error) {
-      if (error instanceof GitHubError && error.waitUntil !== undefined) {
+      if (error instanceof ForgeError && error.waitUntil !== undefined) {
         // The forge asks for a wait: not a failure, the step goes on after it.
         this.repoStatus(repo).waitUntil = error.waitUntil.getTime();
         this.held.set(`${id}:${step}`, error.waitUntil.getTime());
         return false;
       }
+      if (error instanceof ForgeUnreachable) {
+        // Nor is a forge that can't be reached now (§8.6): the step waits.
+        this.held.set(`${id}:${step}`, this.now().getTime() + FOLLOW_INTERVAL_MS);
+        if (step === "push") this.pushWaits.add(id);
+        else this.repoStatus(repo).unreachable = true;
+        await this.raiseWait(project.slug, ticket, error.message);
+        return false;
+      }
+      if (step === "push") this.pushWaits.delete(id);
       this.retries.fail(`${id}:${step}`, this.now());
       const set = this.failing.get(id) ?? new Set<Step>();
       set.add(step);
@@ -847,8 +922,37 @@ export class PullRequestFollower {
       );
       return false;
     }
+    if (step === "push") this.pushWaits.delete(id);
+    else if (step !== "merged") this.repoStatus(repo).unreachable = false;
     await this.succeeded(project, ticket, step);
     return true;
+  }
+
+  /**
+   * Says in the inbox that the ticket's pull request waits for its forge
+   * (§8.6): one item for as long as the wait lasts, whatever each try says.
+   * An item about a step that failed stays, as it asks the person for more.
+   */
+  private async raiseWait(slug: string, ticket: Ticket, reason: string): Promise<void> {
+    const { store } = this.options;
+    const status = store.ticket(slug, ticket.key)?.status ?? ticket.status;
+    const open = (store.inbox().notices ?? []).find(
+      (n) => n.kind === "pr_failed" && n.project === slug && n.ticket === ticket.key,
+    );
+    // One from an earlier stay in a state no longer shows (§11).
+    const entered = Date.parse(store.enteredAt(slug, ticket.key) ?? "");
+    if (open?.status === status && !(Date.parse(open.since) < entered)) return;
+    await raisePrNotice(store, "pr_failed", slug, ticket.key, status, reason, this.now());
+  }
+
+  /** Drops the ticket's item about a wait once nothing of it waits any more. */
+  private async endWait(slug: string, key: string, repo: ForgeRepo): Promise<void> {
+    if (this.pushWaits.has(`${slug}/${key}`) || this.repoStatus(repo).unreachable) return;
+    const { store } = this.options;
+    const waits = (store.inbox().notices ?? []).some(
+      (n) => n.kind === "pr_failed" && n.project === slug && n.ticket === key && isWait(n),
+    );
+    if (waits) await dropPrNotice(store, "pr_failed", slug, key);
   }
 
   /**
@@ -898,24 +1002,29 @@ export class PullRequestFollower {
    * which commit it read, so it doesn't hold the ticket's later steps.
    */
   private async postReview(
-    pulls: GitHubPulls,
+    pulls: ForgePulls,
     number: number,
     review: Review,
     diff: ReadonlyMap<string, ReadonlySet<number>>,
     record: PrRecord,
   ): Promise<void> {
     const reviewed = commitOf(review.head);
+    const name = `${review.ticket} review ${review.round}`;
     const { body, comments } = reviewPost(review, diff);
     try {
-      await pulls.review(number, {
-        commit: reviewed ?? record.head ?? record.pushed ?? "",
-        body,
-        event: "COMMENT",
-        comments,
-      });
+      await pulls.review(
+        number,
+        {
+          commit: reviewed ?? record.head ?? record.pushed ?? "",
+          body,
+          event: "COMMENT",
+          comments,
+        },
+        name,
+      );
       return;
     } catch (error) {
-      if (!(error instanceof GitHubError) || error.status !== 422) throw error;
+      if (!(error instanceof ForgeError) || error.status !== 422) throw error;
     }
     const head = (await pulls.get(number)).head;
     const plain = reviewPost(review, new Map());
@@ -923,19 +1032,15 @@ export class PullRequestFollower {
       reviewed !== undefined && reviewed !== head
         ? `\n\nThis review read ${reviewed}, which is no longer the pull request's head.`
         : "";
-    await pulls.review(number, { commit: head, body: `${plain.body}${note}`, event: "COMMENT" });
-  }
-
-  private async app(): Promise<GitHubApp> {
-    // The latest state when it is recent: not the key files read again per ticket per pass.
-    const state = await this.options.github.recentState();
-    if (!state.configured) throw new Error("[github] isn't set");
-    if (!state.ok) throw new Error(state.problem);
-    return state.app;
+    await pulls.review(
+      number,
+      { commit: head, body: `${plain.body}${note}`, event: "COMMENT" },
+      name,
+    );
   }
 
   /** Does what the ticket's pull request lacks (see the module's comment). */
-  private async follow(project: Project, ticket: Ticket, repo: GitHubRepo): Promise<void> {
+  private async follow(project: Project, ticket: Ticket, repo: ForgeRepo): Promise<void> {
     const { store } = this.options;
     const slug = project.slug;
     const key = ticket.key;
@@ -972,6 +1077,8 @@ export class PullRequestFollower {
       ) {
         return;
       }
+    } else {
+      this.pushWaits.delete(`${slug}/${key}`);
     }
 
     // 2. The pull request opened, or updated for the submission.
@@ -993,7 +1100,7 @@ export class PullRequestFollower {
 
     const current = store.prs.get(slug, key);
     if (current?.number === undefined || current.id === undefined) return;
-    const pulls = new GitHubPulls(await this.app(), repo);
+    const pulls = await repo.pulls();
     const number = current.number;
     const open = current.state === "open";
 
@@ -1068,7 +1175,7 @@ export class PullRequestFollower {
     if (decisions.length > 0) {
       const ok = await this.step(project, ticket, "decision", repo, async () => {
         for (const decision of decisions) {
-          await this.postDecision(pulls, slug, key, decision);
+          await this.postDecision(pulls, slug, key, decision, repo);
         }
       });
       if (!ok) return;
@@ -1081,6 +1188,7 @@ export class PullRequestFollower {
         await pulls.comment(
           number,
           `The ticket ${key} was moved to ${state?.name ?? ticket.status} in the board, so its pull request is closed.`,
+          `${key} cancelled`,
         );
         await this.close(pulls, slug, key, number);
       });
@@ -1089,12 +1197,13 @@ export class PullRequestFollower {
 
   /** Posts a decision of the person's (§8.5) and records it posted. */
   private async postDecision(
-    pulls: GitHubPulls,
+    pulls: ForgePulls,
     slug: string,
     key: string,
     decision: Decision,
+    repo: ForgeRepo,
   ): Promise<void> {
-    const { store, github } = this.options;
+    const { store } = this.options;
     const record = store.prs.get(slug, key);
     if (record?.number === undefined) return;
     const number = record.number;
@@ -1113,10 +1222,11 @@ export class PullRequestFollower {
       await markPosted({ approval_posted: false });
       return;
     }
-    const token = await github.personToken();
+    const token = await repo.personToken();
+    const name = decisionKey(key, decision);
     const commit = record.head ?? record.pushed ?? "";
     if (decision.decision === "cancel") {
-      await pulls.comment(number, decisionText(decision), token);
+      await pulls.comment(number, decisionText(decision), name, token);
       await this.close(pulls, slug, key, number);
       await markPosted();
       return;
@@ -1129,16 +1239,17 @@ export class PullRequestFollower {
           body: decision.comment?.trim() ? decision.comment.trim() : "",
           event: decision.decision === "approve" ? "APPROVE" : "REQUEST_CHANGES",
         },
+        name,
         token,
       );
     } else {
-      await pulls.review(number, { commit, body: decisionText(decision), event: "COMMENT" });
+      await pulls.review(number, { commit, body: decisionText(decision), event: "COMMENT" }, name);
     }
     await markPosted({ approval_posted: false });
     this.changed();
   }
 
-  private async close(pulls: GitHubPulls, slug: string, key: string, number: number) {
+  private async close(pulls: ForgePulls, slug: string, key: string, number: number) {
     const closed = await pulls.update(number, { state: "closed" });
     await this.options.store.prs.update(slug, key, (r) =>
       r === undefined
@@ -1166,7 +1277,7 @@ export class PullRequestFollower {
   private async push(
     project: Project,
     ticket: Ticket,
-    repo: GitHubRepo,
+    repo: ForgeRepo,
     run: Run,
     raw: PrRecord | undefined,
     record: PrRecord | undefined,
@@ -1177,7 +1288,7 @@ export class PullRequestFollower {
     const branch = branchOf(key);
     const refuse = async (reason: string) => {
       await store.prs.update(slug, key, (r) => ({
-        ...(r ?? { repo: repoName(repo), reviews_posted: 0, decisions_posted: 0 }),
+        ...(r ?? { ...recordRepo(repo), reviews_posted: 0, decisions_posted: 0 }),
         refused_run: run.id,
       }));
       await raisePrNotice(
@@ -1201,11 +1312,9 @@ export class PullRequestFollower {
     if (run.worktree === null) throw new Error(`run ${run.id} has no worktree to push from`);
     const worktree = run.worktree;
     const expected = run.expected_head ?? record?.pushed ?? "";
-    const app = await this.app();
     const exec: NodeExec = (argv, execOptions) => runtime.exec(run.node, argv, execOptions);
     const pushOver = (head: string) =>
-      pushWithAppToken(app, exec, {
-        repo,
+      repo.push(exec, {
         clone: worktree,
         refspec: `${sha}:refs/heads/${branch}`,
         lease: { ref: `refs/heads/${branch}`, expected: head },
@@ -1230,10 +1339,12 @@ export class PullRequestFollower {
       await refuse(theirs(pushed.reason));
       return;
     }
-    if (!pushed.ok) throw new Error(pushed.reason);
+    if (!pushed.ok) {
+      throw pushed.unreachable ? new ForgeUnreachable(pushed.reason) : new Error(pushed.reason);
+    }
     // The push went to the HTTPS address: move the clone's origin/<branch>
     // when `origin` is that repository, so it shows what was pushed.
-    if (await originIsRepo(exec, worktree, repo)) {
+    if (await repo.isOrigin(exec, worktree)) {
       await runtime
         .exec(run.node, ["git", "-C", worktree, "update-ref", `refs/remotes/origin/${branch}`, sha])
         .catch(() => undefined);
@@ -1257,7 +1368,7 @@ export class PullRequestFollower {
       r === undefined || stale
         ? {
             // A new pull request: the rounds and decisions so far were the old one's.
-            repo: repoName(repo),
+            ...recordRepo(repo),
             reviews_posted: stale ? maxRound : 0,
             decisions_posted: stale ? maxDecision : 0,
             pushed: sha,
@@ -1281,7 +1392,7 @@ export class PullRequestFollower {
   private async ownHeadAfter(
     slug: string,
     key: string,
-    repo: GitHubRepo,
+    repo: ForgeRepo,
     head: string,
     stale: boolean,
   ): Promise<string | null | undefined> {
@@ -1292,18 +1403,18 @@ export class PullRequestFollower {
     if (asked?.update != null && asked.id !== undefined) {
       const until = this.repoStatus(repo).waitUntil;
       if (until !== undefined && this.waiting(repo)) {
-        throw new GitHubError(
-          "GitHub's rate limit: the branch update can't be looked up yet",
+        throw new ForgeError(
+          `${repo.label}'s rate limit: the branch update can't be looked up yet`,
           429,
           new Date(until),
         );
       }
-      const github = new GitHubPulls(await this.app(), repo);
-      const { pulls } = await github.poll([asked.id]);
+      const forge = await repo.pulls();
+      const { pulls } = await forge.poll([asked.id]);
       const pull = pulls[0];
       if (pull !== undefined) await this.settleUpdate(slug, key, repo, pull);
       if (stale && store.prs.get(slug, key)?.update?.from === head) {
-        const at = await github.branchHead(branchOf(key));
+        const at = await forge.branchHead(branchOf(key));
         if (at === undefined) {
           // Nothing is left for the update to land on.
           await store.prs.update(slug, key, (r) =>
@@ -1329,7 +1440,7 @@ export class PullRequestFollower {
   private async settleUpdate(
     slug: string,
     key: string,
-    repo: GitHubRepo,
+    repo: ForgeRepo,
     pull: PullRequest,
   ): Promise<void> {
     const { store } = this.options;
@@ -1342,7 +1453,7 @@ export class PullRequestFollower {
       // The base moved between the request and the merge, or since.
       own =
         pull.base !== undefined &&
-        (await new GitHubPulls(await this.app(), repo).contains(pull.base, second as string));
+        (await (await repo.pulls()).contains(pull.base, second as string));
     }
     await store.prs.update(slug, key, (r) =>
       r?.update?.from !== update.from
@@ -1362,15 +1473,15 @@ export class PullRequestFollower {
    * updates it (title and body), reopening it if it was closed; a new one is
    * opened when the forge can't reopen it (§8.5).
    */
-  private async open(project: Project, ticket: Ticket, repo: GitHubRepo, run: Run): Promise<void> {
+  private async open(project: Project, ticket: Ticket, repo: ForgeRepo, run: Run): Promise<void> {
     const { store } = this.options;
     const slug = project.slug;
     const key = ticket.key;
-    const pulls = new GitHubPulls(await this.app(), repo);
+    const pulls = await repo.pulls();
     const record = store.prs.get(slug, key);
     const title = prTitle(ticket);
     const body = prBody(ticket, run.summary);
-    const base = project.base_branch ?? (await this.defaultBranch(repo));
+    const base = project.base_branch ?? (await pulls.defaultBranch());
     const opened = () => pulls.open({ head: branchOf(key), base, title, body, draft: true });
     let pull: PullRequest | undefined;
     let number = record?.number;
@@ -1392,7 +1503,7 @@ export class PullRequestFollower {
             ...(known.state === "closed" ? { state: "open" as const } : {}),
           });
         } catch (error) {
-          if (!(error instanceof GitHubError) || error.status !== 422 || known.state !== "closed") {
+          if (!(error instanceof ForgeError) || error.status !== 422 || known.state !== "closed") {
             throw error;
           }
           pull = await opened();
@@ -1401,23 +1512,13 @@ export class PullRequestFollower {
     }
     const fresh = pull.number !== record?.number;
     await store.prs.update(slug, key, (r) => ({
-      ...(r ?? { repo: repoName(repo), reviews_posted: 0, decisions_posted: 0 }),
+      ...(r ?? { ...recordRepo(repo), reviews_posted: 0, decisions_posted: 0 }),
       ...recordFields(repo, pull as PullRequest),
       opened_run: run.id,
       closed_by_board: false,
       ...(fresh ? { auto_merge: false, merge_when_ready: false, approval_posted: false } : {}),
     }));
     this.changed();
-  }
-
-  private async defaultBranch(repo: GitHubRepo): Promise<string> {
-    const app = await this.app();
-    const answer = await app.request<{ default_branch?: string }>(
-      repo,
-      "GET",
-      `/repos/${repoName(repo)}`,
-    );
-    return answer.default_branch ?? "main";
   }
 
   // ── Polling ────────────────────────────────────────────────────────────────
@@ -1465,9 +1566,8 @@ export class PullRequestFollower {
       const project = store.project(slug);
       const ticket = project && store.ticket(slug, key);
       if (!project || !ticket) continue;
-      const repo = prRepo(project, store.global);
-      if (repo === undefined || repoName(repo).toLowerCase() !== record.repo.toLowerCase())
-        continue;
+      const repo = this.repoOf(project);
+      if (repo === undefined || !isOf(record, repo)) continue;
       const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
       const closedTicket = category === "done" || category === "cancelled";
       if (closedTicket && record.state !== "open") continue;
@@ -1482,31 +1582,48 @@ export class PullRequestFollower {
     await this.running?.catch(() => {});
     const byRepo = new Map<string, Followed[]>();
     for (const entry of this.followed()) {
-      const name = repoName(entry.repo).toLowerCase();
-      byRepo.set(name, [...(byRepo.get(name) ?? []), entry]);
+      const { key } = entry.repo;
+      byRepo.set(key, [...(byRepo.get(key) ?? []), entry]);
     }
     for (const [, entries] of byRepo) {
-      const repo = entries[0]?.repo as GitHubRepo;
+      const repo = entries[0]?.repo as ForgeRepo;
       const status = this.repoStatus(repo);
       const now = this.now().getTime();
       if (status.waitUntil !== undefined && now < status.waitUntil) continue;
       if (status.nextAt !== undefined && now < status.nextAt) continue;
-      let answer: Awaited<ReturnType<GitHubPulls["poll"]>>;
+      let answer: Awaited<ReturnType<ForgePulls["poll"]>>;
       try {
-        const pulls = new GitHubPulls(await this.app(), repo);
+        const pulls = await repo.pulls();
         answer = await pulls.poll(entries.map((e) => e.record.id as string));
       } catch (error) {
+        answer = { pulls: [], error };
+      }
+      if (answer.error !== undefined) {
+        // What was read of the others still counts.
+        const { error, pulls } = answer;
         status.failingSince ??= now;
         status.error = errorText(error);
-        if (error instanceof GitHubError && error.waitUntil !== undefined) {
+        if (error instanceof ForgeError && error.waitUntil !== undefined) {
           status.waitUntil = error.waitUntil.getTime();
         }
-        continue;
+        status.unreachable = error instanceof ForgeUnreachable;
+        if (status.unreachable) {
+          await this.pollWaits(
+            entries.filter((e) => !pulls.some((pull) => pull.id === e.record.id)),
+            errorText(error),
+          );
+        }
+        if (pulls.length === 0) continue;
+      } else {
+        status.failingSince = undefined;
+        status.error = undefined;
+        status.waitUntil = undefined;
+        status.nextAt = undefined;
+        status.unreachable = false;
+        for (const { project, ticket } of entries) {
+          await this.endWait(project.slug, ticket.key, repo);
+        }
       }
-      status.failingSince = undefined;
-      status.error = undefined;
-      status.waitUntil = undefined;
-      status.nextAt = undefined;
       status.requests = 1;
       this.budget(repo, answer.rateLimit);
       const seen = answer.pulls.flatMap((pull) => {
@@ -1529,12 +1646,21 @@ export class PullRequestFollower {
     }
   }
 
+  /** A forge a poll didn't reach is what the tickets that wait for their merge wait for (§8.6). */
+  private async pollWaits(entries: readonly Followed[], reason: string): Promise<void> {
+    for (const { project, ticket } of entries) {
+      const status = this.options.store.ticket(project.slug, ticket.key)?.status;
+      if (prStage(project.workflow, status ?? ticket.status) !== "integrating") continue;
+      await this.raiseWait(project.slug, ticket, reason);
+    }
+  }
+
   /**
    * What an answer says is left of the forge's budget (§8.5): used up,
    * nothing is sent until its reset; under 10 % of it, the rest is spread
    * evenly until then, over polls of as many requests as this one took.
    */
-  private budget(repo: GitHubRepo, limit: RateLimit | undefined): void {
+  private budget(repo: ForgeRepo, limit: RateLimit | undefined): void {
     if (limit === undefined) return;
     const status = this.repoStatus(repo);
     const now = this.now().getTime();
@@ -1611,7 +1737,7 @@ export class PullRequestFollower {
         await this.settleUpdate(slug, key, repo, pull);
       } catch (error) {
         // Whether the new head is the engine's own can't be told now: the next poll looks again.
-        if (error instanceof GitHubError && error.waitUntil !== undefined) {
+        if (error instanceof ForgeError && error.waitUntil !== undefined) {
           this.repoStatus(repo).waitUntil = error.waitUntil.getTime();
         } else {
           this.onError(error);
@@ -1673,7 +1799,7 @@ export class PullRequestFollower {
       pull.merge_state === "CLEAN"
     ) {
       const ok = await this.step(project, ticket, "merge", repo, async () => {
-        const pulls = new GitHubPulls(await this.app(), repo);
+        const pulls = await repo.pulls();
         await pulls.merge(pull, mergeMethod(project));
         await store.prs.update(slug, key, (r) =>
           r === undefined
@@ -1705,21 +1831,21 @@ export class PullRequestFollower {
    * checks are read, which a fix request needs. `[]` without checks;
    * `undefined` when they can't be read now.
    */
-  private async readChecks(repo: GitHubRepo, pull: PullRequest): Promise<PullCheck[] | undefined> {
+  private async readChecks(repo: ForgeRepo, pull: PullRequest): Promise<PullCheck[] | undefined> {
     if (pull.checks == null) return [];
     if (this.waiting(repo)) return undefined;
     const status = this.repoStatus(repo);
     const low = status.nextAt !== undefined && this.now().getTime() < status.nextAt;
     if (low && checksRollup(pull.checks) !== "failing") return undefined;
     try {
-      const pulls = new GitHubPulls(await this.app(), repo);
+      const pulls = await repo.pulls();
       const { head, checks, requests, rateLimit } = await pulls.checks(pull.id);
       status.requests = (status.requests ?? 1) + requests;
       this.budget(repo, rateLimit);
       // Another head, or no answer about the pull request.
       return head === pull.head ? checks : undefined;
     } catch (error) {
-      if (error instanceof GitHubError && error.waitUntil !== undefined) {
+      if (error instanceof ForgeError && error.waitUntil !== undefined) {
         status.waitUntil = error.waitUntil.getTime();
       } else {
         this.onError(error);
@@ -1806,7 +1932,10 @@ export class PullRequestFollower {
     const waits =
       integrates &&
       pull.merge_state === "BLOCKED" &&
-      (pull.checks == null || pull.checks === "SUCCESS");
+      (pull.checks == null ||
+        pull.checks === "SUCCESS" ||
+        // The forge names what holds it, so failing checks don't have to be it.
+        (pull.holds !== undefined && pull.checks !== "PENDING"));
     if (waits) {
       await raisePrNotice(
         store,
@@ -1814,7 +1943,9 @@ export class PullRequestFollower {
         slug,
         key,
         ticket.status,
-        `its pull request waits for something the board can't do, such as an approval or another rule of ${pull.base ?? "the base branch"}: ${pull.url}`,
+        pull.holds !== undefined
+          ? `its pull request waits for what the merge checks of ${pull.base ?? "the base branch"} ask for (${pull.holds.join("; ")}): ${pull.url}`
+          : `its pull request waits for something the board can't do, such as an approval or another rule of ${pull.base ?? "the base branch"}: ${pull.url}`,
         this.now(),
       );
     } else {
@@ -1846,14 +1977,14 @@ export class PullRequestFollower {
   private async updateBranch(
     slug: string,
     ticket: Ticket,
-    repo: GitHubRepo,
+    repo: ForgeRepo,
     pull: PullRequest,
   ): Promise<void> {
     const { store } = this.options;
     const key = ticket.key;
     // The ticket left the state while the poll was under way.
     if (store.ticket(slug, key)?.status !== ticket.status) return;
-    const pulls = new GitHubPulls(await this.app(), repo);
+    const pulls = await repo.pulls();
     const before = store.prs.get(slug, key)?.update ?? null;
     const update = {
       from: pull.head,
@@ -1865,7 +1996,7 @@ export class PullRequestFollower {
       await pulls.updateBranch(pull.number, pull.head);
     } catch (error) {
       // Without a clear refusal (no answer, a 5xx) it may still land: the record stays.
-      if (!(error instanceof GitHubError) || error.status < 400 || error.status >= 500) throw error;
+      if (!(error instanceof ForgeError) || error.status < 400 || error.status >= 500) throw error;
       await store.prs.update(slug, key, (r) =>
         r?.update?.asked_at !== update.asked_at ? r : { ...r, update: before },
       );
@@ -1888,7 +2019,7 @@ export class PullRequestFollower {
   private async takeFix(
     project: Project,
     key: string,
-    repo: GitHubRepo,
+    repo: ForgeRepo,
     pull: PullRequest,
     blocked: Blocked,
   ): Promise<void> {
@@ -1935,7 +2066,7 @@ export class PullRequestFollower {
         );
         return;
       }
-      const pulls = new GitHubPulls(await this.app(), repo);
+      const pulls = await repo.pulls();
       // A fix run takes it up: an earlier item's reason is being dealt with.
       await dropPrNotice(store, "pr_blocked", slug, key);
       const checks: FixCheck[] = [];
@@ -1980,13 +2111,13 @@ export class PullRequestFollower {
   private async autoMergeOff(
     slug: string,
     key: string,
-    repo: GitHubRepo,
+    repo: ForgeRepo,
     pull: PullRequest,
   ): Promise<void> {
     const { store } = this.options;
     const record = store.prs.get(slug, key);
     if (pull.auto_merge || record?.auto_merge) {
-      await new GitHubPulls(await this.app(), repo).disableAutoMerge(pull.id);
+      await (await repo.pulls()).disableAutoMerge(pull.id);
     }
     if (record?.auto_merge || record?.merge_when_ready) {
       await store.prs.update(slug, key, (r) =>
@@ -2078,18 +2209,19 @@ export class PullRequestFollower {
   problems(): ForgeWait[] {
     const now = this.now().getTime();
     const problems: ForgeWait[] = [];
-    for (const [name, status] of this.repos) {
+    for (const status of this.repos.values()) {
+      const { kind, label, name } = status.repo;
       if (status.waitUntil !== undefined && now < status.waitUntil) {
         problems.push({
-          forge: "github",
-          message: `GitHub's rate limit: ${name} waits until ${new Date(status.waitUntil).toISOString()}`,
+          forge: kind,
+          message: `${label}'s rate limit: ${name} waits until ${new Date(status.waitUntil).toISOString()}`,
         });
       } else if (
         status.failingSince !== undefined &&
         now - status.failingSince >= POLL_FAILING_MS
       ) {
         problems.push({
-          forge: "github",
+          forge: kind,
           message: `reading ${name}'s pull requests has failed since ${new Date(status.failingSince).toISOString()}: ${status.error ?? "unknown error"}`,
         });
       }

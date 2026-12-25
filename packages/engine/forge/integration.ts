@@ -1,8 +1,8 @@
 /**
  * How a project integrates in effect (§8.5): `[integrate] mode` as set, and
  * as it works now. A `pr` project works as `none` when its `repo` isn't on a
- * supported forge, or its forge has no credentials configured (no `[github]`
- * App), and says why. And what the guards need to know of a ticket's pull
+ * supported forge, or its forge
+ * has no credentials configured (no `[github]` App), and says why. And what the guards need to know of a ticket's pull
  * request (`integrated`, `pr_merged`, `pr_closed`, `pr_fix_needed`,
  * `pr_fix_exhausted`, §6.3).
  */
@@ -22,7 +22,7 @@ import {
   type Ticket,
 } from "@herdr-board/core";
 import type { Store } from "../store/store.ts";
-import { type GitHubRepo, projectGitHubRepo } from "./github/remote.ts";
+import { projectGitHubRepo } from "./github/remote.ts";
 
 /** `GET /v1/projects/:slug`'s `integration` (§8.5, §13.3). */
 export interface Integration {
@@ -97,14 +97,6 @@ export function integrationOf(
   return { mode, effective: "pr", problem: null };
 }
 
-/** The GitHub repository of a project whose tickets follow pull requests; `undefined` otherwise. */
-export function prRepo(
-  project: Pick<Project, "integrate" | "repo">,
-  global: Pick<GlobalConfig, "github"> | undefined,
-): GitHubRepo | undefined {
-  return integrationOf(project, global).effective === "pr" ? projectGitHubRepo(project) : undefined;
-}
-
 /** Whether an implementation run of the ticket checked out its branch (§8.5 "What integrates"). */
 export function hasBranchRun(store: Store, project: string, ticket: string): boolean {
   return store
@@ -161,7 +153,7 @@ export function integrationFacts(
   project: Project,
   ticket: Pick<Ticket, "key">,
 ): IntegrationFacts | undefined {
-  if (prRepo(project, store.global) === undefined) return undefined;
+  if (integrationOf(project, store.global).effective !== "pr") return undefined;
   if (!hasBranchRun(store, project.slug, ticket.key)) return undefined;
   const record = currentRecord(store, project.slug, ticket.key);
   const fixes = store.fixRequests(project.slug);

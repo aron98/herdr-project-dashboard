@@ -635,6 +635,7 @@
 
 /**
  * @typedef {object} PrRecord
+ * @property {"github" | "bitbucket"} [forge]
  * @property {string} repo
  * @property {number} [number]
  * @property {string} [url]
@@ -1065,7 +1066,7 @@
 
 /**
  * @typedef {object} TicketPr
- * @property {"github"} forge
+ * @property {"github" | "bitbucket"} forge
  * @property {string} repo
  * @property {number} number
  * @property {string} url
@@ -1821,6 +1822,10 @@ export const PR_CHECK_STATES = deepFreeze([
   "pending",
   "passing",
   "failing"
+]);
+export const PR_FORGES = deepFreeze([
+  "github",
+  "bitbucket"
 ]);
 export const PR_MERGE_STATES = deepFreeze([
   "mergeable",
