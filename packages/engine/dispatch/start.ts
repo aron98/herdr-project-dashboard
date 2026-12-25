@@ -282,7 +282,7 @@ export async function launch(
 }
 
 /**
- * Ends a run whose start didn't go through: `cancelled` when it was dropped
+ * Ends a run whose start didn't go through: `cancelled` and marked `dropped` when it was dropped
  * (also when a step failed after that), else `failed`. One whose agent was
  * started and couldn't be killed is `failed`, so the person sees it.
  */
@@ -299,7 +299,7 @@ export async function endStart(
     ...current,
     state: dropped !== undefined ? "cancelled" : "failed",
     ended_at: options.now().toISOString(),
-    ...(dropped !== undefined ? {} : { error: message }),
+    ...(dropped !== undefined ? { dropped: true as const } : { error: message }),
   }));
   return dropped !== undefined
     ? { started: false, run: ended, reason: dropped }

@@ -220,6 +220,29 @@ describe.each(Object.keys(STARTS) as (keyof typeof STARTS)[])("a %s run", (kind)
   });
 });
 
+test("a rejected ticket moved away during its rework run's start gets one when it is moved back", async () => {
+  await STARTS.rework.prepare();
+  const e = engine();
+  await e.nodes.check();
+  let moved = false;
+  e.runtime.onExec(async (...call) => {
+    if (!moved) {
+      moved = true;
+      await move("todo");
+    }
+    return answers(...call);
+  });
+  await e.dispatcher.pass();
+  expect(newRuns().map((r) => [r.state, r.dropped])).toEqual([["cancelled", true]]);
+
+  clock = new Date(clock.getTime() + 60_000);
+  await move("in_progress");
+  await e.dispatcher.pass();
+  await e.dispatcher.pass();
+  expect(newRuns().map((r) => r.state)).toEqual(["cancelled", "working"]);
+  expect(live(e)).toHaveLength(1);
+});
+
 describe("a ticket file changed by hand during the start", () => {
   const path = () => join(dir, "projects/dash/tickets/DASH-1.md");
 

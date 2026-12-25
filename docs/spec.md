@@ -2781,7 +2781,9 @@ sequenceDiagram
   starting, of any kind of start (a new ticket, a rework run, a restart, a
   review run): the engine looks again after every step up to the launch of
   the agent, so none is started, and one launched in that very moment is
-  killed. A hand-off has its own rule (§7.11). Once the ticket moved, a
+  killed. A hand-off has its own rule (§7.11). A run cancelled so is marked
+  `dropped` and doesn't count as its round's rework run (§8.3): a ticket
+  moved back gets one. Once the ticket moved, a
   failure of the checkout, the template or `hc run` makes the run `failed`
   with the reason in its `error`; the ticket stays in its `active` state and
   the inbox shows `agent_stopped` (§7.8). So does an `omac` run whose node
