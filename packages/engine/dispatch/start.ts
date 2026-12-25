@@ -202,9 +202,10 @@ export interface StartRunOptions {
   /** The accounts marked unavailable after a usage limit (§7.11); none by default. */
   accountMarks?: () => readonly AccountMark[];
   /**
-   * Why the recorded run may no longer start, or `undefined` while it may: a
-   * hand-off the person dropped (§7.11). Asked again after every step of the
-   * start ({@link whileDue}); none by default.
+   * Why the recorded run may no longer start, or `undefined` while it may.
+   * Asked again after every step of the start ({@link whileDue}). By default
+   * a run is dropped once its ticket has left the state it runs for ({@link
+   * movedAway}, §7.6); a hand-off has its own rules (§7.11).
    */
   dropped?: (run: Run) => string | undefined;
 }
@@ -225,6 +226,26 @@ export async function whileDue<T>(
   const reason = options.dropped?.(run);
   if (reason !== undefined) throw new StartDropped(reason);
   return result;
+}
+
+/**
+ * Why a run that is starting is dropped: its ticket is gone or `left` the
+ * state the run is for, moved by the person while the start was under way.
+ * A ticket the run itself moved by submitting (an agent can be that quick)
+ * hasn't left: its submission is on the run before the ticket moves.
+ */
+export function movedAway(
+  store: Store,
+  run: Run,
+  left: (ticket: Ticket) => boolean,
+): string | undefined {
+  const latest = store.run(run.id) ?? run;
+  if (latest.submitted_at !== undefined) return undefined;
+  if (latest.kind === "implement" && latest.head !== undefined) return undefined;
+  const ticket = store.ticket(run.project, run.ticket as string);
+  // Deleted: a file that is only invalid for now keeps its last valid version (§5.6).
+  if (ticket === undefined) return `${run.ticket} no longer exists`;
+  return left(ticket) ? `${ticket.key} was moved to ${ticket.status} meanwhile` : undefined;
 }
 
 /**
@@ -328,10 +349,12 @@ export type StartRunResult =
  *    once the agent is idle for `task = "send"`, in the background.
  *
  * A failure after the ticket moved fails the run with its `error` and
- * leaves the ticket where it is, which raises `agent_stopped` (§7.8).
+ * leaves the ticket where it is, which raises `agent_stopped` (§7.8). A
+ * ticket the person moves on before the agent runs cancels the run, whose
+ * agent isn't started, or is killed again ({@link movedAway}).
  */
 export async function startRun(
-  options: StartRunOptions,
+  base: StartRunOptions,
   project: Project,
   candidate: DispatchCandidate & {
     /** The profile, for a rework run (§8.3); the `dispatch` effect's of `to` by default. */
@@ -353,8 +376,12 @@ export async function startRun(
     elevation?: RunElevation;
   },
 ): Promise<StartRunResult> {
-  const { store, runtime, now } = options;
+  const { store, runtime, now } = base;
   const { ticket, to, node, handoff } = candidate;
+  const options: StartRunOptions = {
+    ...base,
+    dropped: base.dropped ?? ((run) => movedAway(store, run, (t) => t.status !== to)),
+  };
   const profileName = candidate.profile ?? dispatchProfile(project.workflow, to);
   const asking = store.ticket(project.slug, ticket.key) ?? ticket;
   const resolved = resolveProfile(profileName, store.global, project);

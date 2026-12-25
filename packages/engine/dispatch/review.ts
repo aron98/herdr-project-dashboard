@@ -27,7 +27,7 @@ import {
   type Ticket,
   ticketBrief,
 } from "@herdr-board/core";
-import { followIntegration, raiseAutoDone } from "../forge/pull-requests.ts";
+import { followIntegration, raiseAutoDone, raisePrNotice } from "../forge/pull-requests.ts";
 import { canTakeRuns, type NodesResponse } from "../nodes/service.ts";
 import type { NodeSpec, Topology } from "../nodes/topology.ts";
 import { runCommand } from "../sandbox/omac.ts";
@@ -70,6 +70,7 @@ import {
   endStart,
   grantBridgeCode,
   launch,
+  movedAway,
   newCredential,
   newRunId,
   nodeAliases,
@@ -328,10 +329,12 @@ export function reviewBrief(
  *    run's labels and environment (§7.6), and delivers the task.
  *
  * The ticket doesn't move. A failure fails the run with its `error`; the
- * ticket stays in its review state, and the inbox shows `agent_stopped`.
+ * ticket stays in its review state, and the inbox shows `agent_stopped`. A
+ * ticket that has left that state since it was planned, or leaves it before
+ * the reviewer runs, cancels the run ({@link movedAway}).
  */
 export async function startReviewRun(
-  options: StartRunOptions,
+  base: StartRunOptions,
   project: Project,
   candidate: ReviewCandidate & {
     /** The commit to review; the submitted one ({@link submittedCommit}) by default. */
@@ -342,8 +345,13 @@ export async function startReviewRun(
     handoff?: Run;
   },
 ): Promise<StartRunResult> {
-  const { store, runtime, now } = options;
+  const { store, runtime, now } = base;
   const { ticket, node, profile: profileName, handoff } = candidate;
+  const options: StartRunOptions = {
+    ...base,
+    dropped:
+      base.dropped ?? ((run) => movedAway(store, run, (t) => leftReview(store, project, t, run))),
+  };
   const resolved = resolveProfile(profileName, store.global, project);
   const routing =
     candidate.routing ??
@@ -428,6 +436,19 @@ export async function startReviewRun(
   } catch (error) {
     return endStart(options, run, error);
   }
+}
+
+/**
+ * Whether the ticket has left the review `run` was started for (§8.2): it is
+ * in a state without a `review` effect, or came back to one since, which
+ * gets a run of its own.
+ */
+function leftReview(store: Store, project: Project, ticket: Ticket, run: Run): boolean {
+  const current = store.project(project.slug) ?? project;
+  return (
+    reviewProfile(current.workflow, ticket.status) === undefined ||
+    Date.parse(run.started_at) < Date.parse(reviewSince(store, current, ticket))
+  );
 }
 
 /**
@@ -564,7 +585,8 @@ class Unmoved extends Error {}
  * an `integrate` effect is entered only once the branch has integrated
  * (§8.5); if it doesn't, the ticket goes to human review instead
  * ({@link integrationFallback}) with an `integration_failed` notice. A
- * ticket that has left its review state, or has no such transition, stays.
+ * ticket that has left its review state, or has no such transition, stays;
+ * one that left it while its branch was merged gets a `pr_merged` notice.
  * One ticket's moves take turns ({@link moveTurn}). Returns the ticket as it
  * is afterwards.
  */
@@ -600,6 +622,8 @@ async function moveAfterReviewNow(
   let failure: string | undefined;
   let warning: string | undefined;
   let integrated = false;
+  /** Whether the branch is in the base now, without a pull request to follow (`merge`). */
+  let merged = false;
   if (hasEffect(p.workflow, planned, "integrate") && integrationPlan(store, p, current)) {
     const outcome = integrate
       ? await integrateTicket(integrate, store, p, current, { now })
@@ -609,6 +633,7 @@ async function moveAfterReviewNow(
       to = integrationFallback(p.workflow, current.status);
     } else {
       integrated = outcome.result !== "skipped";
+      merged = integrated && outcome.pullRequest === undefined;
       warning = outcome.warning;
     }
   }
@@ -631,6 +656,7 @@ async function moveAfterReviewNow(
       );
     } catch (error) {
       if (!(error instanceof Unmoved)) throw error;
+      if (merged) await noteMergedAnyway(store, p, key, warning, now);
       return unmoved();
     }
   }
@@ -650,6 +676,34 @@ async function moveAfterReviewNow(
   if (category === "done") await raiseAutoDone(store, p.slug, key, moved.status, now);
   if (warning !== undefined) await warnOnAutoDone(store, p.slug, key, warning, now);
   return moved;
+}
+
+/**
+ * Says that a review's move merged the ticket's branch though the ticket had
+ * been moved elsewhere meanwhile (§8.5): nobody asked for that merge, so
+ * nothing else tells the person that the work is in the base. Under `pr` the
+ * poll that follows the pull request says it. A `done` ticket needs no word.
+ */
+async function noteMergedAnyway(
+  store: Store,
+  project: Project,
+  key: string,
+  warning: string | undefined,
+  now: Date,
+): Promise<void> {
+  const status = store.ticket(project.slug, key)?.status;
+  const state = project.workflow.states.find((s) => s.id === status);
+  if (status === undefined || state?.category === "done") return;
+  const reason = `its branch was merged after its review, but the ticket was moved to ${state?.name ?? status} meanwhile and stays there: its work is in the base`;
+  await raisePrNotice(
+    store,
+    "pr_merged",
+    project.slug,
+    key,
+    status,
+    warning === undefined ? reason : `${reason}; ${warning}`,
+    now,
+  );
 }
 
 /** Whether the ticket's latest review came after `since`, when it entered its review state. */
