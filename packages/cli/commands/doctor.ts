@@ -16,6 +16,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  CONFIG_DEFAULTS,
   type GlobalConfig,
   type Health,
   healthContract,
@@ -35,6 +36,7 @@ import type { CliContext } from "../context.ts";
 import { healthSkew, skewMessage } from "../contract.ts";
 import { type Forward, parseTunnelService } from "../setup/files.ts";
 import { LocalHost } from "../setup/hosts.ts";
+import { servableBind, servablePort } from "../setup/serve.ts";
 import {
   ageOf,
   describeState,
@@ -297,6 +299,9 @@ async function checkWebUrl(
 ): Promise<void> {
   let webUrl: string;
   let pending: boolean;
+  /** Where the engine listens after its next start, and now when that differs. */
+  let bind: string;
+  let bindNow: RestartPending | undefined;
   let engine: Awaited<ReturnType<typeof signInProbe>>;
   try {
     const response = await fetcher(`${url}/v1/settings`, {
@@ -311,6 +316,8 @@ async function checkWebUrl(
     if (view.settings.web_url === undefined) return;
     webUrl = new URL(view.settings.web_url).origin;
     pending = view.restart_pending.some((p) => p.setting === "web_url");
+    bind = view.settings.bind ?? CONFIG_DEFAULTS.bind;
+    bindNow = view.restart_pending.find((p) => p.setting === "bind");
     engine = await signInProbe(url, fetcher);
   } catch (error) {
     add("warning", `can't check the web board's address (web_url): ${(error as Error).message}`);
@@ -319,7 +326,13 @@ async function checkWebUrl(
   const here = where === "here";
   const machine = here ? "this machine" : (where ?? "the engine's machine");
   const again = `board setup --engine ${where ?? "<its SSH host>"} --tailscale-serve`;
-  const look = `see tailscale serve status on ${machine}, and set it up again: ${again}`;
+  // What setup would refuse is said here already.
+  const look =
+    servablePort(bind) === undefined
+      ? `the engine's bind is ${bind}, and tailscale serve reaches it on 127.0.0.1 only: set bind = "${servableBind(bind)}" in config.toml on ${machine}, restart the engine, then: ${again}`
+      : bindNow
+        ? `the engine still runs without bind = ${JSON.stringify(bind)}: restart it, then: ${again}`
+        : `see tailscale serve status on ${machine}, and set it up again: ${again}`;
   let there: typeof engine;
   try {
     there = await signInProbe(webUrl, fetcher);

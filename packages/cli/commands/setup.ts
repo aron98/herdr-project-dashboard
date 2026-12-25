@@ -32,8 +32,18 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { join } from "node:path";
-import { CLIENT_CONFIG_DEFAULTS, CONFIG_DEFAULTS, type RestartPending } from "@herdr-board/core";
-import { settingsVersion } from "@herdr-board/engine";
+import {
+  CLIENT_CONFIG_DEFAULTS,
+  CONFIG_DEFAULTS,
+  type GlobalConfig,
+  type RestartPending,
+} from "@herdr-board/core";
+import {
+  DataFolder,
+  ENGINE_ID_HEADER,
+  parseLockHolder,
+  settingsVersion,
+} from "@herdr-board/engine";
 import { expandHome, loadGlobalConfig, resolveBind } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, engineToken, loadClientConfig, tokenFile } from "../client.ts";
@@ -62,14 +72,16 @@ import {
   SshHost,
   writeFileScript,
 } from "../setup/hosts.ts";
-import { configOf, proxyTarget, setUpServe } from "../setup/serve.ts";
+import { configOf, proxyTarget, servableBind, servablePort, setUpServe } from "../setup/serve.ts";
 import { type ClearWay, loginWorked, replaceHandMade } from "../setup/services.ts";
 import {
+  checkStart,
   DEFAULT_START_POLL_MS,
   DEFAULT_START_TIMEOUT_MS,
   engineCommand,
   engineRunsHere,
   initCommand,
+  restartByHand,
   restartEngineHere,
 } from "./engine.ts";
 import {
@@ -113,7 +125,8 @@ change is shown first and made only if you agree.
           and Tailscale Funnel (the public internet) is never used. To add
           it to an engine that is set up already, run board setup --engine
           <where> --tailscale-serve: it takes the address from the engine's
-          config (127.0.0.1 with any port; another address is refused) and
+          config (127.0.0.1 with any port; another address is refused,
+          localhost too, which isn't 127.0.0.1 everywhere) and
           changes nothing else that works. Here is refused when the engine
           that answers here is another machine's, through a tunnel. To turn
           it off:
@@ -188,9 +201,9 @@ export async function setupCommand(argv: readonly string[], context: CliContext)
     );
   }
   const bind = already?.bind ?? (await chooseBind(given, reach, host, here, asker, context));
-  if (serve && !isLoopbackBind(bind)) {
+  if (serve && servablePort(bind) === undefined) {
     throw new UsageError(
-      `--tailscale-serve needs an engine on 127.0.0.1 (--reach tunnel), not on ${bind}`,
+      `--tailscale-serve needs an engine on 127.0.0.1 (--reach tunnel), not on ${bind}; use --bind ${servableBind(bind)}`,
     );
   }
   say(`The engine: ${here ? "this machine" : where}, listening on ${bind} (${reach})`);
@@ -262,7 +275,7 @@ async function setUpAlready(
   if (text === undefined) {
     // A first engine here needs the port: something may have it already.
     const bind = given ?? CONFIG_DEFAULTS.bind;
-    if (host.local && isLoopbackBind(bind)) {
+    if (host.local && servablePort(bind) !== undefined) {
       const problem = await webUrlProblem(`http://${bind}`, host, context);
       if (problem && !problem.down) throw refusal(problem);
     }
@@ -270,6 +283,7 @@ async function setUpAlready(
   }
   const global = configOf(text, configName, host);
   const target = proxyTarget(global, configName, host);
+  if (host.local) await refuseUnstartable(context);
   const bind = global.bind ?? CONFIG_DEFAULTS.bind;
   if (given !== undefined && given !== bind) {
     throw new CliError(
@@ -299,8 +313,19 @@ function refusal(problem: WebUrlProblem): CliError {
   return new CliError(`${problem.message}. Nothing was changed; ${problem.fix}`);
 }
 
-function isLoopbackBind(bind: string): boolean {
-  return /^(127\.0\.0\.1|localhost):/.test(bind);
+/**
+ * Refuses an engine here that couldn't start (again), which it has to for
+ * `web_url`: found out later, it would be stopped by then.
+ */
+async function refuseUnstartable(context: CliContext): Promise<void> {
+  try {
+    await checkStart(context);
+  } catch (error) {
+    if (!(error instanceof CliError)) throw error;
+    throw new CliError(
+      `Nothing was changed: the engine here has to start again to read web_url, and it couldn't: ${error.message}`,
+    );
+  }
 }
 
 /**
@@ -488,7 +513,14 @@ async function serveThere(
 
 /** Puts `tailscale serve` in front of the engine this machine reaches at `url`. */
 async function addServe(url: string, host: Host, asker: Asker, context: CliContext): Promise<void> {
-  const problem = await webUrlProblem(url, host, context);
+  const problem = await webUrlProblem(url, host, context).catch((error: unknown) => {
+    // The machine's config can't be read any more, or is another one by now.
+    if (!(error instanceof CliError)) throw error;
+    return {
+      message: error.message,
+      fix: "once that is settled, run board setup again with --tailscale-serve",
+    };
+  });
   if (problem) {
     asker.fail(problem.fix);
     asker.say(
@@ -506,9 +538,19 @@ async function addServe(url: string, host: Host, asker: Asker, context: CliConte
   if (webUrl !== undefined) await useWebUrl(webUrl, url, host, asker, context);
 }
 
-/** Asks the engine at `url` with this machine's token, if it has one; throws when it can't connect. */
-async function askEngine(url: string, path: string, context: CliContext): Promise<Response> {
-  const token = await engineToken(context).catch(() => undefined);
+/**
+ * Asks the engine at `url` with this machine's token, if it has one; throws
+ * when it can't connect. The token of an engine `here` is the one it wrote,
+ * whichever engine `client.toml` names.
+ */
+async function askEngine(
+  url: string,
+  path: string,
+  context: CliContext,
+  here = false,
+): Promise<Response> {
+  const own = here ? (await readOptional(join(context.configDir, "token")))?.trim() : undefined;
+  const token = own || (await engineToken(context).catch(() => undefined));
   return (context.fetch ?? fetch)(`${url}${path}`, {
     headers: token === undefined ? {} : { authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
@@ -543,10 +585,11 @@ interface EngineSettings {
 
 async function engineSettings(
   url: string,
+  host: Host,
   context: CliContext,
 ): Promise<EngineSettings | undefined> {
   try {
-    const response = await askEngine(url, "/v1/settings", context);
+    const response = await askEngine(url, "/v1/settings", context, host.local);
     return response.ok ? ((await response.json()) as EngineSettings) : undefined;
   } catch {
     return undefined;
@@ -554,12 +597,75 @@ async function engineSettings(
 }
 
 /**
+ * The id (`Board-Engine-Id`) of the engine at `url`, from a sign-in without a
+ * token; `undefined` when none answers there.
+ */
+async function engineIdAt(url: string, context: CliContext): Promise<string | undefined> {
+  try {
+    const response = await (context.fetch ?? fetch)(`${url}/v1/session`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+      redirect: "manual",
+      signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+    });
+    return response.headers.get(ENGINE_ID_HEADER) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The id the engine that took the data folder on `host` last wrote into its
+ * lock file (§5.6): random at each start, so only that engine answers with it.
+ */
+async function engineIdOn(
+  host: Host,
+  global: GlobalConfig,
+  context: CliContext,
+): Promise<string | undefined> {
+  const dataDir = global.data_dir ?? CONFIG_DEFAULTS.data_dir;
+  if (host.local) {
+    const { lock } = new DataFolder(expandHome(dataDir, context.home));
+    return parseLockHolder((await readOptional(lock)) ?? "")?.id;
+  }
+  // From the home folder, where the engine starts there.
+  const { lock } = new DataFolder(expandHome(dataDir, "."));
+  const read = await host.run(`cd "$HOME" && cat -- ${shQuote(lock)} 2>/dev/null || true\n`, {
+    step: `Looking for the engine that runs on ${host.name}`,
+  });
+  return parseLockHolder(read.stdout)?.id;
+}
+
+/**
+ * Asks at `target` on another machine itself, where `tailscale serve` there
+ * will look for the engine: its id, or why there is none.
+ */
+async function engineIdThere(
+  host: Host,
+  target: string,
+): Promise<{ id: string } | { why: string; noCurl?: boolean }> {
+  const NO_CURL = 127;
+  const asked = await host.run(
+    `command -v curl >/dev/null 2>&1 || exit ${NO_CURL}
+curl -q -sS --noproxy '*' --max-time 10 -D - -o /dev/null -X POST -H 'Content-Type: application/json' --data '{}' ${shQuote(`${target}/v1/session`)} </dev/null
+`,
+    { step: `Asking the engine at ${target} on ${host.name}`, timeoutMs: 20_000, mayFail: true },
+  );
+  if (asked.code === NO_CURL) return { why: "it has no curl to ask with", noCurl: true };
+  if (asked.code !== 0) return { why: why(asked) };
+  const id = new RegExp(`^${ENGINE_ID_HEADER}:\\s*(\\S+)`, "im").exec(asked.stdout)?.[1];
+  return id === undefined ? { why: "what answers there isn't an engine" } : { id };
+}
+
+/**
  * Why the engine at `url` can't be given a `web_url`; `undefined` when it is
- * the engine on `host` and says that it knows the setting. One from before it
- * (its schema lacks it, or it has no schema at all, 404) would refuse its
- * config at its next start. What answers can be another machine's engine,
- * through a tunnel: the one on this machine holds its data folder's lock, and
- * the one on `host` has read the config that is there.
+ * the engine on `host`, answers there where `tailscale serve` will look for
+ * it, and says that it knows the setting. One from before it (its schema
+ * lacks it, or it has no schema at all, 404) would refuse its config at its
+ * next start. What answers can be another machine's engine, through a tunnel:
+ * the one on `host` has the id that is in the data folder there, and has read
+ * the config there.
  */
 async function webUrlProblem(
   url: string,
@@ -571,8 +677,16 @@ async function webUrlProblem(
   const engine = `the engine on ${host.name}`;
   let response: Response;
   try {
-    response = await askEngine(url, "/v1/settings/schema", context);
+    response = await askEngine(url, "/v1/settings/schema", context, host.local);
   } catch (error) {
+    if (host.local && (await engineRunsHere(context))) {
+      const byHand = await restartByHand(context);
+      return {
+        message: `an engine runs here, but doesn't answer at ${url}, the address in ${configNameOn(host, context)} (${(error as Error).message})`,
+        fix: `if it has only just started, wait until it answers; if bind changed since it started, restart it (${byHand ?? "the way it was started"}), ${again}`,
+        down: false,
+      };
+    }
     // One that takes the connection and never answers is running. On this
     // machine, one that ends it can be a tunnel whose engine is down.
     const { name, code } = error as Error & { code?: string };
@@ -586,7 +700,7 @@ async function webUrlProblem(
   const elsewhere: WebUrlProblem = {
     message: host.local
       ? `what answers at ${url} isn't an engine on this machine (none here has read ${configNameOn(host, context)} and holds its data folder); an SSH tunnel probably leads there to the engine's machine`
-      : `the engine that answers at ${url} isn't the one on ${host.name}: it doesn't have the settings of ${configNameOn(host, context)} there`,
+      : `the engine that answers at ${url} isn't the one on ${host.name}: it doesn't have the data folder and the settings of ${configNameOn(host, context)} there`,
     fix: host.local
       ? "name that machine: board setup --engine <its SSH host> --tailscale-serve"
       : `see where this machine's tunnel leads (board doctor), ${again}`,
@@ -604,11 +718,34 @@ async function webUrlProblem(
     }
   }
   if (known === true) {
-    const has = await engineSettings(url, context);
+    const has = await engineSettings(url, host, context);
+    const configName = configNameOn(host, context);
     const text = host.local
-      ? await readOptional(configNameOn(host, context))
+      ? await readOptional(configName)
       : configIn(await readThere(host, READ_CONFIG));
-    return has && has.version === settingsVersion(text) ? undefined : elsewhere;
+    if (has?.version !== settingsVersion(text)) return elsewhere;
+    // An engine can run without a config: then it has every default.
+    const global = text === undefined ? {} : configOf(text, configName, host);
+    const target = proxyTarget(global, configName, host);
+    const id = await engineIdAt(url, context);
+    if (id === undefined || id !== (await engineIdOn(host, global, context))) return elsewhere;
+    // Here, `url` is the target.
+    if (host.local) return undefined;
+    const there = await engineIdThere(host, target);
+    if ("id" in there && there.id === id) return undefined;
+    const reason = "id" in there ? "another engine answers there" : there.why;
+    if ("noCurl" in there) {
+      return {
+        message: `can't check on ${host.name} that the engine answers at ${target}, where tailscale serve looks for it: ${reason}`,
+        fix: `install curl on ${host.name}, ${again}`,
+        down: false,
+      };
+    }
+    return {
+      message: `${engine} doesn't answer at ${target} there, where tailscale serve looks for it (${reason})`,
+      fix: `if bind changed in ${configName} there since the engine started, restart it (ssh ${host.name} ${START_SCRIPT}), ${again}`,
+      down: false,
+    };
   }
   if (known === false) {
     return {
@@ -628,9 +765,10 @@ async function webUrlProblem(
 async function webUrlUse(
   url: string,
   webUrl: string,
+  host: Host,
   context: CliContext,
 ): Promise<"used" | "pending" | "missing" | undefined> {
-  const has = await engineSettings(url, context);
+  const has = await engineSettings(url, host, context);
   if (!has) return undefined;
   const { web_url } = has.settings;
   if (web_url === undefined || new URL(web_url).origin !== webUrl) return "missing";
@@ -648,11 +786,19 @@ async function useWebUrl(
   asker: Asker,
   context: CliContext,
 ): Promise<void> {
-  let use = await webUrlUse(engineAt, webUrl, context);
+  let use = await webUrlUse(engineAt, webUrl, host, context);
   if (use === "pending" || use === undefined) {
-    const byHand = host.local
-      ? "restart the engine here: hc kill board-engine, then board engine start"
-      : `ssh ${host.name} ${START_SCRIPT}`;
+    const restart = host.local ? await restartByHand(context) : `ssh ${host.name} ${START_SCRIPT}`;
+    if (restart === undefined) {
+      const rest =
+        "restart the engine here the way it was started, then run board setup again with --tailscale-serve";
+      asker.fail(rest);
+      asker.say(
+        `Failed: the engine here runs without web_url = ${webUrl}, so signing in there is refused, and it isn't in a terminal board engine start made, so setup can't restart it. To do it by hand:\n    ${rest}`,
+      );
+      return;
+    }
+    const byHand = host.local ? `restart the engine here: ${restart}` : restart;
     if (
       !(await asker.confirm(
         `Restart the engine on ${host.name} to read web_url? Agent runs keep going.`,
@@ -685,7 +831,7 @@ async function useWebUrl(
     // The start script doesn't wait for an engine that is slow to start.
     const until = Date.now() + (context.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS);
     for (;;) {
-      use = await webUrlUse(engineAt, webUrl, context);
+      use = await webUrlUse(engineAt, webUrl, host, context);
       if (use === "used" || use === "missing" || Date.now() >= until) break;
       await Bun.sleep(context.startPollMs ?? DEFAULT_START_POLL_MS);
     }

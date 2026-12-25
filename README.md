@@ -115,7 +115,8 @@ board doctor                                     # the address answers and leads
 
 It needs Tailscale signed in on the engine's machine, and MagicDNS and HTTPS
 certificates turned on for the tailnet (the DNS page of Tailscale's admin
-console). An engine on another address, or one too old for `web_url` (update
+console), and `curl` there when that is another machine. An engine on another
+address (`localhost` too: write `bind = "127.0.0.1:7317"`), or one too old for `web_url` (update
 it with `board engine update`), is refused before anything changes; one on
 another machine must be running. `--engine here` (the default) is for the
 engine's own machine: on a computer that only reaches the engine through a

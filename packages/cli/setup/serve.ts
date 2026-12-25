@@ -102,21 +102,38 @@ export interface ServeOptions {
  * left to do: nothing is changed then.
  */
 export async function setUpServe(options: ServeOptions): Promise<string | undefined> {
-  const { asker } = options;
+  const { asker, host } = options;
+  let served: Served = { is: "no" };
   try {
-    return await serve(options);
+    return await serve(options, (now) => {
+      served = now;
+    });
   } catch (error) {
     if (!(error instanceof CliError)) throw error;
     const rest = "once that is settled, run board setup again with --tailscale-serve";
     asker.fail(rest);
-    asker.say(
-      `Failed: tailscale serve isn't set up: ${error.message}\nTo do it by hand:\n    ${rest}`,
-    );
+    const { is, origin } = served as Served;
+    const state = {
+      no: "tailscale serve isn't set up",
+      unknown: `tailscale serve ran on ${host.name}, and may lead ${origin} to the engine by now (tailscale serve status there says), but web_url isn't set`,
+      yes: `tailscale serve on ${host.name} leads ${origin} to the engine, but setup couldn't set web_url, without which signing in there is refused`,
+    }[is];
+    asker.say(`Failed: ${state}: ${error.message}\nTo do it by hand:\n    ${rest}`);
     return undefined;
   }
 }
 
-async function serve(options: ServeOptions): Promise<string | undefined> {
+/** Whether `tailscale serve` leads `origin` to the engine; `unknown` once it ran and its state can't be read. */
+interface Served {
+  is: "no" | "unknown" | "yes";
+  origin?: string;
+}
+
+/** `onServed` is told each change of whether it serves. */
+async function serve(
+  options: ServeOptions,
+  onServed: (served: Served) => void,
+): Promise<string | undefined> {
   const { host, config, configName, asker } = options;
   const text = await host.sh(`cat ${config}\n`, "reading the engine's config");
   const global = configOf(text, configName, host);
@@ -132,6 +149,19 @@ async function serve(options: ServeOptions): Promise<string | undefined> {
   }
   const port = current ? Number(current.port || "443") : 443;
   const origin = originOf(name, port);
+
+  const line = `web_url = ${JSON.stringify(origin)}`;
+  const withWebUrl = (text: string, global: GlobalConfig): string => {
+    const edited = editTomlReport(text, { ...global, web_url: origin });
+    if (edited.rewritten || !parseGlobalConfig(edited.text).ok) {
+      throw new CliError(
+        `can't add web_url to ${configName} on ${host.name} without rewriting the file; add ${line} at its top by hand`,
+      );
+    }
+    return edited.text;
+  };
+  // Before tailscale serve runs: it is no use without web_url.
+  if (current === undefined) withWebUrl(text, global);
 
   /** What the port serves now; throws when that must stay. */
   const usablePort = async (): Promise<"free" | "ours"> => {
@@ -160,39 +190,29 @@ async function serve(options: ServeOptions): Promise<string | undefined> {
     if (!(await asker.confirm(`Run it on ${host.name}?`, command, byHand))) return undefined;
     // The question may have waited long: the port can be in use by now.
     await usablePort();
+    onServed({ is: "unknown", origin });
     const result = await host.run(
       `${shQuote(program)} serve --bg --https=${port} ${shQuote(target)} </dev/null\n`,
       { step: `Starting tailscale serve on ${host.name}`, timeoutMs: 60_000 },
     );
-    if (result.code !== 0) {
-      throw new CliError(`tailscale serve on ${host.name} failed: ${why(result)}`);
-    }
-    // It can end with 0 without serving: when the tailnet has yet to allow
-    // it, it only prints where to.
+    // What it serves decides, not its exit code: it can end with 0 without
+    // serving (when the tailnet has yet to allow it, it only prints where
+    // to), and a lost connection says nothing.
     const after = portState(await serveConfig(host, program), name, port, target);
     if (after !== "ours") {
+      onServed({ is: "no" });
       throw new CliError(
-        `tailscale serve on ${host.name} ended without serving the engine: ${why(result)}`,
+        `tailscale serve on ${host.name} ${result.code === 0 ? "ended without serving the engine" : "failed"}: ${why(result)}`,
       );
     }
     asker.say(`${origin} leads to the engine on ${host.name}.`);
   }
+  onServed({ is: "yes", origin });
 
   if (current?.origin === origin) {
     asker.say(`Kept ${configName} (web_url = ${origin}).`);
     return origin;
   }
-  const line = `web_url = ${JSON.stringify(origin)}`;
-  const withWebUrl = (text: string, global: GlobalConfig): string => {
-    const edited = editTomlReport(text, { ...global, web_url: origin });
-    if (edited.rewritten || !parseGlobalConfig(edited.text).ok) {
-      throw new CliError(
-        `can't add it to ${configName} on ${host.name} without rewriting the file; add ${line} at its top by hand`,
-      );
-    }
-    return edited.text;
-  };
-  withWebUrl(text, global);
   asker.say(
     `The engine takes the web board's sign-ins from that address once ${configName} on ${host.name} names it:`,
   );
@@ -270,16 +290,32 @@ export function configOf(text: string, configName: string, host: Host): GlobalCo
 }
 
 /**
+ * The port of a `bind` that `tailscale serve` reaches: on `127.0.0.1` itself.
+ * `localhost` isn't it: an engine there may listen on `::1` only (it does on
+ * macOS). Nor is port 0, which is another one at each start.
+ */
+export function servablePort(bind: string): number | undefined {
+  const port = Number(/^127\.0\.0\.1:(\d+)$/.exec(bind)?.[1] ?? 0);
+  return port === 0 ? undefined : port;
+}
+
+/** The `bind` to have instead of one {@link servablePort} refuses. */
+export function servableBind(bind: string): string {
+  const port = Number(/:(\d+)$/.exec(bind)?.[1] ?? 0);
+  return port === 0 ? CONFIG_DEFAULTS.bind : `127.0.0.1:${port}`;
+}
+
+/**
  * Where the proxy finds the engine: plain HTTP on 127.0.0.1, the form
  * `tailscale serve` documents. Throws for an engine on another address, or
  * one that serves HTTPS itself.
  */
 export function proxyTarget(global: GlobalConfig, configName: string, host: Host): string {
   const bind = global.bind ?? CONFIG_DEFAULTS.bind;
-  const port = /^(?:127\.0\.0\.1|localhost):(\d+)$/.exec(bind)?.[1];
+  const port = servablePort(bind);
   if (port === undefined) {
     throw new CliError(
-      `the engine on ${host.name} listens on ${bind}, not on 127.0.0.1, where tailscale serve reaches it; set bind = "127.0.0.1:7317" in ${configName} there (other machines then need a tunnel to it), or use its address without tailscale serve`,
+      `the engine on ${host.name} listens on ${bind}, not on 127.0.0.1, where tailscale serve reaches it; set bind = "${servableBind(bind)}" in ${configName} there and restart the engine (other machines then need a tunnel to it), or use its address without tailscale serve`,
     );
   }
   if (global.tls_cert) {

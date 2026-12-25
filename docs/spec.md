@@ -1713,20 +1713,28 @@ the tailnet with `tailscale serve` (`--tailscale-serve`, below).
   tunnels stay as they are (`--reach` is `tunnel` when it isn't given; an
   engine on another address, or one that serves HTTPS itself, is refused). It
   can be added to an engine that is set up already: its address comes from its
-  own config, whatever its port on `127.0.0.1` (a different `--bind` is
-  refused, as are a `--reach` other than `tunnel`, and `--bin` for an engine
+  own config, whatever its port on `127.0.0.1` (`localhost` is refused, naming
+  `127.0.0.1:<port>`: an engine there may listen on `::1` only, as it does on
+  macOS; a different `--bind` is refused, as are a `--reach` other than `tunnel`, and `--bin` for an engine
   that runs), and when this computer reaches it (`client.toml` names that
   machine, or the engine there has this computer's token), its install, this
   computer's tunnel, the key's line in `authorized_keys` and `client.toml`
   stay as they are. Before anything is asked or changed it refuses, and exits
   with 1: an engine whose config has another address or HTTPS, one that
-  answers but is too old (below), one on another machine that this
+  answers but is too old (below), one here that runs but doesn't answer at the
+  address in its config (`bind` changed since it started) or couldn't start
+  again for `web_url` (settings it would refuse, or a `client.toml` that
+  `install` or `move` pointed at another machine), one on another machine that this
   computer is set up for but that doesn't answer, and an engine that answers
   but isn't the one on the machine named: with `--engine here` (the default),
   this computer's port can be its tunnel to the engine's machine. An engine
-  is this computer's only when one here holds the data folder's lock (§5.6),
-  and on any machine it must have read the `config.toml` that is there
-  (`version` in `GET /v1/settings`). `here` is also refused, tunnel up or
+  is this computer's only when one here holds the data folder's lock (§5.6).
+  On any machine, its `Board-Engine-Id` (§13.2) must be the one in
+  `runtime/engine.lock` of the data folder there, which is random at each
+  start, and it must have read the `config.toml` that is there (`version` in
+  `GET /v1/settings`). The same engine must answer at the exact address
+  `tailscale serve` is given, asked on its own machine (on another one over
+  SSH with `curl`, which must be installed there). `here` is also refused, tunnel up or
   not, when no engine runs here and `client.toml` names the machine it was
   installed on; the message gives the command with `--engine <that machine>`. An
   engine here that isn't running is started first. On the engine's machine it asks Tailscale for its
@@ -1749,7 +1757,10 @@ the tailnet with `tailscale serve` (`--tailscale-serve`, below).
   /v1/settings/schema`) lists it: an engine from before it, whose schema lacks
   it or which has none (404), would refuse its config and not start again.
   Only a failed connection counts as an engine that isn't running. A
-  `tailscale serve` that fails, or ends without serving, sets no `web_url`. It
+  `tailscale serve` that fails, or ends without serving, sets no `web_url`;
+  when it serves and `web_url` then can't be set, the message says both. An
+  engine here that runs outside herdr-core can't be restarted by setup: the
+  restart is left to do, and the command exits with 1. It
   never uses Tailscale Funnel, which would put the board on the public
   internet. To turn it off: `tailscale serve --https=443 off` on the
   engine's machine, remove `web_url` from its config and restart the engine.
@@ -1987,7 +1998,8 @@ warning otherwise, since this computer may not be on the tailnet. One that
 leads to something else, to another engine or to none (502), or from which
 the engine refuses sign-ins (it hasn't restarted with `web_url` yet, or the
 proxy changes `Host`) is a problem. Each names the command that sets it up
-again.
+again, and first the `bind` to set when the engine's isn't on `127.0.0.1`
+(`localhost` isn't either), or the restart it needs to read a changed one.
 
 A tunnel service's process runs while ssh still connects (up to its 20 s
 `ConnectTimeout`, longer behind a proxy), and one that keeps failing runs for
@@ -2367,6 +2379,8 @@ Update all direct dependencies to their latest minor versions…
   `runtime/engine.lock` at start-up and refuses to start if another engine
   holds it. The lock is an operating-system file lock (`flock`), so it ends
   with the process however it ends: a crashed engine leaves no stale lock.
+  The file says who took it last (process, machine, time) and that engine's
+  random id, the `Board-Engine-Id` it answers with (§13.2).
 - Writes are atomic (write to a temporary file in the same folder, flush it,
   then rename). The engine removes temporary files an interrupted write left
   behind when it starts.
@@ -5885,7 +5899,8 @@ them as the person would (§14).
   the address agents get: a worker behind a tunnel isn't on the tailnet.
   Every answer of `POST /v1/session` carries `Board-Engine-Id`, a random id
   the engine makes at each start, with which `board doctor` tells whether an
-  address leads to this engine (§4.7).
+  address leads to this engine (§4.7). `runtime/engine.lock` has it too, with
+  which `board setup` tells whose engine answers.
 - **Rotating the token:** `board token rotate` calls `POST /v1/token/rotate`
   (the human token as a bearer token only), so it works from any machine
   that reaches the engine. The engine writes a new human token to its token

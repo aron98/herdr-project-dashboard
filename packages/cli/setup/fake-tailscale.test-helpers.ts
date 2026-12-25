@@ -4,7 +4,7 @@
  * Go's `ipn.ServeConfig`, and logs every call to `$HOME/.tailscale/log`.
  * `fail` there makes `serve --bg` fail with its text; `noop` makes it print
  * its text and end with 0 without serving, as it does on a tailnet that has
- * yet to allow serve.
+ * yet to allow serve. (`curl` is what a test's fake `curl` prints.)
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -38,7 +38,10 @@ export interface FakeTailscale {
   /** Every call that could change something. */
   changes(): Promise<string[]>;
   calls(): Promise<string[]>;
-  write(file: "status.json" | "serve.json" | "down" | "fail" | "noop", text: string): Promise<void>;
+  write(
+    file: "status.json" | "serve.json" | "down" | "fail" | "noop" | "curl",
+    text: string,
+  ): Promise<void>;
 }
 
 /** Puts the fake in `bin`, for the machine whose home folder is `home`. */
