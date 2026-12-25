@@ -103,7 +103,8 @@ export const SESSION_PATH = "/v1/session";
 /**
  * On every answer of `POST /v1/session`: an id the engine makes at each start,
  * so `board doctor` can tell, without sending a token, that two addresses lead
- * to the same engine (§4.7).
+ * to the same engine (§4.7). It is in `runtime/engine.lock` too, so `board
+ * setup` can tell that the engine at an address is the one on a machine.
  */
 export const ENGINE_ID_HEADER = "Board-Engine-Id";
 
@@ -317,10 +318,10 @@ export function createHandler(
   contract: EngineContract = ENGINE_CONTRACT,
   gate: WriteGate = new WriteGate(),
   webUrl?: URL,
+  engineId: string = crypto.randomUUID(),
 ): (request: Request, keepOpen?: () => void) => Promise<Response> {
   const auth = humanAuth(humanToken);
   const own = authRoutes(auth);
-  const engineId = crypto.randomUUID();
   return async (request, keepOpen) => {
     let isWeb = false;
     let isSignIn = false;
@@ -575,6 +576,7 @@ export function startServer(options: ServerOptions): EngineServer {
     options.contract,
     options.gate,
     webUrl,
+    options.store.engineId,
   );
   const open = new Set<ServerWebSocket<SocketData>>();
   const sockets = webSockets(

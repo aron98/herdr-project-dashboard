@@ -5,7 +5,9 @@
  * other; what a proxy says about the client changes nothing.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { parseLockHolder } from "../store/lock.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import type { ErrorBody } from "./errors.ts";
@@ -239,6 +241,9 @@ test("every sign-in answer names the engine, the same at both addresses; nothing
   const id = own.headers.get(ENGINE_ID_HEADER);
   expect(id).toMatch(/^[0-9a-f-]{36}$/);
   expect(web.headers.get(ENGINE_ID_HEADER)).toBe(id);
+  // board setup compares it with the one in the data folder of a machine.
+  const lock = await readFile(store.folder.lock, "utf8");
+  expect(parseLockHolder(lock)?.id).toBe(id as string);
   expect(other.headers.get(ENGINE_ID_HEADER)).toBe(id);
   expect((await direct("/v1/health")).headers.get(ENGINE_ID_HEADER)).toBeNull();
 });
