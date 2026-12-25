@@ -185,6 +185,38 @@ describe("guarded git", () => {
     expect(await refusal(clone)).toContain("objects/info/alternates");
   });
 
+  test("a link where a run may write, which git would write or read through", async () => {
+    const elsewhere = join(dir, "elsewhere");
+    await writeFile(elsewhere, "");
+    const common = join(clone, ".git");
+    // In what every run on the clone may write: no git command there.
+    for (const name of ["refs/heads/board/x", "logs/refs/heads/board/DASH-9"]) {
+      const link = join(common, name);
+      await mkdir(join(link, ".."), { recursive: true });
+      await symlink(elsewhere, link);
+      expect(await refusal()).toContain(`${link} is a link`);
+      expect(await refusal(clone)).toContain(`${link} is a link`);
+      await rename(link, join(dir, "gone"));
+    }
+    // In the worktree's own git folder: none on that worktree.
+    const log = join(admin, "logs/HEAD");
+    await rename(log, `${log}.old`);
+    await symlink(elsewhere, log);
+    expect(await refusal()).toContain(`${log} is a link`);
+    expect((await engine(clone, "status")).code).toBe(0);
+    await rename(`${log}.old`, log);
+    // The folders themselves, which a run on macOS can replace.
+    for (const name of ["objects", "refs/heads/board"]) {
+      const folder = join(common, name);
+      await rename(folder, `${folder}.old`);
+      await symlink(`${folder}.old`, folder);
+      expect(await refusal()).toContain(`${folder} is a link`);
+      await rename(folder, join(dir, "gone"));
+      await rename(`${folder}.old`, folder);
+    }
+    expect((await engine(worktree, "status")).code).toBe(0);
+  });
+
   test("a worktree that names another git folder", async () => {
     // Another repository, whose config the run wrote.
     const other = join(dir, "other");

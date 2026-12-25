@@ -4,7 +4,7 @@
  * what they do to a real clone.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readFile, realpath } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { GlobalConfig } from "@herdr-board/core";
 import { type FakeCall, FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
@@ -451,6 +451,35 @@ describe("prepareCheckout (§7.5) running git on this machine", () => {
   });
   afterEach(async () => {
     await removeDir(root);
+  });
+
+  test("the brief is never written through a link in the worktree", async () => {
+    const runtime = new FakeRuntime({ topology }).onExec((_node, argv, options) =>
+      sh(argv, options.cwd),
+    );
+    const local: CheckoutRequest = {
+      ...request,
+      project: { slug: "dash", repo: origin, base_branch: "main", nodes: {} },
+    };
+    const { worktree } = await prepareCheckout(runtime, local);
+    const brief = join(worktree, ".board/ticket.md");
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    await writeFile(join(outside, "ticket.md"), "theirs");
+
+    // The file: replaced, not followed.
+    await must(["rm", brief]);
+    await symlink(join(outside, "ticket.md"), brief);
+    await prepareCheckout(runtime, local);
+    expect((await lstat(brief)).isFile()).toBe(true);
+    expect(await readFile(brief, "utf8")).toBe(request.brief);
+
+    // Its folder: the step fails.
+    await must(["mv", join(worktree, ".board"), join(root, "old")]);
+    await symlink(outside, join(worktree, ".board"));
+    await expect(prepareCheckout(runtime, local)).rejects.toThrow(".board is a link");
+    expect(await readFile(join(outside, "ticket.md"), "utf8")).toBe("theirs");
+    expect(await readdir(outside)).toEqual(["ticket.md"]);
   });
 
   test("clone, worktree, brief; .board/ticket.md isn't seen by git; a second run reuses it", async () => {

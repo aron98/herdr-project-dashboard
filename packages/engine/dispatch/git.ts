@@ -7,6 +7,8 @@
  * - the worktree's `.git` file, its `commondir` and its `gitdir` must name
  *   each other, and the clone the caller expects;
  * - `objects/info/` must hold no `alternates` or `http-alternates`;
+ * - the folders a run can write must hold no link git would write or read
+ *   through, nor be one: git makes none there;
  * - `config`, the worktree's `config.worktree` and nothing they include must
  *   set a key that runs a program ({@link REFUSED_GIT_KEYS_ERE});
  *
@@ -87,6 +89,14 @@ board_guard() {
       refuse "the clone has $bg_common/objects/info/$bg_f, which takes objects from another folder"
     fi
   done
+  for bg_f in objects objects/info refs/heads/board logs/refs/heads/board; do
+    [ ! -L "$bg_common/$bg_f" ] || refuse "$bg_common/$bg_f is a link, which git didn't make: put the folder back"
+  done
+  bg_f=$(find "$bg_common/refs/heads/board" "$bg_common/logs/refs/heads/board" -type l 2>/dev/null | head -n 1)
+  if [ -z "$bg_f" ] && [ "$bg_git" != "$bg_common" ]; then
+    bg_f=$(find "$bg_git" -name modules -prune -o -type l -print 2>/dev/null | head -n 1)
+  fi
+  [ -z "$bg_f" ] || refuse "$bg_f is a link, which git didn't make: remove it"
   for bg_f in "$bg_common/config" "$bg_common/config.worktree" "$bg_git/config.worktree"; do
     if [ ! -e "$bg_f" ] && [ ! -L "$bg_f" ]; then continue; fi
     bg_keys=$(cd / && git config --file "$bg_f" --no-includes --name-only --list) || refuse "the clone's config $bg_f can't be read"

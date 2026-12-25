@@ -137,8 +137,19 @@ const EXCLUDE_SCRIPT = [
 /** Shell snippet: remove the worktree `$1` from its clone, not from inside it. */
 const REMOVE_WORKTREE_SCRIPT = 'board_remove_worktree "$1"';
 
-/** Shell snippet: write `$3` to `$1/$2`, making its folder. */
-const WRITE_SCRIPT = 'mkdir -p "$(dirname "$1/$2")" && printf "%s" "$3" > "$1/$2"';
+/**
+ * Shell snippet: write `$3` to `$1/$2`, making its folder. The repository or
+ * a run can have put a link at either name, to have the engine write
+ * elsewhere on the node: the folder is entered and must be the worktree's
+ * own, and the file is made anew (`set -C` follows no link).
+ */
+const WRITE_SCRIPT = [
+  'cd -P -- "$1" || exit',
+  'at=$(pwd -P) dir=$(dirname "$2") name=$(basename "$2")',
+  'mkdir -p "$dir" && cd -P -- "$dir" || exit',
+  '[ "$(pwd -P)" = "$at/$dir" ] || { echo "$1/$dir is a link: remove it from the worktree, and from the repository if it is committed" >&2; exit 1; }',
+  'rm -f -- "$name" && set -C && printf "%s" "$3" > "$name"',
+].join("\n");
 
 /**
  * Prepares the ticket's checkout on `request.node` (§7.5):
