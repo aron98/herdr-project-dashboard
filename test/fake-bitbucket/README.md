@@ -17,6 +17,10 @@ merge (409).
 - `vetoes`, `conflicted`, `outcome`: what the merge test answers;
 - `builds`, `minimumBuilds`, `conditions`: build statuses by commit, and
   which of them the repository requires;
+- `strategies`, `flags`: the merge strategies allowed, and each one's flag;
+- `ACCOUNT`, a comment's `author`, `namesAccount`: the token's account, who
+  wrote a comment, and whether answers name the account (`X-AUSERNAME`);
+- `shownHead`: a head pull requests are still shown with after a push;
 - `drafts = false`: a version before draft pull requests;
 - `pageSize`: shorter pages, to test paging;
 - `intercept`: answers a request instead of the fake (a login page, a 5xx).
@@ -25,4 +29,19 @@ A lost answer is tested one level up: the test's `exec` runs the command and
 then fails as if the node had gone away, so the request has arrived.
 
 The endpoints and fields are those of Atlassian's OpenAPI documents for 8.9,
-8.19 and 9.6.
+8.19 and 9.6 (`https://dac-static.atlassian.com/server/bitbucket/<version>.swagger.v3.json`):
+among them a comment anchor's `diffType` `EFFECTIVE`, an error's
+`exceptionName`, and the settings' `mergeConfig.strategies` and minimum of
+builds. Three things aren't there:
+
+- the names in `exceptionName`: the classes are in the Java API's reference
+  (8.9 and 9.4: `com.atlassian.bitbucket.pull.PullRequestOutOfDateException`
+  and `NoSuchPullRequestException`), and an answer with one is in Atlassian's
+  article "Bitbucket Server REST API for merging Pull Request fails" (from
+  before the rename, so with `com.atlassian.stash`; the adapter looks at the
+  class's own name only);
+- the id `rebase-ff-only`: Atlassian documents that strategy by name and flag
+  only ("Rebase, fast-forward", `rebase + merge --ff-only`), so the adapter
+  finds its id in the settings;
+- the `X-AUSERNAME` header, known from Bitbucket's answers only: the adapter
+  does without it (the pull request's author).

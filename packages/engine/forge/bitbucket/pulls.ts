@@ -10,8 +10,8 @@
  *   checks let it.
  * - **Reviews** are comments: one for the body, one for each finding in the
  *   diff. As they take several requests, each ends with a line that names it
- *   (`herdr-board: DASH-1 review 2`), and one that is there already isn't
- *   posted again.
+ *   (`herdr-board: DASH-1 review 2`), and one that is there already, by the
+ *   token's account, isn't posted again.
  * - **Decisions** are comments too: the token's user is the pull request's
  *   author, whom Bitbucket lets neither approve nor ask for changes.
  * - **Checks** are the build statuses of the head commit, required by the
@@ -44,12 +44,23 @@ const MAX_TEXT = 32_000;
 const MAX_PAGES = 50;
 const PAGE_LIMIT = 100;
 
-/** `merge_method` (§12.2) as a Bitbucket merge strategy. */
+/** `merge_method` (§12.2) as the id of a Bitbucket merge strategy. */
 const STRATEGIES: Record<MergeMethod, string> = {
   squash: "squash",
   merge: "no-ff",
   rebase: "rebase-ff-only",
 };
+/**
+ * The strategy `rebase` means, as Atlassian documents it: by its flag. Its id
+ * is in none of the REST documents, so it is looked up ({@link BitbucketPulls.merge}).
+ */
+const REBASE_FLAG = "rebase + merge --ff-only";
+
+/** The merge check for a minimum of successful builds in a repository's settings, and its older name. */
+const MINIMUM_BUILDS = [
+  "com.atlassian.bitbucket.server.bitbucket-build.requiredBuildsMergeCheck",
+  "requiredSuccessfulBuilds",
+];
 
 type Json = Record<string, unknown>;
 
@@ -75,6 +86,8 @@ class NoPullRequest extends ForgeError {}
 export class BitbucketPulls implements ForgePulls {
   private readonly rest: string;
   private readonly path: string;
+  /** The token's account, as Bitbucket's latest answer named it. */
+  private account: string | undefined;
 
   constructor(
     private readonly call: Call,
@@ -163,6 +176,14 @@ export class BitbucketPulls implements ForgePulls {
     if (fields.state === "closed" && known.pull.state === "open") {
       known = await this.write(known, (k) => ["POST", `/decline?version=${k.version}`, {}]);
     }
+    // Merged is no failure: the caller sees that it was too late.
+    const { state } = known.pull;
+    if (fields.state !== undefined && state !== fields.state && state !== "merged") {
+      throw new ForgeError(
+        `Bitbucket took the change of pull request #${number} to ${fields.state} but says it is ${state}`,
+        0,
+      );
+    }
     return known.pull;
   }
 
@@ -173,7 +194,10 @@ export class BitbucketPulls implements ForgePulls {
 
   async markReady(id: string): Promise<void> {
     const known = await this.read(Number(id));
-    if (known.pull.draft) await this.edit(known, { draft: false });
+    if (!known.pull.draft) return;
+    if ((await this.edit(known, { draft: false })).pull.draft) {
+      throw new ForgeError(`Bitbucket took pull request #${id} as ready but says it is a draft`, 0);
+    }
   }
 
   async diffLines(number: number): Promise<Map<string, Set<number>>> {
@@ -254,7 +278,7 @@ export class BitbucketPulls implements ForgePulls {
         409,
       );
     }
-    const strategyId = STRATEGIES[method];
+    const strategyId = method === "rebase" ? await this.rebaseStrategy() : STRATEGIES[method];
     const answer = await this.api(
       "POST",
       `/pull-requests/${pull.number}/merge?version=${known.version}`,
@@ -266,6 +290,24 @@ export class BitbucketPulls implements ForgePulls {
         0,
       );
     }
+  }
+
+  /** The id of the strategy that rebases and fast-forwards, of those the repository allows. */
+  private async rebaseStrategy(): Promise<string> {
+    const { mergeConfig } = await this.api("GET", "/settings/pull-requests");
+    const strategies = isObject(mergeConfig) ? objects(mergeConfig.strategies) : [];
+    // Without the list, Bitbucket itself says whether it takes the id.
+    if (strategies.length === 0) return STRATEGIES.rebase;
+    const allowed = strategies.filter((s) => s.enabled !== false);
+    const found = allowed.find(
+      (s) =>
+        s.id === STRATEGIES.rebase || String(s.flag).trim().replace(/\s+/g, " ") === REBASE_FLAG,
+    );
+    if (typeof found?.id === "string") return found.id;
+    throw new ForgeError(
+      `the repository doesn't allow the merge strategy "Rebase, fast-forward" (${REBASE_FLAG}), which merge_method = "rebase" needs; it allows ${allowed.map((s) => s.id).join(", ") || "none"}`,
+      409,
+    );
   }
 
   async updateBranch(): Promise<void> {
@@ -390,9 +432,11 @@ export class BitbucketPulls implements ForgePulls {
    */
   private async requiredBuilds(base: string): Promise<(build: Json) => boolean> {
     const settings = await this.api("GET", "/settings/pull-requests");
-    const minimum = settings.requiredSuccessfulBuilds;
-    const count = isObject(minimum) ? (minimum.enable === false ? 0 : minimum.count) : minimum;
-    if (Number(count) > 0) return () => true;
+    for (const name of MINIMUM_BUILDS) {
+      const minimum = settings[name];
+      const count = isObject(minimum) ? (minimum.enabled === false ? 0 : minimum.count) : minimum;
+      if (Number(count) > 0) return () => true;
+    }
     const conditions = await this.list(
       `${this.rest}/required-builds/latest/${this.path}/conditions?`,
     );
@@ -432,12 +476,19 @@ export class BitbucketPulls implements ForgePulls {
     return files;
   }
 
-  /** The keys of the comments the board has posted on the pull request. */
+  /**
+   * The keys of the comments the board has posted on the pull request: those
+   * by the token's account. Anyone else's that ends with such a line (a copy
+   * of the board's, say) isn't the board's.
+   */
   private async posted(number: number): Promise<Set<string>> {
     const activities = await this.list(`${this.api_}/pull-requests/${number}/activities?`);
+    const board = await this.boardAccount(number);
     const keys = new Set<string>();
     for (const activity of activities) {
       if (activity.action !== "COMMENTED" || !isObject(activity.comment)) continue;
+      const by = userName(activity.comment.author) ?? userName(activity.user);
+      if (by?.toLowerCase() !== board) continue;
       const last = String(activity.comment.text ?? "")
         .trimEnd()
         .split("\n")
@@ -446,6 +497,18 @@ export class BitbucketPulls implements ForgePulls {
       if (key !== undefined) keys.add(key);
     }
     return keys;
+  }
+
+  /**
+   * The token's account, in lower case: whom Bitbucket's answers say they are
+   * for (`X-AUSERNAME`), or, where something drops that header, the pull
+   * request's author, since the board opens its pull requests itself.
+   */
+  private async boardAccount(number: number): Promise<string> {
+    const { author } = this.account === undefined ? (await this.read(number)).raw : {};
+    const name = this.account ?? (isObject(author) ? userName(author.user) : undefined);
+    if (name === undefined) throw this.unclear("which account the token is of");
+    return name.toLowerCase();
   }
 
   private async post(number: number, body: string, key: string, anchor?: Json): Promise<void> {
@@ -582,6 +645,7 @@ export class BitbucketPulls implements ForgePulls {
       url,
       ...(body !== undefined ? { body } : {}),
     });
+    this.account = accountOf(headers) ?? this.account;
     let answer: unknown;
     try {
       answer = JSON.parse(text);
@@ -640,6 +704,24 @@ export class BitbucketPulls implements ForgePulls {
 
 function objects(value: unknown): Json[] {
   return Array.isArray(value) ? value.filter(isObject) : [];
+}
+
+/** A user's login name. */
+function userName(user: unknown): string | undefined {
+  return isObject(user) && typeof user.name === "string" && user.name !== ""
+    ? user.name
+    : undefined;
+}
+
+/** The login name an answer says it is for; it comes percent-encoded. */
+function accountOf(headers: Headers): string | undefined {
+  const name = headers.get("x-ausername");
+  if (name === null || name === "") return undefined;
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
 }
 
 function cut(text: string, max = MAX_TEXT): string {

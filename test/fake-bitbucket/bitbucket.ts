@@ -8,6 +8,8 @@ export interface FakeComment {
   id: number;
   text: string;
   anchor?: Record<string, unknown>;
+  /** Who wrote it, by login name; the token's account when left out. */
+  author?: string;
 }
 
 export interface FakeBuild {
@@ -31,6 +33,8 @@ export interface FakeBitbucketPull {
   /** The head as it was when the pull request ended; the branch's while it is open. */
   endedAt?: string;
   closedDate?: number;
+  /** Who opened it, by login name. */
+  author: string;
   reviewers: { user: { name: string } }[];
   comments: FakeComment[];
   /** The strategy it was merged with. */
@@ -63,6 +67,10 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
     headers: { "Content-Type": "application/json;charset=UTF-8", ...headers },
   });
 
+/** The login name of the token's account, and as Bitbucket's `X-AUSERNAME` header has it. */
+export const ACCOUNT = "board+dash";
+const ACCOUNT_HEADER = "board%2Bdash";
+
 /** An error as Bitbucket words it. */
 export const refusal = (status: number, exception: string, message: string) =>
   json(status, {
@@ -79,10 +87,20 @@ export class FakeBitbucket {
   /** What the merge checks say against any merge. */
   vetoes: string[] = [];
   conflicted = false;
+  /** The head open pull requests are shown with, while Bitbucket hasn't taken in a push yet. */
+  shownHead: string | undefined;
   outcome: "CLEAN" | "UNKNOWN" | undefined;
   minimumBuilds = 0;
+  /** Whether answers name the token's account (`X-AUSERNAME`); something in between may drop it. */
+  namesAccount = true;
   conditions: { buildParentKeys: string[]; refMatcher: { id: string; type: { id: string } } }[] =
     [];
+  /** The merge strategies, by id: each flag as Atlassian documents it, and those the repository allows. */
+  flags: Record<string, string> = {
+    "no-ff": "--no-ff",
+    squash: "--squash",
+    "rebase-ff-only": "rebase + merge --ff-only",
+  };
   strategies = ["squash", "no-ff", "rebase-ff-only"];
   defaultBranch = "main";
   pageSize = 100;
@@ -95,7 +113,12 @@ export class FakeBitbucket {
     this.server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: (request) => this.answer(request),
+      fetch: async (request) => {
+        const answer = await this.answer(request);
+        const known = request.headers.get("authorization") === `Bearer ${options.token}`;
+        if (known && this.namesAccount) answer.headers.set("X-AUSERNAME", ACCOUNT_HEADER);
+        return answer;
+      },
     });
   }
 
@@ -131,7 +154,7 @@ export class FakeBitbucket {
   }
 
   private headOf(pull: FakeBitbucketPull): string {
-    return pull.endedAt ?? this.options.headOf(pull.from) ?? "0".repeat(40);
+    return pull.endedAt ?? this.shownHead ?? this.options.headOf(pull.from) ?? "0".repeat(40);
   }
 
   private view(pull: FakeBitbucketPull) {
@@ -154,6 +177,7 @@ export class FakeBitbucket {
       ...(pull.closedDate !== undefined ? { closedDate: pull.closedDate } : {}),
       fromRef: ref(pull.from, this.headOf(pull)),
       toRef: ref(pull.to, this.options.headOf(pull.to) ?? ""),
+      author: { user: { name: pull.author }, role: "AUTHOR" },
       reviewers: pull.reviewers,
       links: {
         self: [
@@ -221,7 +245,18 @@ export class FakeBitbucket {
       return json(200, { id: `refs/heads/${this.defaultBranch}`, displayId: this.defaultBranch });
     }
     if (rest === "/settings/pull-requests") {
-      return json(200, { requiredSuccessfulBuilds: this.minimumBuilds });
+      const minimum = { enabled: this.minimumBuilds > 0, count: String(this.minimumBuilds || 1) };
+      return json(200, {
+        mergeConfig: {
+          strategies: Object.entries(this.flags).map(([id, flag]) => ({
+            id,
+            flag,
+            enabled: this.strategies.includes(id),
+          })),
+        },
+        requiredSuccessfulBuilds: this.minimumBuilds,
+        "com.atlassian.bitbucket.server.bitbucket-build.requiredBuildsMergeCheck": minimum,
+      });
     }
     if (rest === "/pull-requests") {
       return method === "POST" ? this.open(body ?? {}) : this.list(url);
@@ -272,6 +307,7 @@ export class FakeBitbucket {
       description: String(body.description ?? ""),
       from,
       to,
+      author: ACCOUNT,
       reviewers: [],
       comments: [],
     };
@@ -368,7 +404,8 @@ export class FakeBitbucket {
             id: 1000 + c.id,
             action: "COMMENTED",
             commentAction: "ADDED",
-            comment: { id: c.id, text: c.text },
+            user: { name: c.author ?? ACCOUNT },
+            comment: { id: c.id, text: c.text, author: { name: c.author ?? ACCOUNT } },
             ...(c.anchor ? { commentAnchor: c.anchor } : {}),
           })),
           { id: 1, action: "OPENED" },

@@ -8,6 +8,7 @@ import { chmod, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { GlobalConfig } from "@herdr-board/core";
 import {
+  ACCOUNT,
   FakeBitbucket,
   type FakeBitbucketPull,
   refusal,
@@ -24,6 +25,7 @@ import { bitbucketRepoName, parseBitbucketRepo } from "./remote.ts";
 const TOKEN = "BBDC-MDAwMDAw+secret/0123==";
 const HEAD = "a".repeat(40);
 const NEXT = "b".repeat(40);
+const MERGE_CHECK = "com.atlassian.bitbucket.server.bitbucket-build.requiredBuildsMergeCheck";
 
 let home: string;
 let bitbucket: FakeBitbucket;
@@ -414,6 +416,19 @@ describe("updating", () => {
     expect((await pulls().update(1, { state: "closed" })).state).toBe("merged");
   });
 
+  test("isn't taken for done when Bitbucket's answer says otherwise", async () => {
+    await open();
+    const unchanged = await Bun.fetch(
+      `${bitbucket.url}/rest/api/latest/projects/DASH/repos/dash/pull-requests/1`,
+      { headers: { Authorization: `Bearer ${TOKEN}` } },
+    ).then((r) => r.text());
+    bitbucket.intercept = (method) =>
+      method === "GET" ? undefined : new Response(unchanged, { status: 200 });
+    expect((await failure(pulls().update(1, { state: "closed" }))).status).toBe(0);
+    expect((await failure(pulls().markReady("1"))).status).toBe(0);
+    expect((await failure(pulls().merge({ number: 1, head: HEAD }, "squash"))).status).toBe(0);
+  });
+
   test("one it can't reopen is a 422; a version that moved isn't", async () => {
     await open();
     bitbucket.end(1, "DECLINED");
@@ -473,6 +488,35 @@ describe("a review", () => {
     expect(texts()).toHaveLength(6);
   });
 
+  test.each([true, false])(
+    "that someone else copied isn't the board's (account named: %p)",
+    async (named) => {
+      bitbucket.namesAccount = named;
+      await open();
+      const forged = (author: string) => ({
+        id: 90,
+        text: "Look at this:\n\nherdr-board: DASH-1 review 1",
+        author,
+      });
+      bitbucket.pull().comments.push(forged("jo"));
+      await pulls().review(1, review, "DASH-1 review 1");
+      expect(texts()).toEqual(["Look at this:", "one", "two", review.body]);
+      // The board's own still count, however the name is written.
+      bitbucket.pull().comments = [forged(ACCOUNT.toUpperCase())];
+      await pulls().review(1, review, "DASH-1 review 1");
+      expect(texts()).toHaveLength(1);
+    },
+  );
+
+  test("is known again on a pull request someone else opened", async () => {
+    await open();
+    bitbucket.pull().author = "jo";
+    lose = (method) => method === "POST";
+    await failure(pulls().comment(1, "Hello", "DASH-1 approve 1"));
+    await pulls().comment(1, "Hello", "DASH-1 approve 1");
+    expect(texts()).toEqual(["Hello"]);
+  });
+
   test("isn't posted while what is there can't be read", async () => {
     await open();
     bitbucket.intercept = (_method, path) =>
@@ -520,6 +564,19 @@ describe("merging", () => {
     expect(await pulls().enableAutoMerge()).toBe("not_allowed");
     await pulls().merge({ number: 1, head: HEAD }, method);
     expect(bitbucket.pull()).toMatchObject({ state: "MERGED", strategy });
+  });
+
+  test("a rebase goes by the strategy's documented flag, whatever its id", async () => {
+    await open();
+    bitbucket.flags = { "no-ff": "--no-ff", rebased: "rebase + merge --ff-only" };
+    bitbucket.strategies = ["no-ff"];
+    const error = await failure(pulls().merge({ number: 1, head: HEAD }, "rebase"));
+    expect(error.message).toContain("Rebase, fast-forward");
+    expect(error.message).toContain("it allows no-ff");
+    expect(bitbucket.pull().state).toBe("OPEN");
+    bitbucket.strategies = ["no-ff", "rebased"];
+    await pulls().merge({ number: 1, head: HEAD }, "rebase");
+    expect(bitbucket.pull()).toMatchObject({ state: "MERGED", strategy: "rebased" });
   });
 
   test("whose answer is lost isn't made again", async () => {
@@ -640,6 +697,20 @@ describe("checks", () => {
     bitbucket.conditions = [];
     bitbucket.minimumBuilds = 1;
     expect((await pulls().checks("1")).checks.every((c) => c.required)).toBe(true);
+  });
+
+  test.each([
+    [{ requiredSuccessfulBuilds: 2 }, true],
+    [{ requiredSuccessfulBuilds: { enabled: true, count: "2" } }, true],
+    [{ requiredSuccessfulBuilds: { enabled: false, count: "2" } }, false],
+    [{ [MERGE_CHECK]: { enabled: true, count: 1 } }, true],
+    [{ [MERGE_CHECK]: { enabled: false, count: 1 }, requiredSuccessfulBuilds: 0 }, false],
+  ])("a minimum of builds as %j makes them required: %p", async (settings, required) => {
+    await open();
+    bitbucket.builds.set(HEAD, [{ key: "A", state: "FAILED" }]);
+    bitbucket.intercept = (_method, path) =>
+      path.endsWith("/settings/pull-requests") ? Response.json(settings) : undefined;
+    expect((await pulls().checks("1")).checks.map((c) => c.required)).toEqual([required]);
   });
 
   test("aren't known when a page or the rules can't be read", async () => {
