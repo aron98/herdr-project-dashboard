@@ -18,6 +18,11 @@
  * - The selected `elevation` line (§7.12) shows the sets its ticket asks
  *   for under it, with what each adds, who asked and why, and Approve
  *   (`a`) and Refuse (`x`), which both ask first.
+ * - The selected `sync_conflict` line (§14.5) shows under it each waiting
+ *   field with both values, the body as a diff, and Keep board's and Take
+ *   GitHub's; a `triage` line whose ticket waits for the person's Accept
+ *   (§14.7) offers it (`a`). A `sync_failed` line opens the project's settings on
+ *   its issue sync (`board-settings`), as a tab.
  * - The selected `accounts_exhausted` line shows under it the earliest reset
  *   and what waits (§7.11): each ticket opens on a click, and a planning
  *   run, which has no ticket, offers Cancel run (it asks first).
@@ -67,6 +72,7 @@ import {
   RUN_ACTION_KEYS,
   runActionForKey,
   runActionKey,
+  syncSettingsCommand,
   tone,
   updateDetails,
   why,
@@ -78,6 +84,7 @@ import {
   startBoardClient,
   takeAgentRoute,
 } from "./lib/board-io.js";
+import { acceptRow, conflictRows } from "./lib/board-sync.js";
 import { INBOX_MOD, INBOX_TAB, subject, TICKET_MOD } from "./lib/board-toasts.js";
 import {
   askedBy,
@@ -97,6 +104,20 @@ import {
   runActionQuestion,
   setAdds,
 } from "./lib/run-actions.js";
+import {
+  ACCEPT_LABEL,
+  ACCEPT_NOTE,
+  acceptDone,
+  acceptFailed,
+  acceptPath,
+  conflictViews,
+  DIFF_LEGEND,
+  offersAccept,
+  resolveDone,
+  resolveFailed,
+  resolvePath,
+  TAKE_LABELS,
+} from "./lib/view-actions.js";
 
 /** @typedef {import("./inbox.js").InboxEntry} InboxEntry */
 /** @typedef {import("./lib/run-actions.js").RunAction} RunAction */
@@ -113,6 +134,32 @@ const STATUS_TEXT = {
   unauthorized: "Token refused",
   unconfigured: "Not set up",
   stopped: "Stopped",
+};
+
+/** What `herdr-app check` draws besides: fields that wait (§14.5), and a ticket that waits for Accept. */
+const CHECK_CONFLICT = {
+  id: "sync_conflict:check:CHECK-1",
+  kind: "sync_conflict",
+  project: "check",
+  ticket: "CHECK-1",
+  title: "Check",
+  since: "2026-12-01T08:00:00Z",
+  rank: 2,
+  conflicts: [
+    { field: "priority", board: 1, github: 2 },
+    { field: "body", board: "Check\n", github: "Checked\n" },
+  ],
+};
+
+const CHECK_ACCEPT = {
+  id: "triage:check:CHECK-2",
+  kind: "triage",
+  project: "check",
+  ticket: "CHECK-2",
+  title: "Check",
+  since: "2026-12-01T08:00:00Z",
+  rank: 3,
+  awaits_acceptance: true,
 };
 
 /** What `herdr-app check` draws: the pool's item with a ticket and a planning run (§7.11). */
@@ -179,8 +226,8 @@ export default class BoardInbox extends View {
 
     if (this.overlay !== null) this.handle.focus();
     if (checking()) {
-      // There is no engine: the pool's item, so the check draws what waits.
-      this.inbox.data = { items: [CHECK_ITEM] };
+      // There is no engine: items that open under their line, so the check draws them.
+      this.inbox.data = { items: [CHECK_ITEM, CHECK_CONFLICT, CHECK_ACCEPT] };
       return;
     }
     if (this.overlay === null) this.reuseOpenTab(cx);
@@ -229,6 +276,12 @@ export default class BoardInbox extends View {
   open(item) {
     this.message = null;
     const opened = openProps(item);
+    const settings = syncSettingsCommand(item, this.configPath);
+    if (settings !== null) {
+      if (this.overlay !== null) closeOverlay(this.overlay);
+      run(settings.name, settings.args);
+      return;
+    }
     // An update item shows its details under its line (below) instead.
     if (opened === null && updateDetails(item) !== null) return;
     // So does the pool's item, with what waits (§7.11).
@@ -415,6 +468,36 @@ export default class BoardInbox extends View {
     });
   }
 
+  /**
+   * Settles a waiting field (§14.5), or accepts a ticket (§14.7), and says
+   * how it went.
+   *
+   * @param {InboxEntry} item
+   * @param {{ path: string; body?: unknown }} what
+   * @param {any} cx
+   * @param {{ text: string; error: boolean }} done
+   * @param {(error: unknown) => { text: string; error: boolean }} failed
+   */
+  settle(item, what, cx, done, failed) {
+    if (this.acting !== null) return;
+    this.acting = item.id;
+    this.message = null;
+    this.done = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        await this.client.request("POST", what.path, what.body);
+        this.done = done.text;
+      } catch (error) {
+        this.message = failed(error).text;
+      }
+      this.acting = null;
+      await this.inbox?.reload();
+      this.onUpdate?.();
+      cx.notify();
+    });
+  }
+
   render() {
     const t = theme();
     const items = this.items();
@@ -422,6 +505,8 @@ export default class BoardInbox extends View {
     this.confirming = pendingQuestion(this.confirming, items, this.selected);
     this.signing = pendingQuestion(this.signing, items, this.selected);
     const loaded = this.inbox?.data !== undefined;
+    // `herdr-app check` draws what stands under every line.
+    const open = (/** @type {number} */ i) => i === this.selected || checking();
     return v_flex()
       .id("board-inbox")
       .track_focus(this.handle)
@@ -456,6 +541,8 @@ export default class BoardInbox extends View {
         } else if (elevationForKey(items[this.selected] ?? {}, k) !== null) {
           const item = /** @type {InboxEntry} */ (items[this.selected]);
           this.askSignOff(item, /** @type {ElevationAction} */ (elevationForKey(item, k)));
+        } else if (k === "a" && offersAccept(items[this.selected] ?? {})) {
+          this.acceptTicket(/** @type {InboxEntry} */ (items[this.selected]), cx);
         } else if (k === "delete" || k === "backspace" || k === "x") {
           const item = items[this.selected];
           if (item) this.dismiss(item, cx);
@@ -491,16 +578,16 @@ export default class BoardInbox extends View {
                 .children(
                   items.flatMap((item, i) => [
                     this.line(t, item, i),
-                    ...(i === this.selected && inboxRunActions(item).length > 0
+                    ...(open(i) && inboxRunActions(item).length > 0
                       ? [this.runActions(t, item)]
                       : []),
-                    ...(i === this.selected && item.elevation !== undefined
+                    ...(open(i) && item.kind === "sync_conflict" ? [this.conflicts(t, item)] : []),
+                    ...(open(i) && offersAccept(item) ? [this.accept(t, item)] : []),
+                    ...(open(i) && item.elevation !== undefined
                       ? [this.elevation(t, item, item.elevation)]
                       : []),
-                    ...(i === this.selected && updateDetails(item) !== null
-                      ? [this.details(t, item)]
-                      : []),
-                    ...(i === this.selected && item.kind === "accounts_exhausted"
+                    ...(open(i) && updateDetails(item) !== null ? [this.details(t, item)] : []),
+                    ...(open(i) && item.kind === "accounts_exhausted"
                       ? [this.waiting(t, item)]
                       : []),
                   ]),
@@ -586,7 +673,7 @@ export default class BoardInbox extends View {
    */
   line(t, item, i) {
     const colour = { blocked: t.blocked, needs: t.done, info: t.muted }[tone(item.kind)];
-    const openable = openProps(item) !== null;
+    const openable = openProps(item) !== null || item.kind === "sync_failed";
     const dismissible = isDismissible(item.kind) && this.noDismiss === null;
     return h_flex()
       .id(`item-${item.id}`)
@@ -699,6 +786,61 @@ export default class BoardInbox extends View {
       .text_size(12)
       .text_color(t.muted)
       .child(updateDetails(item) ?? "");
+  }
+
+  /** What stands under the selected line. @param {string} id */
+  under(id) {
+    return v_flex().id(id).flex_none().pl(32).pr(6).pb(6).gap(4);
+  }
+
+  /**
+   * The fields a `sync_conflict` item waits with (§14.5).
+   *
+   * @param {any} t
+   * @param {InboxEntry} item
+   */
+  conflicts(t, item) {
+    const key = item.ticket ?? "";
+    return this.under(`conflicts-${item.id}`).children(
+      conflictRows(t, conflictViews(item.conflicts), {
+        labels: TAKE_LABELS,
+        legend: DIFF_LEGEND,
+        busy: this.acting === item.id,
+        resolve: (field, take, cx) =>
+          this.settle(
+            item,
+            { path: resolvePath(key), body: { field, take } },
+            cx,
+            resolveDone(key, field, take),
+            (error) => resolveFailed(key, field, error),
+          ),
+      }),
+    );
+  }
+
+  /**
+   * Accept on the `triage` item of an outsider's issue (§14.7).
+   *
+   * @param {any} t
+   * @param {InboxEntry} item
+   */
+  accept(t, item) {
+    return this.under(`accept-${item.id}`).child(
+      acceptRow(t, {
+        label: `${ACCEPT_LABEL} (a)`,
+        note: ACCEPT_NOTE,
+        busy: this.acting === item.id,
+        accept: (cx) => this.acceptTicket(item, cx),
+      }),
+    );
+  }
+
+  /** @param {InboxEntry} item @param {any} cx */
+  acceptTicket(item, cx) {
+    const key = item.ticket ?? "";
+    this.settle(item, { path: acceptPath(key) }, cx, acceptDone(key), (error) =>
+      acceptFailed(key, error),
+    );
   }
 
   /**

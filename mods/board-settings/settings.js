@@ -50,7 +50,7 @@ export const projectPath = (slug) => `/v1/projects/${encodeURIComponent(slug)}`;
 // ── Pages ─────────────────────────────────────────────────────────────────────
 
 /**
- * @typedef {{ kind: "engine" } | { kind: "nodes" } | { kind: "profiles" } | { kind: "accounts" } | { kind: "permissions" } | { kind: "new-project" } | { kind: "project"; slug: string }} Page
+ * @typedef {{ kind: "engine" } | { kind: "nodes" } | { kind: "profiles" } | { kind: "accounts" } | { kind: "permissions" } | { kind: "new-project" } | { kind: "project"; slug: string; section?: "sync" }} Page
  */
 
 /** The pages in the side list before the projects. */
@@ -64,16 +64,21 @@ export const GLOBAL_PAGES = /** @type {const} */ ([
 
 /**
  * The page the props open: `{ project }` opens that project's settings (the
- * board's toolbar), `{ page }` one of the global pages; the engine's by default.
+ * board's toolbar), with `section: "sync"` on its issue sync (a
+ * `sync_failed` item in the inbox, §3.1), `{ page }` one of the global pages; the engine's by default.
  *
  * @param {unknown} p
  * @returns {Page}
  */
 export function pageFromProps(p) {
-  const props = /** @type {{ project?: unknown; page?: unknown } | null | undefined} */ (p);
+  const props =
+    /** @type {{ project?: unknown; page?: unknown; section?: unknown } | null | undefined} */ (p);
   const project = props?.project;
   if (typeof project === "string" && project.trim() !== "") {
-    return { kind: "project", slug: project.trim() };
+    const slug = project.trim();
+    return props?.section === "sync"
+      ? { kind: "project", slug, section: "sync" }
+      : { kind: "project", slug };
   }
   const page = props?.page;
   if (

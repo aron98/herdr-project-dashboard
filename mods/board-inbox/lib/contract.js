@@ -148,6 +148,7 @@
  * @property {string | null} run
  * @property {string | null} node_warning
  * @property {CardPr | null} pr
+ * @property {{ number: number; url: string; conflict: boolean } | null} issue
  */
 
 /**

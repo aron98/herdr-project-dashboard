@@ -47,7 +47,7 @@ const VIEW_ACTIONS: Bundle = { name: "view-actions", module: "@herdr-board/core/
 
 /** The bundles each mod gets, by mod folder name. */
 export const MOD_BUNDLES: Readonly<Record<string, readonly Bundle[]>> = {
-  "board-inbox": [RUN_ACTIONS, ACCOUNT_VIEWS],
+  "board-inbox": [RUN_ACTIONS, ACCOUNT_VIEWS, VIEW_ACTIONS],
   "board-pulse": [ACCOUNT_VIEWS],
   "board-settings": [RUN_ACTIONS, ACCOUNT_VIEWS, VIEW_ACTIONS],
   "board-ticket": [

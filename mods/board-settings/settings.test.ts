@@ -89,6 +89,11 @@ function view(settings: Record<string, unknown>, extra: Partial<SettingsView> = 
 describe("pages", () => {
   test("the props open a project, a global page, or the engine's page", () => {
     expect(pageFromProps({ project: " dash " })).toEqual({ kind: "project", slug: "dash" });
+    expect(pageFromProps({ project: "dash", section: "sync" })).toEqual({
+      kind: "project",
+      slug: "dash",
+      section: "sync",
+    });
     expect(pageFromProps({ page: "nodes" })).toEqual({ kind: "nodes" });
     expect(pageFromProps({ page: "profiles" })).toEqual({ kind: "profiles" });
     expect(pageFromProps({ page: "nope" })).toEqual({ kind: "engine" });

@@ -10,7 +10,8 @@
  *   (§7.11: the pool in order, each account's usage-limit mark with
  *   **Clear**, the accounts, `[pool]` and `[tiers.*]`), **Permissions**
  *   (the permission sets: add, edit, remove), one page per
- *   project (its settings, clones and profiles, with **Override for this
+ *   project (its settings, its issue sync (`sync-panel.js`, §14), clones
+ *   and profiles, with **Override for this
  *   project** and **Remove override**) and **New project**
  *   (`new-project-panel.js`).
  * - The fields come from the engine's schema (`GET /v1/settings/schema`).
@@ -27,7 +28,7 @@
  * - Unsaved edits are kept while the tab is open (across pages); Close asks
  *   inside the tab before dropping them.
  *
- * Props: `{ "project"?: "<slug>", "page"?: "nodes" | "profiles" | "accounts" | "permissions" | "new-project", "client_toml"?: "/path/client.toml" }`.
+ * Props: `{ "project"?: "<slug>", "section"?: "sync", "page"?: "nodes" | "profiles" | "accounts" | "permissions" | "new-project", "client_toml"?: "/path/client.toml" }`.
  */
 
 import { h_flex, Input, InputState, v_flex } from "gpui-base";
@@ -35,6 +36,7 @@ import { div, View } from "gpui-kit";
 import { checking, focused, notify, panes, props, readTextFile, run, theme } from "herdr";
 import { createBoardClient, startBoardClient } from "./lib/board-io.js";
 import { CONFIG_DEFAULTS, SETTINGS } from "./lib/contract.js";
+import { linkCheck } from "./lib/view-actions.js";
 import { NewProjectPanel } from "./new-project-panel.js";
 import {
   ACCOUNTS_PATH,
@@ -109,6 +111,7 @@ import {
   toggled,
   writeBody,
 } from "./settings.js";
+import { SyncPanel } from "./sync-panel.js";
 
 /** @typedef {import("./settings.js").Page} Page */
 /** @typedef {import("./settings.js").SettingsEditor} SettingsEditor */
@@ -223,14 +226,24 @@ export default class SettingsViewMod extends View {
       created: (slug, cx) => this.projectCreated(slug, cx),
     });
 
+    /** The shown project's issue sync (§14); its link form is kept too. */
+    this.syncPanel = new SyncPanel(this.client, { handle: this.handle });
+
     if (checking()) {
       this.preview();
       return;
     }
+    this.syncPanel.show(this.projectShown());
     startBoardClient(this.client, cx, () => this.sync());
     // A mark ends by itself, without a change in the feed: the page follows.
     cx.timer.every(30_000, (cx) => {
       if (this.page.kind === "accounts") cx.notify();
+    });
+    // A sync's start, progress and end aren't in the feed either.
+    cx.timer.every(1000, (cx) => {
+      void this.syncPanel.poll(new Date()).then((asked) => {
+        if (asked) cx.notify();
+      });
     });
     // The files' text, for the line of a setting that stays in files (§12.5):
     // read again when a file's version changes. Only an engine on this
@@ -252,6 +265,7 @@ export default class SettingsViewMod extends View {
     this.input.release();
     this.nameInput.release();
     this.newProject.release();
+    this.syncPanel.release();
     await this.client.stop();
   }
 
@@ -320,6 +334,7 @@ export default class SettingsViewMod extends View {
       version: "check",
       settings: { name: "Check", key_prefix: "CHK", nodes: { self: { clone: "~/src/check" } } },
     };
+    this.previewSync();
     let global = createEditor("global", this.settings.data);
     global = setSetting(global, "max_agents", 5);
     global = rebase(global, {
@@ -350,7 +365,44 @@ export default class SettingsViewMod extends View {
     this.notice = { text: "Check", error: false };
   }
 
+  /** The issue sync of `check`, linked; its form to link is drawn too (`everyPage`). */
+  previewSync() {
+    this.syncPanel.show("check");
+    this.syncPanel.status.data = {
+      sync: {
+        linked: true,
+        settings: { repo: "example/check" },
+        state: "failing",
+        error: "Check",
+        progress: null,
+        last_poll: null,
+        next_poll: null,
+        tickets: 1,
+        conflicts: 1,
+        refused: [{ ticket: "CHK-1", issues: [1, 2], reason: "Check" }],
+      },
+    };
+    const form = this.syncPanel.form("check");
+    const would = {
+      import: 1,
+      export: 1,
+      match: 0,
+      refused: [],
+      left: [],
+      github_only: [],
+      outside: [],
+    };
+    form.check = linkCheck(form.text, would);
+    form.problems = new Map([["people", ["Check"]]]);
+    form.message = { text: "Check", error: true };
+  }
+
   // ── Data ───────────────────────────────────────────────────────────────────
+
+  /** The project whose page is shown, if one is. */
+  projectShown() {
+    return this.page.kind === "project" ? this.page.slug : null;
+  }
 
   /** @param {Page} page */
   projectPathOf(page) {
@@ -424,9 +476,10 @@ export default class SettingsViewMod extends View {
     this.page = page;
     this.adding = null;
     this.project.moveTo(this.projectPathOf(page));
+    this.syncPanel.show(this.projectShown());
     if (page.kind === "project") {
       cx.spawn(async (cx) => {
-        await this.project.reload();
+        await Promise.all([this.project.reload(), this.syncPanel.status.reload()]);
         this.sync();
         cx.notify();
       });
@@ -451,7 +504,7 @@ export default class SettingsViewMod extends View {
 
   /** Whether closing the tab would lose something. */
   unsaved() {
-    return this.dirtyKeys().length > 0 || this.newProject.dirty();
+    return this.dirtyKeys().length > 0 || this.newProject.dirty() || this.syncPanel.dirty();
   }
 
   /** @param {Page} page */
@@ -882,6 +935,7 @@ export default class SettingsViewMod extends View {
       if (editor !== undefined) this.editors[key] = revertEditor(editor);
     }
     this.newProject.clear();
+    this.syncPanel.clear();
     this.asking = false;
     cx.notify();
     this.closeTab();
@@ -962,6 +1016,7 @@ export default class SettingsViewMod extends View {
       ...GLOBAL_PAGES.map((p) => this.pageContent(t, /** @type {Page} */ ({ kind: p.kind }))),
       this.pageContent(t, { kind: "new-project" }),
       this.pageContent(t, { kind: "project", slug: "check" }),
+      this.syncPanel.linkForm(t, this.syncPanel.form("check")),
     ];
   }
 
@@ -1034,7 +1089,8 @@ export default class SettingsViewMod extends View {
       const dirty =
         page.kind === "new-project"
           ? this.newProject.dirty()
-          : page.kind === "project" && editor !== undefined && isDirty(editor);
+          : page.kind === "project" &&
+            ((editor !== undefined && isDirty(editor)) || this.syncPanel.dirty(page.slug));
       return div()
         .id(`page-${pageKey(page)}`)
         .px(10)
@@ -1093,7 +1149,7 @@ export default class SettingsViewMod extends View {
       case "permissions":
         return this.permissionsPage(t, key, editor, state);
       case "project":
-        return this.projectPage(t, key, editor, state);
+        return this.projectPage(t, key, editor, state, page);
     }
   }
 
@@ -1534,7 +1590,8 @@ export default class SettingsViewMod extends View {
     return this.sets.data?.sets.find((s) => s.name === name)?.approved_by ?? [];
   }
 
-  projectPage(t, key, editor, state) {
+  /** @param {Extract<Page, { kind: "project" }>} page */
+  projectPage(t, key, editor, state, page) {
     const schema = this.schemaSettings();
     const global = this.globalSettings();
     const fields = plainFields(schema, "project");
@@ -1546,20 +1603,24 @@ export default class SettingsViewMod extends View {
       ...profiles.map((n) => `agents.${n}`),
     ];
     const below = (field) => projectBelow(field.path, field.info, global);
+    const row = (field) => this.fieldRow(t, key, editor, state, field, below(field));
+    const isSync = (field) => field.path.startsWith("sync.");
+    // A linked project's repository doesn't change (§14.1): its status names it.
+    const syncRows = fields.filter((f) => isSync(f) && f.path !== "sync.repo").map(row);
+    const sync = [subheading(t, "Issue sync"), this.syncPanel.render(t, page.slug, syncRows)];
+    // Opened on its issue sync (§3.1), the page starts with it.
+    const syncFirst = page.section === "sync";
     return v_flex()
       .gap(12)
       .child(heading(t, `Project · ${editor.base.settings?.name ?? key.slice("project:".length)}`))
       .child(this.pageHeader(t, editor, state, shown))
+      .children(syncFirst ? sync : [])
       .children(
-        sections(fields).map(([title, list]) =>
-          v_flex()
-            .gap(6)
-            .child(subheading(t, title))
-            .children(
-              list.map((field) => this.fieldRow(t, key, editor, state, field, below(field))),
-            ),
+        sections(fields.filter((field) => !isSync(field))).map(([title, list]) =>
+          v_flex().gap(6).child(subheading(t, title)).children(list.map(row)),
         ),
       )
+      .children(syncFirst ? [] : sync)
       .child(subheading(t, "Clones (per node)"))
       .children(
         nodes.flatMap((name) =>
