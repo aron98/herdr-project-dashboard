@@ -528,7 +528,7 @@ export class SyncService {
         409,
         "confirmation_required",
         `confirm linking ${repo}: ${why.join("; ")}. Send ${unconfirmed.join(" and ")} in confirm`,
-        { settings: unconfirmed },
+        { settings: unconfirmed, repo, people },
       );
     }
     await this.options.store.writeProjectSettings(

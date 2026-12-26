@@ -360,25 +360,62 @@ export function wouldLines(would: LinkWouldView): string[] {
   return lines;
 }
 
-/** What linking asks the person to confirm (§12.5), or `null` when the refusal is another one. */
+/** A link as it is sent, and the form it was made of. */
+export interface LinkRequest {
+  asked: string;
+  body: Record<string, unknown> & { confirm: string[] };
+}
+
+export function linkRequest(text: LinkText): LinkRequest {
+  const body = linkBody(text);
+  return { asked: JSON.stringify(body), body: { ...body, confirm: [] } };
+}
+
+/**
+ * What linking asks the person to confirm (§12.5). The answer sends
+ * `request` as it is, never the form again: that may say something else by then.
+ */
 export interface LinkConfirmation {
-  /** What to send in `confirm`. */
-  settings: string[];
+  request: LinkRequest;
   question: SyncQuestion;
 }
 
-export function linkConfirmation(error: unknown): LinkConfirmation | null {
-  const { settings } = detailsOf(error);
-  if (codeOf(error) !== "confirmation_required" || !Array.isArray(settings)) return null;
+const isTexts = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((v) => typeof v === "string");
+
+/**
+ * The question a refused `request` asks, or `null` when it was refused for
+ * something else. A repository and people left to the engine are confirmed as
+ * it names them: the project's own repository may be another one by then.
+ */
+export function linkConfirmation(error: unknown, request: LinkRequest): LinkConfirmation | null {
+  const { settings, repo, people } = detailsOf(error);
+  if (codeOf(error) !== "confirmation_required" || !isTexts(settings)) return null;
   const why = confirmationWhy(error);
   return {
-    settings: settings.filter((s): s is string => typeof s === "string"),
+    request: {
+      asked: request.asked,
+      body: {
+        ...request.body,
+        ...(typeof repo === "string" && { repo }),
+        ...(isTexts(people) && { people }),
+        confirm: [...new Set([...request.body.confirm, ...settings])],
+      },
+    },
     question: {
       text: `${why[0]?.toUpperCase() ?? ""}${why.slice(1)}. Link it?`,
       keep: "Don't link",
       act: "Link",
     },
   };
+}
+
+/** The question while the form still says what it was asked about, else `null`. */
+export function linkAsking(
+  text: LinkText,
+  asking: LinkConfirmation | null,
+): LinkConfirmation | null {
+  return asking?.request.asked === JSON.stringify(linkBody(text)) ? asking : null;
 }
 
 /** What a `confirmation_required` says to confirm, without how the API takes the answer. */

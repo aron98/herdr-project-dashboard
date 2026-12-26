@@ -19,8 +19,10 @@ import {
   type LinkCheck,
   type LinkConfirmation,
   type LinkField,
+  type LinkRequest,
   type LinkText,
   type LinkWouldView,
+  linkAsking,
   linkBody,
   linkCheck,
   linkChecked,
@@ -29,6 +31,7 @@ import {
   linkFields,
   linkFormDirty,
   linkProblems,
+  linkRequest,
   linkText,
   resolveDone,
   resolveFailed,
@@ -124,6 +127,8 @@ export function SyncSection({
           <>
             <SyncStatus sync={sync} />
             <LinkedActions
+              // Unlink's question names the repository: it goes with it.
+              key={sync.settings?.repo}
               project={project}
               repo={sync.settings?.repo ?? ""}
               onMessage={setMessage}
@@ -275,19 +280,19 @@ function LinkForm({
       setBusy(null);
     }
   };
-  const link = async (confirm: string[]) => {
+  const link = async (request: LinkRequest) => {
     setAsking(null);
     setBusy("link");
     setFailed(null);
     try {
-      const { sync } = await post<{ sync: SyncStatusView }>(syncPath(project, "link"), {
-        ...linkBody(text),
-        confirm,
-      });
+      const { sync } = await post<{ sync: SyncStatusView }>(
+        syncPath(project, "link"),
+        request.body,
+      );
       onMessage(linkDone(project, sync));
       await reload();
     } catch (error) {
-      const confirmation = linkConfirmation(error);
+      const confirmation = linkConfirmation(error, request);
       if (confirmation === null) refused(error, "Not linked");
       else setAsking(confirmation);
     } finally {
@@ -301,6 +306,7 @@ function LinkForm({
   };
 
   const checked = linkChecked(text, check);
+  const question = linkAsking(text, asking);
   return (
     <div class="link-form" data-testid="link-form">
       <p class="muted">
@@ -315,7 +321,7 @@ function LinkForm({
             value={linkText(text, field)}
             problems={problems.get(field)}
             // A link under way takes what was sent, not what is typed since.
-            disabled={busy !== null || asking !== null}
+            disabled={busy !== null || question !== null}
             onEdit={(value) => edit(field, value)}
           />
         ))}
@@ -331,12 +337,12 @@ function LinkForm({
         </pre>
       )}
       <div class="run-actions">
-        {asking !== null ? (
+        {question !== null ? (
           <Confirm
             label="Link"
-            question={asking.question}
+            question={question.question}
             keep={() => setAsking(null)}
-            act={() => link(asking.settings)}
+            act={() => link(question.request)}
           />
         ) : (
           <>
@@ -347,7 +353,7 @@ function LinkForm({
               type="button"
               class="primary"
               disabled={busy !== null || !checked}
-              onClick={() => link([])}
+              onClick={() => link(linkRequest(text))}
             >
               {busy === "link" ? "Linking…" : "Link"}
             </button>

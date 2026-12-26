@@ -168,3 +168,35 @@ describe("a ticket made of an outsider's issue (§14.7)", () => {
     expect(accepted.join("\n")).not.toContain("once you accept");
   });
 });
+
+describe("another ticket is shown when the answer comes", () => {
+  const OTHER = "/v1/tickets/DASH-2";
+  const waiting = {
+    conflicts: [{ field: "priority", board: 1, github: 2 }],
+  };
+  test.each([
+    ["accept", `${PATH}/accept`, undefined],
+    ["take-board-priority", `${PATH}/sync/resolve`, { field: "priority", take: "board" }],
+    ["take-github-priority", `${PATH}/sync/resolve`, { field: "priority", take: "github" }],
+  ])("%s", async (button, path, body) => {
+    const outside = { from_outside: "waiting" };
+    engine.answers[PATH] = detail(outside, waiting);
+    engine.answers[OTHER] = detail({ ...outside, key: "DASH-2", title: "Other" }, waiting);
+    const view = await open();
+    const { promise, reject } = Promise.withResolvers<unknown>();
+    engine.onWrite = () => promise;
+    click(draw(view), button, cx);
+    view.goTo("DASH-2", cx);
+    await view.detail.reload();
+    view.sync();
+    reject(refusal("no_conflict", "nothing waits"));
+    await cx.settle();
+    // It went to the ticket it was clicked on, and the other one still offers its own.
+    expect(engine.sent).toEqual([{ method: "POST", path, body }]);
+    expect(said(view)).not.toContain("nothing waits");
+    engine.onWrite = () => ({});
+    click(draw(view), button, cx);
+    await cx.settle();
+    expect(engine.sent.at(-1)?.path).toBe(path.replace("DASH-1", "DASH-2"));
+  });
+});

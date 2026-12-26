@@ -603,6 +603,9 @@ export function plainFields(schema, file) {
     .map((info) => ({ path: info.setting, info }));
 }
 
+/** The setting without a field: a linked project's repository doesn't change (§14.1), its status names it. */
+export const LINKED_REPO = "sync.repo";
+
 /**
  * One setting of each kind the pages draw differently: per file and table,
  * each control, read-only or not, elevated or not; and each type at least
@@ -616,6 +619,7 @@ export function settingKinds(schema) {
   /** @type {Set<string>} */
   const seen = new Set();
   return schema.filter((info) => {
+    if (info.setting === LINKED_REPO) return false;
     const table =
       info.setting.includes("<") || info.setting.startsWith("pool.")
         ? info.setting.split(".")[0]

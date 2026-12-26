@@ -11,6 +11,7 @@ import { FormFields, formButton, formChips, formRow } from "./lib/board-form.js"
 import {
   LINK_FIELD_INFO,
   LINK_FIELDS,
+  linkAsking,
   linkBody,
   linkCheck,
   linkChecked,
@@ -19,6 +20,7 @@ import {
   linkFields,
   linkFormDirty,
   linkProblems,
+  linkRequest,
   linkText,
   syncFacts,
   syncFailed,
@@ -46,7 +48,7 @@ const SMALL = 12;
  * @property {Map<string, string[]>} problems
  * @property {import("./lib/view-actions.js").LinkCheck | null} check The last dry run.
  * @property {import("./lib/view-actions.js").LinkConfirmation | null} asking What linking asks to confirm.
- * @property {boolean} unlinking Whether Unlink asks.
+ * @property {string | null} unlinking The repository Unlink asks about.
  * @property {"check" | "link" | "act" | null} busy
  * @property {{ text: string; error: boolean } | null} message
  */
@@ -118,7 +120,7 @@ export class SyncPanel {
       problems: new Map(),
       check: null,
       asking: null,
-      unlinking: false,
+      unlinking: null,
       busy: null,
       message: null,
     };
@@ -192,16 +194,23 @@ export class SyncPanel {
     });
   }
 
-  /** @param {string[]} confirm The settings the person confirmed. */
-  link(cx, confirm = []) {
+  /**
+   * Links with what the dry run was of, or with exactly what the question
+   * asked about.
+   *
+   * @param {import("./lib/view-actions.js").LinkConfirmation} [answered]
+   */
+  link(cx, answered) {
+    if (this.slug === null) return;
+    const { text, check, asking } = this.form(this.slug);
+    const current = answered ? linkAsking(text, asking) === answered : linkChecked(text, check);
+    if (!current) return cx.notify();
+    const request = answered?.request ?? linkRequest(text);
     this.start("link", cx, async (form, slug) => {
       form.asking = null;
       try {
         const answer = /** @type {any} */ (
-          await this.client.request("POST", syncPath(slug, "link"), {
-            ...linkBody(form.text),
-            confirm,
-          })
+          await this.client.request("POST", syncPath(slug, "link"), request.body)
         );
         form.text = {};
         form.check = null;
@@ -209,8 +218,9 @@ export class SyncPanel {
         if (this.slug === slug) for (const field of LINK_FIELDS) this.fields.show(field, "");
         form.message = linkDone(slug, answer.sync);
       } catch (error) {
-        form.asking = linkConfirmation(error);
-        if (form.asking === null) this.refused(form, error, "Not linked");
+        const confirmation = linkConfirmation(error, request);
+        if (confirmation === null) this.refused(form, error, "Not linked");
+        else form.asking = linkAsking(form.text, confirmation);
       }
     });
   }
@@ -224,8 +234,9 @@ export class SyncPanel {
 
   /** @param {"now" | "unlink"} action */
   act(action, cx) {
+    if (action === "unlink" && !this.asksUnlink()) return cx.notify();
     this.start("act", cx, async (form, slug) => {
-      form.unlinking = false;
+      form.unlinking = null;
       try {
         await this.client.request("POST", syncPath(slug, action));
         form.message = action === "now" ? syncNowDone(slug) : unlinkDone(slug);
@@ -233,6 +244,21 @@ export class SyncPanel {
         form.message = syncFailed(action === "now" ? "Not synced" : "Not unlinked", error);
       }
     });
+  }
+
+  /** Whether Unlink asks about the repository that is linked now. */
+  asksUnlink() {
+    const repo = this.sync()?.settings?.repo;
+    return this.slug !== null && repo !== undefined && this.form(this.slug).unlinking === repo;
+  }
+
+  /** Drops the questions about a link that is there by now, or no longer. */
+  dropAnswered(form, sync) {
+    if (sync.linked) {
+      form.asking = null;
+      form.check = null;
+    }
+    if (!this.asksUnlink()) form.unlinking = null;
   }
 
   // ── Drawing ────────────────────────────────────────────────────────────────
@@ -245,6 +271,7 @@ export class SyncPanel {
     const form = this.form(slug);
     const sync = this.sync();
     const error = this.status.error?.message;
+    if (sync !== null) this.dropAnswered(form, sync);
     return v_flex()
       .id("issue-sync")
       .gap(8)
@@ -287,13 +314,13 @@ export class SyncPanel {
       )
       .children(syncProblems(sync).map((text) => line(t, text, true)))
       .child(
-        form.unlinking
+        form.unlinking !== null
           ? question(
               t,
               "unlink",
-              unlinkQuestion(slug, sync.settings?.repo ?? "GitHub"),
+              unlinkQuestion(slug, form.unlinking),
               () => {
-                form.unlinking = false;
+                form.unlinking = null;
               },
               (cx) => this.act("unlink", cx),
             )
@@ -310,7 +337,7 @@ export class SyncPanel {
                   "sync-unlink",
                   "Unlink",
                   (cx) => {
-                    form.unlinking = true;
+                    form.unlinking = sync.settings?.repo ?? null;
                     cx.notify();
                   },
                   { disabled: form.busy !== null },
@@ -319,8 +346,10 @@ export class SyncPanel {
       );
   }
 
-  linkForm(t, form) {
-    const { check, asking, busy } = form;
+  /** @param {LinkForm} form @param {LinkField[]} [fields] */
+  linkForm(t, form, fields = linkFields(form.text)) {
+    const { check, busy } = form;
+    const asking = linkAsking(form.text, form.asking);
     const checked = linkChecked(form.text, check);
     return v_flex()
       .gap(8)
@@ -330,7 +359,7 @@ export class SyncPanel {
           "Not linked. A link mirrors the tickets as the issues of a GitHub repository, and brings issues and their changes back.",
         ),
       )
-      .children(linkFields(form.text).map((field) => this.linkRow(t, form, field)))
+      .children(fields.map((field) => this.linkRow(t, form, field)))
       .when(checked, (el) =>
         el.child(
           v_flex()
@@ -351,7 +380,7 @@ export class SyncPanel {
               () => {
                 form.asking = null;
               },
-              (cx) => this.link(cx, asking.settings),
+              (cx) => this.link(cx, asking),
             )
           : h_flex()
               .gap(8)
@@ -385,16 +414,23 @@ export class SyncPanel {
     const { label, choices } = LINK_FIELD_INFO[field];
     const problems = form.problems.get(field);
     const value = linkText(form.text, field);
+    // A request under way is about what was sent: nothing to edit until it answers.
     const control =
-      choices === undefined
-        ? this.fields.control(t, field, problems !== undefined)
-        : formChips(
-            t,
-            `link-${field}`,
-            choices.map((c) => ({ value: c.value, label: c.name })),
-            (choice) => choice === value,
-            (choice, cx) => this.edit(field, choice, cx),
-          );
+      form.busy !== null
+        ? div()
+            .id(`link-${field}-closed`)
+            .pt(4)
+            .text_color(t.muted)
+            .child(choices?.find((c) => c.value === value)?.name ?? value)
+        : choices === undefined
+          ? this.fields.control(t, field, problems !== undefined)
+          : formChips(
+              t,
+              `link-${field}`,
+              choices.map((c) => ({ value: c.value, label: c.name })),
+              (choice) => choice === value,
+              (choice, cx) => this.edit(field, choice, cx),
+            );
     return formRow(t, label, control, { edited: form.text[field] !== undefined, problems });
   }
 }

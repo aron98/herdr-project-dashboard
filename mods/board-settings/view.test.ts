@@ -17,7 +17,7 @@ import {
   textOf,
 } from "../fake-app.js";
 import { SETTINGS } from "./lib/contract.js";
-import { GLOBAL_PAGES, type SettingInfo, settingKinds } from "./settings.js";
+import { GLOBAL_PAGES, LINKED_REPO, type SettingInfo, settingKinds } from "./settings.js";
 
 installFakeApp();
 
@@ -153,7 +153,9 @@ test("the pages draw every setting of the schema that has a field", () => {
   live();
   const drawn = new Set(PAGES.flatMap((page) => [...settingsDrawn(drawPage(page))]));
   // `<table>.<name>` stands for the whole entry: its card.
-  const fields = SCHEMA.map((info) => info.setting).filter((s) => !s.endsWith("<name>"));
+  const fields = SCHEMA.map((info) => info.setting).filter(
+    (s) => !s.endsWith("<name>") && s !== LINKED_REPO,
+  );
   expect(fields.filter((s) => !drawn.has(s))).toEqual([]);
 });
 
@@ -172,16 +174,18 @@ describe("`herdr-app check`, which draws every page in one go", () => {
       .map((info) => info.setting)
       .filter((s) => !s.endsWith("<name>"));
     expect(fields.filter((s) => !drawn.has(s))).toEqual([]);
-    // Beside the New project page's fields: the one being typed into, and the new node's name.
+    // Beside the New project page's fields: the one being typed into, the new node's
+    // name, and the link form's people.
     const inputs = (el: FakeElement) => descendants(el).filter((d) => d.kind === "Input").length;
     live();
-    expect(inputs(root)).toBe(inputs(drawPage({ kind: "new-project" })) + 2);
+    expect(inputs(root)).toBe(inputs(drawPage({ kind: "new-project" })) + 3);
   });
 
   test("draws little more than the largest page alone, since the app stops a long draw", () => {
     const check = descendants(draw(view)).length;
     live();
     const pages = PAGES.map((page) => descendants(drawPage(page)).length);
-    expect(check).toBeLessThan(1.5 * Math.max(...pages));
+    // It draws the issue sync both linked and not; a page has only one of them.
+    expect(check).toBeLessThan(1.55 * Math.max(...pages));
   });
 });

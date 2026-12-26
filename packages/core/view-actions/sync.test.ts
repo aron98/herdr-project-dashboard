@@ -5,6 +5,7 @@ import {
   issueBadge,
   issueLine,
   type LinkWouldView,
+  linkAsking,
   linkBody,
   linkCheck,
   linkChecked,
@@ -12,6 +13,7 @@ import {
   linkFields,
   linkFormDirty,
   linkProblems,
+  linkRequest,
   localLabelsNote,
   offersAccept,
   resolveFailed,
@@ -144,15 +146,40 @@ describe("linking", () => {
     const message =
       "Confirm linking example/dash: example/dash is public. Send sync.repo in confirm.";
     const error = { code: "confirmation_required", message, details: { settings: ["sync.repo"] } };
-    expect(linkConfirmation(error)).toEqual({
-      settings: ["sync.repo"],
+    const request = linkRequest({ repo: "example/dash" });
+    expect(request.body).toEqual({ repo: "example/dash", confirm: [] });
+    expect(linkConfirmation(error, request)).toEqual({
+      request: {
+        asked: request.asked,
+        body: { repo: "example/dash", confirm: ["sync.repo"] },
+      },
       question: {
         text: "Confirm linking example/dash: example/dash is public. Link it?",
         keep: "Don't link",
         act: "Link",
       },
     });
-    expect(linkConfirmation({ code: "already_linked", message: "it is" })).toBeNull();
+    expect(linkConfirmation({ code: "already_linked", message: "it is" }, request)).toBeNull();
+  });
+
+  test("a confirmation sends what the question named, and keeps what was confirmed before", () => {
+    const refused = (settings: string[]) => ({
+      code: "confirmation_required",
+      message: "Confirm it.",
+      details: { settings, repo: "example/dash", people: ["octo"] },
+    });
+    // The repository and the people are left to the engine, which names them.
+    const text = { import: "all" };
+    const first = linkConfirmation(refused(["sync.people"]), linkRequest(text));
+    if (first === null) throw new Error("it asks nothing");
+    const named = { import: "all", repo: "example/dash", people: ["octo"] };
+    expect(first.request.body).toEqual({ ...named, confirm: ["sync.people"] });
+    // Public by now: it asks for that too.
+    const second = linkConfirmation(refused(["sync.repo"]), first.request);
+    expect(second?.request.body).toEqual({ ...named, confirm: ["sync.people", "sync.repo"] });
+    expect(linkAsking(text, second)).toBe(second);
+    expect(linkAsking({ ...text, repo: "example/other" }, second)).toBeNull();
+    expect(linkAsking(text, null)).toBeNull();
   });
 
   test("problems show under their fields", () => {

@@ -562,7 +562,9 @@ Its pages, in a side list:
   error, the waiting conflicts, **Link** with a dry run first, **Sync
   now** and **Unlink**), and **New project**. Link is offered only after a
   dry run of exactly what the form says; it asks what the engine wants
-  confirmed, and Unlink asks first. A sync's start, progress and end aren't
+  confirmed, and Unlink asks first. A confirmation sends the very link that
+  was asked about, and a question goes once the form, or the linked
+  repository, is another one. A sync's start, progress and end aren't
   in the change feed, so both views ask for the status again every 3 s
   while it links or syncs and every 30 s otherwise. A `sync_failed` item
   opens the page at the section: `/projects/<slug>/settings#sync` on the
@@ -6407,8 +6409,9 @@ with the author `human`:
   what is missing; no `people` for a repository an organization owns a
   400 `invalid_settings`; without `confirm`, a 409
   `confirmation_required` (§12.5) naming `sync.people` (the logins whose
-  changes the board takes) and, for a public repository, `sync.repo`
-  (`confirm: true` confirms both; a dry run needs none); an `into` that isn't a `todo` state a
+  changes the board takes) and, for a public repository, `sync.repo`, with
+  the `repo` and `people` it asks about, which a view sends with the
+  confirmation (`confirm: true` confirms both; a dry run needs none); an `into` that isn't a `todo` state a
   400 `invalid_settings`. `POST /v1/projects/:slug/sync/unlink` removes
   `[sync]` and answers `{ sync }`. `POST /v1/projects/:slug/sync/now`
   takes an optional `{ export: [keys] }`, to export again tickets whose

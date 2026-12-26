@@ -153,11 +153,8 @@ const COUNTERPARTS: Readonly<Record<string, Counterpart>> = {
     mods: ["board-settings/sync-panel.js", "slug === null ? null : syncPath(slug)"],
   },
   "sync link": {
-    web: ["sync.tsx", 'syncPath(project, "link"), { ...linkBody(text), confirm'],
-    mods: [
-      "board-settings/sync-panel.js",
-      '"POST", syncPath(slug, "link"), { ...linkBody(form.text), confirm',
-    ],
+    web: ["sync.tsx", 'syncPath(project, "link"), request.body'],
+    mods: ["board-settings/sync-panel.js", '"POST", syncPath(slug, "link"), request.body'],
   },
   "sync now": syncAction,
   "sync unlink": syncAction,

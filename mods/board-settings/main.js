@@ -68,6 +68,7 @@ import {
   isLoopbackUrl,
   KEEP_CHANGING_TEXT,
   keepMine,
+  LINKED_REPO,
   localFileText,
   NODES_CHECK_PATH,
   NODES_PATH,
@@ -152,6 +153,9 @@ const STATUS_TEXT = {
   unconfigured: "Not set up",
   stopped: "Stopped",
 };
+
+/** The project whose link form `herdr-app check` draws, beside `check`, which is linked. */
+const CHECK_LINK = "check-link";
 
 export default class SettingsViewMod extends View {
   init(_props, cx) {
@@ -385,7 +389,7 @@ export default class SettingsViewMod extends View {
         refused: [{ ticket: "CHK-1", issues: [1, 2], reason: "Check" }],
       },
     };
-    const form = this.syncPanel.form("check");
+    const form = this.syncPanel.form(CHECK_LINK);
     const would = {
       import: 1,
       export: 1,
@@ -397,7 +401,7 @@ export default class SettingsViewMod extends View {
     };
     form.check = linkCheck(form.text, would);
     form.problems = new Map([["people", ["Check"]]]);
-    form.message = { text: "Check", error: true };
+    this.syncPanel.form("check").message = { text: "Check", error: true };
   }
 
   // ── Data ───────────────────────────────────────────────────────────────────
@@ -1019,7 +1023,8 @@ export default class SettingsViewMod extends View {
       ...GLOBAL_PAGES.map((p) => this.pageContent(t, /** @type {Page} */ ({ kind: p.kind }))),
       this.pageContent(t, { kind: "new-project" }),
       this.pageContent(t, { kind: "project", slug: "check" }),
-      this.syncPanel.linkForm(t, this.syncPanel.form("check")),
+      // Its chips are the New project page's.
+      this.syncPanel.linkForm(t, this.syncPanel.form(CHECK_LINK), ["people"]),
     ];
   }
 
@@ -1608,8 +1613,7 @@ export default class SettingsViewMod extends View {
     const below = (field) => projectBelow(field.path, field.info, global);
     const row = (field) => this.fieldRow(t, key, editor, state, field, below(field));
     const isSync = (field) => field.path.startsWith("sync.");
-    // A linked project's repository doesn't change (§14.1): its status names it.
-    const syncRows = fields.filter((f) => isSync(f) && f.path !== "sync.repo").map(row);
+    const syncRows = fields.filter((f) => isSync(f) && f.path !== LINKED_REPO).map(row);
     const sync = [subheading(t, "Issue sync"), this.syncPanel.render(t, page.slug, syncRows)];
     // Opened on its issue sync (§3.1), the page starts with it.
     const syncFirst = page.section === "sync";

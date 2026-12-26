@@ -221,3 +221,196 @@ describe("linking", () => {
     expect(offered(view, "link")).toBe(false);
   });
 });
+
+describe("what changes between the question and the answer", () => {
+  const WEB = "/v1/projects/web/sync";
+  const OTHER = { ...LINKED, settings: { repo: "example/other", people: ["octo"] } };
+  const asks = refusal("confirmation_required", "Confirm linking example/private: it. Send x", {
+    settings: ["sync.people"],
+    repo: "example/private",
+    people: ["octo"],
+  });
+  type View = Awaited<ReturnType<typeof open>>;
+  const has = (view: View, id: string) => having(draw(view), "id", id).length > 0;
+  const said = (view: View) => texts(draw(view)).join("\n");
+  const show = async (view: View, slug: string) => {
+    view.open({ kind: "project", slug }, cx);
+    await view.syncPanel.status.reload();
+  };
+
+  /** The next write's answer comes when the test gives it. */
+  function held() {
+    const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+    engine.onWrite = () => promise;
+    return { resolve, reject };
+  }
+
+  beforeEach(() => {
+    engine.answers["/v1/projects/web"] = engine.answers["/v1/projects/dash"];
+    engine.answers[WEB] = { sync: UNLINKED };
+    engine.answers[SYNC] = { sync: UNLINKED };
+  });
+
+  /** `dash` after a dry run of `example/private`. */
+  async function checked() {
+    const view = await open();
+    typeInto(REPO, "example/private", cx);
+    engine.onWrite = () => ({ would: WOULD });
+    click(draw(view), "link-check", cx);
+    await cx.settle();
+    engine.sent = [];
+    return view;
+  }
+  /** And after Link, which asks. */
+  async function asking() {
+    const view = await checked();
+    engine.onWrite = () => {
+      throw asks;
+    };
+    click(draw(view), "link", cx);
+    await cx.settle();
+    expect(has(view, "link-confirm")).toBe(true);
+    engine.sent = [];
+    return view;
+  }
+  async function unlinking() {
+    engine.answers[SYNC] = { sync: LINKED };
+    const view = await open();
+    click(draw(view), "sync-unlink", cx);
+    expect(has(view, "unlink-confirm")).toBe(true);
+    return view;
+  }
+
+  /** Each changes something under a question: it goes, and its button, drawn before, sends nothing. */
+  const drops: [string, () => Promise<View>, string, (view: View) => void | Promise<void>][] = [
+    ["Link: the form", asking, "link-confirm", () => typeInto(REPO, "example/other", cx)],
+    [
+      "Link: linked elsewhere, then unlinked",
+      asking,
+      "link-confirm",
+      async (view) => {
+        for (const sync of [OTHER, UNLINKED]) {
+          engine.answers[SYNC] = { sync };
+          await view.syncPanel.status.reload();
+          draw(view);
+        }
+      },
+    ],
+    [
+      "Unlink: the repository",
+      unlinking,
+      "unlink-confirm",
+      async (view) => {
+        engine.answers[SYNC] = { sync: OTHER };
+        await view.syncPanel.status.reload();
+      },
+    ],
+  ];
+  test.each(drops)("%s", async (_what, ask, button, change) => {
+    const view = await ask();
+    const before = draw(view);
+    await change(view);
+    click(before, button, cx);
+    await cx.settle();
+    expect(engine.sent).toEqual([]);
+    expect(has(view, button)).toBe(false);
+    if (button === "link-confirm") expect(offered(view, "link")).toBe(false);
+  });
+
+  test("Link: the form, while the link is under way", async () => {
+    const view = await checked();
+    const answer = held();
+    click(draw(view), "link", cx);
+    typeInto(REPO, "example/other", cx);
+    answer.reject(asks);
+    await cx.settle();
+    expect(has(view, "link-confirm")).toBe(false);
+    expect(offered(view, "link")).toBe(false);
+    expect(engine.sent.map((s) => s.body)).toEqual([{ repo: "example/private", confirm: [] }]);
+  });
+
+  test("Dry run: the form, while it is under way", async () => {
+    const view = await open();
+    const answer = held();
+    click(draw(view), "link-check", cx);
+    typeInto(REPO, "example/other", cx);
+    answer.resolve({ would: WOULD });
+    await cx.settle();
+    expect(has(view, "link-would")).toBe(false);
+    expect(offered(view, "link")).toBe(false);
+  });
+
+  test.each(["link-check", "link"])("the fields are closed while %s is under way", async (id) => {
+    const view = await checked();
+    const answer = held();
+    click(draw(view), id, cx);
+    expect(has(view, "link-repo-closed")).toBe(true);
+    expect(has(view, "link-import-all")).toBe(false);
+    answer.reject(refusal("sync_unavailable", "no App"));
+    await cx.settle();
+    expect(has(view, "link-repo-closed")).toBe(false);
+    expect(has(view, "link-import-all")).toBe(true);
+  });
+
+  test("Link: the project's own repository, which the empty form means", async () => {
+    const view = await open();
+    engine.onWrite = () => ({ would: WOULD });
+    click(draw(view), "link-check", cx);
+    await cx.settle();
+    engine.onWrite = () => {
+      throw asks;
+    };
+    click(draw(view), "link", cx);
+    await cx.settle();
+    click(draw(view), "link-confirm", cx);
+    await cx.settle();
+    // What the question named, whatever the project's repository is by now.
+    expect(engine.sent.at(-1)?.body).toEqual({
+      repo: "example/private",
+      people: ["octo"],
+      confirm: ["sync.people"],
+    });
+  });
+
+  test("Link: another project is shown when the question comes", async () => {
+    const view = await checked();
+    const answer = held();
+    click(draw(view), "link", cx);
+    await show(view, "web");
+    answer.reject(asks);
+    await cx.settle();
+    expect(has(view, "link-confirm")).toBe(false);
+    expect(said(view)).not.toContain("example/private");
+    await show(view, "dash");
+    await cx.settle();
+    click(draw(view), "link-confirm", cx);
+    await cx.settle();
+    expect(engine.sent.at(-1)).toEqual({
+      method: "POST",
+      path: `${SYNC}/link`,
+      body: { repo: "example/private", people: ["octo"], confirm: ["sync.people"] },
+    });
+  });
+
+  test.each([
+    ["Sync now", "sync-now", "Syncing dash now."],
+    ["Unlink", "unlink-confirm", "Unlinked dash"],
+  ])("%s: another project is shown when it answers", async (_what, button, done) => {
+    const view = await unlinking();
+    if (button === "sync-now") click(draw(view), "unlink-keep", cx);
+    engine.answers[WEB] = { sync: OTHER };
+    const answer = held();
+    click(draw(view), button, cx);
+    await show(view, "web");
+    expect(has(view, "unlink-confirm")).toBe(false);
+    answer.resolve({});
+    await cx.settle();
+    expect(said(view)).not.toContain(done);
+    expect(engine.sent.map((s) => s.path)).toEqual([
+      `${SYNC}/${button === "sync-now" ? "now" : "unlink"}`,
+    ]);
+    await show(view, "dash");
+    await cx.settle();
+    expect(said(view)).toContain(done);
+  });
+});

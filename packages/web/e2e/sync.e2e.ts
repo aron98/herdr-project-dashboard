@@ -33,10 +33,10 @@ async function setUp(request: APIRequestContext, issues: Issue[] = []) {
 }
 
 /** Links it over the API and waits until the first import and export are done. */
-async function link(request: APIRequestContext, slug: string): Promise<void> {
+async function link(request: APIRequestContext, slug: string, repo = slug): Promise<void> {
   const response = await request.post(`/v1/projects/${slug}/sync/link`, {
     headers: AUTH,
-    data: { repo: `octo/${slug}`, confirm: ["sync.repo", "sync.people"] },
+    data: { repo: `octo/${repo}`, confirm: ["sync.repo", "sync.people"] },
   });
   expect(response.ok(), await response.text()).toBe(true);
   await expect
@@ -132,6 +132,44 @@ test("links a project after a dry run, syncs it now, and unlinks it", async ({ p
   await expect(section.getByText(`Unlink ${slug} from octo/${slug}?`)).toBeVisible();
   await section.getByRole("button", { name: "Unlink", exact: true }).click();
   await expect(section.getByText("Not linked.")).toBeVisible();
+});
+
+test("a confirmation sends the link it asked about; a question goes with its repository", async ({
+  page,
+  request,
+}) => {
+  const { slug } = await setUp(request);
+  await seed(request, "repo", { name: `${slug}-other`, issues: [] });
+  await signIn(page);
+  await quietInbox(page);
+  await openQuiet(page, `/projects/${slug}/settings`);
+  const section = page.getByTestId("section-sync");
+  const linkButton = section.getByRole("button", { name: "Link", exact: true });
+  const sent: Record<string, unknown>[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/sync/link")) sent.push(r.postDataJSON());
+  });
+  const repository = section.getByLabel("Repository");
+  await repository.fill(`octo/${slug}`);
+  await section.getByRole("button", { name: "Dry run" }).click();
+  await linkButton.click();
+  await expect(section.getByText("Link it?")).toBeVisible();
+  await expect(repository).toBeDisabled();
+  await linkButton.click();
+  await expect(section.getByTestId("sync-status")).toContainText("In sync", { timeout: 15_000 });
+  expect(sent.at(-1)).toMatchObject({ repo: `octo/${slug}`, people: ["octo"] });
+  expect(sent.at(-1)?.confirm).toContain("sync.people");
+
+  // Unlink asks about the repository linked now: linked to another one, it asks no more.
+  await section.getByRole("button", { name: "Unlink" }).click();
+  const question = section.getByText(`Unlink ${slug} from octo/${slug}?`);
+  await expect(question).toBeVisible();
+  const unlinked = await request.post(`/v1/projects/${slug}/sync/unlink`, { headers: AUTH });
+  expect(unlinked.ok(), await unlinked.text()).toBe(true);
+  await link(request, slug, `${slug}-other`);
+  await expect(section.getByRole("link", { name: `octo/${slug}-other` })).toBeVisible();
+  await expect(question).toHaveCount(0);
+  await expect(section.getByRole("alertdialog")).toHaveCount(0);
 });
 
 test("a link that can't be made says why on the form", async ({ page, request }) => {
