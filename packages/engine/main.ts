@@ -145,7 +145,7 @@ export interface EngineOptions {
   /** Milliseconds between the pull requests' follower's passes besides those after changes (§8.5). */
   pullRequestInterval?: number;
   /** Issue sync timings, for tests (the gap between creates, the first retry). */
-  sync?: Pick<SyncServiceOptions, "createIntervalMs" | "retryFirstMs">;
+  sync?: Pick<SyncServiceOptions, "createIntervalMs" | "retryFirstMs" | "settleMs">;
   /**
    * The update check (§4.6), for tests: a fake release server's `fetch`,
    * test keys, whether the engine may switch, the first check's delay.
@@ -329,7 +329,14 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     });
     await github.state();
     // The issue sync (§14): links a project to a repository's issues.
-    const sync = new SyncService({ store, github, now, ...options.sync });
+    const sync = new SyncService({
+      store,
+      github,
+      now,
+      moves: { runtime, nodes },
+      onWarning: options.onWarning ?? ((message) => console.warn(`warning: ${message}`)),
+      ...options.sync,
+    });
     let url: URL | undefined;
     const dispatcher = new Dispatcher({
       github,
@@ -543,6 +550,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
         await switcher?.stop();
         await updater?.stop();
         await parts.stop();
+        // What the run tracker wrote after the sync had stopped (§14.4).
+        await sync.records.settled();
         started.stop();
         await watched.close();
         await server.stop();

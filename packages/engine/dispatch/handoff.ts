@@ -12,8 +12,10 @@
  * account fits, the hand-off waits.
  */
 import {
+  ACCEPTANCE_WAIT,
   type AccountMark,
   accountPool,
+  awaitsAcceptance,
   type DetectedLimit,
   detectLimit,
   handoffElevation,
@@ -295,6 +297,7 @@ export async function startHandoff(
   // stays in the inbox with its reset, also when it couldn't start anyway.
   const ticket = from.ticket === null ? null : (store.ticket(project.slug, from.ticket) ?? null);
   if (from.kind !== "plan" && ticket === null) return { held: `${from.ticket} no longer exists` };
+  if (ticket !== null && awaitsAcceptance(ticket)) return { held: ACCEPTANCE_WAIT };
   // The run's elevated sets go on with its work, never dropped silently (§7.12).
   let elevation: RunElevation | undefined;
   if (from.kind === "implement") {

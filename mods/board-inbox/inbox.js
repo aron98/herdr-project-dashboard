@@ -46,6 +46,10 @@ export const GLYPHS = Object.freeze(
     due: "⏰",
     schedule_skipped: "⏲",
     auto_done: "✓",
+    sync_conflict: "⇋",
+    sync_refused: "⊘",
+    sync_failed: "⇣",
+    sync_unlinked: "⊖",
     update_available: "⇡",
     update_failed: "↯",
     update_done: "↥",
@@ -72,6 +76,10 @@ const WHY = Object.freeze(
     due: "due soon",
     schedule_skipped: "a scheduled run was skipped",
     auto_done: "closed without human review",
+    sync_conflict: "changed on both the board and GitHub",
+    sync_refused: "a change from GitHub wasn't taken",
+    sync_failed: "the issue sync fails",
+    sync_unlinked: "its issue is gone from GitHub",
     update_available: "a newer release is available",
     update_failed: "an update failed",
     update_done: "updated",
@@ -176,6 +184,7 @@ export function tone(kind) {
     kind === "agent_stopped" ||
     kind === "integration_failed" ||
     kind === "pr_failed" ||
+    kind === "sync_failed" ||
     kind === "update_failed"
   ) {
     return "blocked";

@@ -1,4 +1,4 @@
-/** `board sync status | link | unlink` (§13.4, §14) against the engine and a fake GitHub. */
+/** `board sync status | link | unlink | now | resolve` (§13.4, §14) against the engine and a fake GitHub. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -151,4 +151,31 @@ test("a ticket linked to an issue the repository doesn't list is said in the dry
   expect((await board(["sync", "link", "dash", "--yes"])).code).toBe(0);
   await idle();
   expect((await board(["sync", "status", "dash"])).out).toContain(`dash: ${said}`);
+});
+
+test("sync now reads GitHub's changes at once, and resolve settles a conflict", async () => {
+  expect((await board(["sync", "now", "dash"])).err).toContain("isn't linked");
+  await board(["sync", "link", "dash", "--yes"]);
+  await idle();
+  const issue = github.knownRepo("octo/dash").issues.find((i) => i.title === "One");
+  if (!issue) throw new Error("not exported");
+  await store.updateTicket("dash", "DASH-1", (t) => ({ ...t, title: "Board's" }), "human");
+  // GitHub's stamps are whole seconds: a later one, so the change shows.
+  const later = new Date(Date.now() + 5000).toISOString();
+  github.issues.edit(github.knownRepo("octo/dash"), issue.number, "octo", { title: "GitHub's" });
+  issue.updated_at = later;
+  const now = await board(["sync", "now", "dash"]);
+  expect(now.code).toBe(0);
+  expect(now.out).toContain("Syncing dash now");
+  for (let i = 0; i < 400 && sync.status("dash").conflicts === 0; i++) await Bun.sleep(5);
+  expect(sync.status("dash").conflicts).toBe(1);
+
+  const wrong = await board(["sync", "resolve", "DASH-1", "title"]);
+  expect(wrong.err).toContain("--take must be board or github");
+  const resolved = await board(["sync", "resolve", "DASH-1", "title", "--take", "github"]);
+  expect(resolved.out).toBe("DASH-1: its title is now GitHub's.");
+  expect(store.ticket("dash", "DASH-1")?.title).toBe("GitHub's");
+  const again = await board(["sync", "resolve", "DASH-1", "title", "--take", "board"]);
+  expect(again.code).toBe(1);
+  expect(again.err).toContain("doesn't wait");
 });

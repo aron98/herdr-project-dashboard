@@ -84,6 +84,13 @@ export class Router {
     return this.add("DELETE", pattern, handler, options);
   }
 
+  /** The routes a run token may use (see {@link RouteOptions.runToken}). */
+  runTokenRoutes(): { method: string; pattern: string }[] {
+    return this.routes
+      .filter((r) => r.runToken)
+      .map((r) => ({ method: r.method, pattern: `/${r.segments.join("/")}` }));
+  }
+
   /**
    * Finds the handler for a request. Throws 404 if no route matches the path,
    * 405 if routes match the path but not the method. `HEAD` falls back to `GET`.

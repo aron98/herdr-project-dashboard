@@ -80,6 +80,8 @@ describe("a line", () => {
       "auto_done",
       "schedule_skipped",
       "state_removed",
+      "sync_refused",
+      "sync_unlinked",
       "update_available",
       "update_done",
       "update_failed",

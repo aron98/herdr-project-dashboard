@@ -1,8 +1,10 @@
 /**
  * `board sync …` (§13.4, §14): a project's issue sync. `status` prints each
  * linked project's sync, `link` links one to a GitHub repository's issues
- * (or answers what that would do, with `--dry-run`), `unlink` unlinks it.
- * These are the only `board` commands that write settings (`[sync]`).
+ * (or answers what that would do, with `--dry-run`), `unlink` unlinks it,
+ * `now` syncs it at once, and `resolve` settles a field changed on both
+ * sides. `link` and `unlink` are the only `board` commands that write
+ * settings (`[sync]`).
  */
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, EngineClient } from "../client.ts";
@@ -16,12 +18,21 @@ export const SYNC_USAGE = `Usage: board sync status [<project>]
                        [--people <login,…>] [--no-comments] [--export-closed]
                        [--import open|all|none] [--into <state>] [--dry-run] [--yes]
        board sync unlink <project>
+       board sync now <project> [--export <KEY,…>]
+       board sync resolve <KEY> <field> --take board|github
 
 link mirrors the project's tickets as the repository's issues and, two-way,
 brings issues and their changes back (spec §14). It imports the repository's
 issues into triage (--import, --into), then exports the tickets that have no
 issue. --dry-run says what it would import, export, match and leave on GitHub,
 and changes nothing.
+
+now reads what changed on GitHub and writes the board's changes at once.
+--export makes a new issue for a ticket whose issue was deleted or unlinked,
+or for a closed one that never had any. resolve settles a field changed on
+both sides (title, body, type, status, priority, risk or parent): --take board
+writes the ticket's value to the issue, --take github the issue's to the
+ticket.
 
 --yes confirms what linking allows: the logins in people may change tickets
 from GitHub, and a public repository makes the tickets public. Without it,
@@ -50,6 +61,7 @@ interface SyncStatusView {
   progress: { imported: number; exported: number; total: number } | null;
   tickets: number;
   conflicts: number;
+  invalid?: number;
   refused: { ticket: string; issues: number[]; reason: string }[];
   missing?: { ticket: string; issue: number }[];
 }
@@ -70,6 +82,8 @@ export async function syncCommand(argv: readonly string[], context: CliContext):
   if (sub === "status") return syncStatus(rest, context);
   if (sub === "link") return syncLink(rest, context);
   if (sub === "unlink") return syncUnlink(rest, context);
+  if (sub === "now") return syncNow(rest, context);
+  if (sub === "resolve") return syncResolve(rest, context);
   throw unknown("sync", sub, SYNC_USAGE);
 }
 
@@ -117,6 +131,9 @@ async function syncStatus(argv: readonly string[], context: CliContext): Promise
               (r) =>
                 `${project}: issues ${r.issues.map((n) => `#${n}`).join(", ")} match nothing: ${r.reason}`,
             ),
+            ...(sync.invalid
+              ? [`${project}: ${sync.invalid} ticket(s) wait: their files are invalid`]
+              : []),
             ...(sync.missing ?? []).map(
               (m) =>
                 `${project}: ${m.ticket} is linked to #${m.issue}, which the repository doesn't list (deleted or transferred?)`,
@@ -215,5 +232,43 @@ async function syncUnlink(argv: readonly string[], context: CliContext): Promise
   const client = await EngineClient.connect(context);
   const result = await client.post<{ sync: SyncStatusView }>(path(project, "unlink"));
   print(context, result, [`Unlinked ${project}: its tickets and their issues stay as they are.`]);
+  return 0;
+}
+
+async function syncNow(argv: readonly string[], context: CliContext): Promise<number> {
+  const args = parseArgs(argv, { export: "list" });
+  const [project] = positionals(args, ["the project"], SYNC_USAGE) as [string];
+  const keys = args.lists.get("export");
+  const client = await EngineClient.connect(context);
+  const result = await client.post<{ sync: SyncStatusView }>(
+    path(project, "now"),
+    keys !== undefined ? { export: keys } : {},
+  );
+  print(context, result, [
+    `Syncing ${project} now. See how it went with: board sync status ${project}`,
+  ]);
+  return 0;
+}
+
+async function syncResolve(argv: readonly string[], context: CliContext): Promise<number> {
+  const args = parseArgs(argv, { take: "string" });
+  const [key, field] = positionals(args, ["the ticket", "the field"], SYNC_USAGE) as [
+    string,
+    string,
+  ];
+  const take = args.strings.get("take");
+  if (take !== "board" && take !== "github") {
+    throw new UsageError(`--take must be board or github\n\n${SYNC_USAGE}`);
+  }
+  const client = await EngineClient.connect(context);
+  const result = await client.post(`/v1/tickets/${encodeURIComponent(key)}/sync/resolve`, {
+    field,
+    take,
+  });
+  print(context, result, [
+    take === "board"
+      ? `${key}: its ${field} on GitHub is now the board's.`
+      : `${key}: its ${field} is now GitHub's.`,
+  ]);
   return 0;
 }

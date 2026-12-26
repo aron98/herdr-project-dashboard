@@ -26,6 +26,8 @@ describe("inbox", () => {
       "auto_done",
       "schedule_skipped",
       "state_removed",
+      "sync_refused",
+      "sync_unlinked",
       "update_available",
       "update_failed",
       "update_done",
@@ -78,6 +80,7 @@ describe("inbox", () => {
         "pr_blocked",
         "pr_closed",
         "review_exhausted",
+        "sync_conflict",
         "update_failed",
       ].sort(),
     );

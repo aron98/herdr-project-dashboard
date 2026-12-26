@@ -363,6 +363,10 @@
  */
 
 /**
+ * @typedef {"waiting" | "accepted" | "unknown"} FromOutside
+ */
+
+/**
  * @typedef {object} GitHubConfig
  * @property {number} app_id
  * @property {string} private_key_file
@@ -464,6 +468,13 @@
  */
 
 /**
+ * @typedef {object} InboxConflict
+ * @property {string} field
+ * @property {unknown} board
+ * @property {unknown} github
+ */
+
+/**
  * @typedef {object} InboxDismissal
  * @property {string} id
  * @property {DateTime} at
@@ -488,6 +499,7 @@
  * @property {Id | null} [schedule]
  * @property {string | null} [version]
  * @property {string} [reason]
+ * @property {Array<InboxConflict>} [conflicts]
  * @property {DateTime} [until]
  * @property {Array<AccountWait>} [waiting]
  * @property {DateTime} since
@@ -495,14 +507,14 @@
  */
 
 /**
- * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done" | "update_available" | "update_failed" | "update_done" | "accounts_exhausted" | "elevation"} InboxKind
+ * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done" | "sync_conflict" | "sync_failed" | "sync_refused" | "sync_unlinked" | "update_available" | "update_failed" | "update_done" | "accounts_exhausted" | "elevation"} InboxKind
  */
 
 /**
  * @typedef {object} InboxNotice
  * @property {InboxNoticeKind} kind
  * @property {Id} project
- * @property {TicketKey} ticket
+ * @property {TicketKey | null} ticket
  * @property {Id} [status]
  * @property {Id} [schedule]
  * @property {string} [reason]
@@ -510,7 +522,7 @@
  */
 
 /**
- * @typedef {"state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "schedule_skipped" | "auto_done" | "agent_stopped"} InboxNoticeKind
+ * @typedef {"state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "schedule_skipped" | "auto_done" | "agent_stopped" | "sync_failed" | "sync_refused" | "sync_unlinked"} InboxNoticeKind
  */
 
 /**
@@ -955,6 +967,25 @@
  */
 
 /**
+ * @typedef {object} SeenEntry
+ * @property {string} at
+ * @property {string} hash
+ * @property {"person" | "run" | "github" | "system"} by
+ * @property {number} [github]
+ * @property {boolean} [post]
+ * @property {string} [was]
+ * @property {string} [posting]
+ * @property {string} [sent]
+ * @property {Array<string>} [writing]
+ */
+
+/**
+ * @typedef {object} SeenMark
+ * @property {DateTime} at
+ * @property {Array<string>} ids
+ */
+
+/**
  * @typedef {"blocker" | "major" | "minor" | "nit"} Severity
  */
 
@@ -1000,11 +1031,18 @@
  * @typedef {object} SyncRecord
  * @property {1} version
  * @property {RepoName} repo
- * @property {{ at: DateTime; import: "open" | "all" | "none"; into: Id; done: boolean; imported?: Array<number>; exported?: Array<TicketKey> }} link
+ * @property {{ at: DateTime; import: "open" | "all" | "none"; into: Id; done: boolean; imported?: Array<number>; exported?: Array<TicketKey>; newest?: number }} link
  * @property {DateTime | null} cursor
  * @property {Partial<Record<TicketKey, TicketBase>>} tickets
  * @property {Array<RefusedMatch>} refused
  * @property {Array<MissingIssue>} [missing]
+ * @property {Partial<Record<TicketKey, Array<SeenEntry>>>} [entries]
+ * @property {Array<TicketKey>} [unlinked]
+ * @property {Array<TicketKey>} [exporting]
+ * @property {Array<number>} [comments_due]
+ * @property {Array<number>} [again]
+ * @property {"label" | "project" | "none"} [status]
+ * @property {DateTime} [swept_at]
  */
 
 /**
@@ -1029,6 +1067,7 @@
  * @property {Id | null} [schedule]
  * @property {TicketKey | null} [discovered_from]
  * @property {PermissionRequests} [permissions]
+ * @property {FromOutside} [from_outside]
  * @property {DateTime} created
  * @property {DateTime} updated
  * @property {string} body
@@ -1038,15 +1077,22 @@
  * @typedef {object} TicketBase
  * @property {number} issue
  * @property {DateTime | null} updated_at
+ * @property {"read" | "line" | "written"} [unsettled]
  * @property {DateTime} synced_at
  * @property {BoardBase} board
  * @property {GitHubSide} github
  * @property {Array<string>} left
  * @property {Array<string>} conflicts
+ * @property {DateTime} [conflicts_since]
  * @property {Array<GitHubOnly>} github_only
  * @property {Array<string>} outside
  * @property {boolean} [worked_out]
  * @property {Array<"parent" | "depends_on">} [pending]
+ * @property {{ events: SeenMark; edits: SeenMark }} [seen]
+ * @property {{ events: SeenMark; edits: SeenMark }} [writing]
+ * @property {Array<number>} [sub_issues]
+ * @property {{ old: boolean; read?: { updated_at: DateTime; labels: Record<string, string | null>; type: string | null; type_by: string | null; option: string | null } }} [importing]
+ * @property {Array<string>} [removed]
  */
 
 /**
@@ -1067,6 +1113,7 @@
  * @property {Id | null} [schedule]
  * @property {TicketKey | null} [discovered_from]
  * @property {PermissionRequests} [permissions]
+ * @property {FromOutside} [from_outside]
  * @property {DateTime} created
  * @property {DateTime} updated
  */
@@ -1177,6 +1224,7 @@ function deepFreeze(value) {
 }
 
 export const ACCEPTANCE_CRITERIA_HEADING = "## Acceptance criteria";
+export const ACCEPTANCE_WAIT = "someone outside [sync] people wrote it on GitHub: read it, then move it or accept it";
 export const ACCOUNTS_EXHAUSTED_ITEM = "accounts_exhausted";
 export const ACCOUNTS_PATH = "/v1/accounts";
 export const ACCOUNTS_SUBJECT = "accounts";
@@ -1339,6 +1387,10 @@ export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "triage": 40,
   "schedule_skipped": 10,
   "auto_done": 5,
+  "sync_conflict": 75,
+  "sync_failed": 70,
+  "sync_refused": 30,
+  "sync_unlinked": 10,
   "update_failed": 30,
   "update_available": 10,
   "update_done": 1,
@@ -1642,6 +1694,8 @@ export const DISMISSIBLE_INBOX_KINDS = deepFreeze([
   "auto_done",
   "schedule_skipped",
   "state_removed",
+  "sync_refused",
+  "sync_unlinked",
   "update_available",
   "update_failed",
   "update_done"
@@ -1669,6 +1723,11 @@ export const FINISHED_RUN_STATES = deepFreeze([
 export const FIX_REASONS = deepFreeze([
   "checks",
   "conflict"
+]);
+export const FROM_OUTSIDE = deepFreeze([
+  "waiting",
+  "accepted",
+  "unknown"
 ]);
 export const GITHUB_ORG_PROJECT = /^https:\/\/github\.com\/orgs\/([A-Za-z0-9-]+)\/projects\/([1-9][0-9]*)\/?$/;
 export const GIT_CONFIG_FILE = "~/.gitconfig";
@@ -1740,6 +1799,10 @@ export const INBOX_KINDS = deepFreeze([
   "triage",
   "schedule_skipped",
   "auto_done",
+  "sync_conflict",
+  "sync_failed",
+  "sync_refused",
+  "sync_unlinked",
   "update_available",
   "update_failed",
   "update_done",
@@ -1788,7 +1851,10 @@ export const NOTICE_INBOX_KINDS = deepFreeze([
   "pr_merged",
   "schedule_skipped",
   "auto_done",
-  "agent_stopped"
+  "agent_stopped",
+  "sync_failed",
+  "sync_refused",
+  "sync_unlinked"
 ]);
 export const OMAC_HARNESS_NAMES = deepFreeze({
   "claude": "claude-code",
@@ -2547,6 +2613,42 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "inbox.weights.sync_conflict",
+    "file": "global",
+    "type": "number",
+    "default": 75,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.sync_failed",
+    "file": "global",
+    "type": "number",
+    "default": 70,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.sync_refused",
+    "file": "global",
+    "type": "number",
+    "default": 30,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.sync_unlinked",
+    "file": "global",
+    "type": "number",
+    "default": 10,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
     "setting": "inbox.weights.update_available",
     "file": "global",
     "type": "number",
@@ -3015,6 +3117,7 @@ export const TICKET_FRONT_MATTER_ORDER = deepFreeze({
     "discovered_from",
     "permissions",
     "external",
+    "from_outside",
     "created",
     "updated"
   ]
@@ -3041,6 +3144,7 @@ export const TOAST_INBOX_KINDS = deepFreeze([
   "pr_closed",
   "accounts_exhausted",
   "pr_blocked",
+  "sync_conflict",
   "update_failed",
   "elevation"
 ]);

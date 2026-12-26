@@ -24,6 +24,7 @@ import {
   ID_PATTERN,
   type InboxFile,
   type InboxNotice,
+  type InboxTicketSync,
   isRunInProgress,
   loadWorkflow,
   type Project,
@@ -247,6 +248,21 @@ export class Store {
   private closed = false;
   /** Every change made through the store (§13.1), for the change feed. */
   readonly changes = new ChangeLog();
+  /**
+   * Told of each ticket written, by the engine or by hand (`manual`), with
+   * the ticket before, in the write's turn of the queue: the change feed
+   * doesn't say who wrote it, and the issue sync must know (§14.4).
+   */
+  onTicketWritten:
+    | ((write: {
+        project: string;
+        previous: Ticket | undefined;
+        ticket: Ticket;
+        author: Author;
+      }) => void)
+    | undefined;
+  /** What the issue sync says of a linked ticket, for its inbox items (§14.5). */
+  ticketSync: ((project: string, key: string) => InboxTicketSync | undefined) | undefined;
   /**
    * Each ticket's pull request as the engine last saw it (`runtime/prs.json`,
    * §8.5). Replaced by the file's records as the store opens.
@@ -1110,6 +1126,7 @@ export class Store {
    * exists but can't be loaded isn't deleted.
    */
   async isDeleted(notice: Pick<InboxNotice, "project" | "ticket">): Promise<boolean> {
+    if (notice.ticket === null) return false;
     try {
       await access(this.folder.ticket(notice.project, notice.ticket));
       return false;
@@ -1904,6 +1921,7 @@ export class Store {
       await this.recordEntry(slug, ticket.key, { status: ticket.status, at: ticket.updated });
     }
     await this.observeKey(project, ticket.key, author);
+    this.onTicketWritten?.({ project: slug, previous: previousTicket, ticket, author });
     this.changes.record({ kind: "ticket", project: slug, key: ticket.key });
   }
 
@@ -2291,8 +2309,15 @@ export class Store {
           entered?.delete(key);
           await this.recordEntry(slug, key, undefined);
         }
+        const previous = project.tickets.get(key);
         project.tickets.set(key, loaded.value);
         await this.observeKey(project, key, "manual");
+        this.onTicketWritten?.({
+          project: slug,
+          previous,
+          ticket: loaded.value,
+          author: "manual",
+        });
       } else {
         // The last valid version stays, shown with an error badge.
         this.report(path, loaded.issues);

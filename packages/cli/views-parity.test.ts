@@ -177,6 +177,9 @@ const PENDING: Readonly<Record<string, string>> = {
   "sync status": "#184",
   "sync link": "#184",
   "sync unlink": "#184",
+  "sync now": "#184",
+  "sync resolve": "#184",
+  "ticket accept": "#184",
 };
 
 /** Every command of the CLI, as `ticket new`; one with {@link FORMS} once per form. */

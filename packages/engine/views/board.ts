@@ -165,7 +165,8 @@ export function nodeWarningsOf(
   const result = new Map<string, string>();
   for (const notice of store.inbox().notices ?? []) {
     if (notice.kind !== "agent_stopped" || !isNodeNoticeReason(notice.reason)) continue;
-    if (notice.project !== project || notice.status !== byKey.get(notice.ticket)?.status) continue;
+    if (notice.ticket === null || notice.project !== project) continue;
+    if (notice.status !== byKey.get(notice.ticket)?.status) continue;
     result.set(notice.ticket, notice.reason ?? "");
   }
   return result;

@@ -10,6 +10,8 @@
  * an agent in the ticket's worktree.
  */
 import {
+  ACCEPTANCE_WAIT,
+  awaitsAcceptance,
   isRunInProgress,
   latestImplementationRun,
   type Project,
@@ -247,6 +249,13 @@ function checkRestart(options: StartRunOptions, run: Run): CheckedRestart {
       "not_restartable",
       `${ticket.key} is in ${ticket.status}, not in an active state`,
       { run: run.id, ticket: ticket.key, status: ticket.status },
+    );
+  }
+  if (awaitsAcceptance(ticket)) {
+    throw new RunActionError(
+      "not_restartable",
+      `${ticket.key} can't start again: ${ACCEPTANCE_WAIT}`,
+      { run: run.id, ticket: ticket.key },
     );
   }
   let node: NodeSpec;

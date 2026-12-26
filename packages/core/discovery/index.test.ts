@@ -142,7 +142,7 @@ describe("withDiscoveryComment", () => {
         "",
         "## Comments",
         "",
-        "### 2026-12-01T12:00:00.000Z: P-3 (run r-7)",
+        "### 2026-12-01T12:00:00.000Z: P-3 (run r-7) <!-- board-run: r-7 -->",
         "",
         "> **Fix the login page**",
         ">",
@@ -168,7 +168,7 @@ describe("withDiscoveryComment", () => {
     const twice = withDiscoveryComment(once, { ...comment, run: "r-8", body: "" });
     expect(twice.match(/## Comments/g)).toHaveLength(1);
     expect(twice).toEndWith(
-      "### 2026-12-01T12:00:00.000Z: P-3 (run r-8)\n\n> **Fix the login page**\n",
+      "### 2026-12-01T12:00:00.000Z: P-3 (run r-8) <!-- board-run: r-8 -->\n\n> **Fix the login page**\n",
     );
   });
 
@@ -178,7 +178,7 @@ describe("withDiscoveryComment", () => {
       const next = withDiscoveryComment(body, { ...comment, body: "" });
       expect(next).toBe(
         `Text.\n\n${fence}md\n## Comments\n${fence}\n\n## Comments\n\n` +
-          "### 2026-12-01T12:00:00.000Z: P-3 (run r-7)\n\n> **Fix the login page**\n",
+          "### 2026-12-01T12:00:00.000Z: P-3 (run r-7) <!-- board-run: r-7 -->\n\n> **Fix the login page**\n",
       );
     }
   });
@@ -187,7 +187,7 @@ describe("withDiscoveryComment", () => {
     const next = withDiscoveryComment("Text.\n\n```sh\nmake\n", { ...comment, body: "" });
     expect(next).toBe(
       "Text.\n\n```sh\nmake\n```\n\n## Comments\n\n" +
-        "### 2026-12-01T12:00:00.000Z: P-3 (run r-7)\n\n> **Fix the login page**\n",
+        "### 2026-12-01T12:00:00.000Z: P-3 (run r-7) <!-- board-run: r-7 -->\n\n> **Fix the login page**\n",
     );
   });
 
@@ -202,7 +202,7 @@ describe("withDiscoveryComment", () => {
         "",
         "> old",
         "",
-        "### 2026-12-01T12:00:00.000Z: P-3 (run r-7)",
+        "### 2026-12-01T12:00:00.000Z: P-3 (run r-7) <!-- board-run: r-7 -->",
         "",
         "> **Fix the login page**",
         "",
@@ -214,13 +214,13 @@ describe("withDiscoveryComment", () => {
     );
     // A level-3 heading in the section doesn't end it.
     expect(withDiscoveryComment("## Comments\n\n### a\n", { ...comment, body: "" })).toEndWith(
-      "### a\n\n### 2026-12-01T12:00:00.000Z: P-3 (run r-7)\n\n> **Fix the login page**\n",
+      "### a\n\n### 2026-12-01T12:00:00.000Z: P-3 (run r-7) <!-- board-run: r-7 -->\n\n> **Fix the login page**\n",
     );
   });
 
   test("an empty body gets just the section", () => {
     expect(withDiscoveryComment("", { ...comment, body: "" })).toBe(
-      "## Comments\n\n### 2026-12-01T12:00:00.000Z: P-3 (run r-7)\n\n> **Fix the login page**\n",
+      "## Comments\n\n### 2026-12-01T12:00:00.000Z: P-3 (run r-7) <!-- board-run: r-7 -->\n\n> **Fix the login page**\n",
     );
   });
 });

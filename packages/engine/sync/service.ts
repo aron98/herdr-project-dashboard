@@ -1,39 +1,63 @@
 /**
  * The issue sync (§14): linking a project to a GitHub repository's issues,
- * unlinking it, and its status. A link runs in the background (202) and
+ * unlinking it, its status, and when a linked project's passes run (§14.6):
+ * a poll every `[github] poll_interval`, and one within seconds of a change
+ * on the board. A link runs in the background (202) and
  * keeps going after a restart until its first import and export are done
  * (§14.6); a failed step is tried again after a minute, then after twice as
  * long each time, up to six hours.
  */
 import {
+  type BaseField,
+  commentEntries,
+  DEFAULT_PRIORITY,
   discoveryState,
+  durationMs,
+  entriesToPost,
   GITHUB_ORG_PROJECT,
+  type InboxTicketSync,
   type MissingIssue,
+  mirroredBody,
   type Project,
   type ProjectConfig,
   type RefusedMatch,
+  readPriority,
+  readRisk,
+  readType,
   SYNC_DEFAULTS,
   SYNC_IMPORTS,
   type SyncConfig,
   SyncConfigSchema,
   type SyncImport,
   type SyncRecord,
+  seeEntries,
   stateOptionName,
+  type Ticket,
   type TicketBase,
+  writerOf,
 } from "@herdr-board/core";
 import { ApiError, badRequest } from "../api/errors.ts";
+import { type MoveContext, personMove } from "../api/move.ts";
 import {
   describePermission,
+  GitHubError,
   grants,
   ISSUES_PERMISSION,
   PROJECTS_PERMISSION,
 } from "../forge/github/app.ts";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
-import { GitHubIssues, type OrgProject, stateField } from "../forge/github/issues.ts";
+import { GitHubIssues, IssueChanged, type OrgProject, stateField } from "../forge/github/issues.ts";
+import { LOW_BUDGET, WritePacer } from "../forge/github/limits.ts";
 import { projectGitHubRepo, repoName } from "../forge/github/remote.ts";
+import {
+  DEFAULT_POLL_INTERVAL_MS,
+  type ForgeWait,
+  POLL_FAILING_MS,
+} from "../forge/pull-requests.ts";
 import type { Store } from "../store/store.ts";
 import {
   type FullSyncConfig,
+  heldFromExport,
   LinkCancelled,
   type LinkProgress,
   type LinkSettings,
@@ -44,11 +68,22 @@ import {
   runLink,
   wouldOf,
 } from "./link.ts";
+import { dropSyncFailed, raiseSyncNotice } from "./notices.ts";
+import { PassMemory, type PassRequest, SyncPass, SyncWaits } from "./pass.ts";
 import { InvalidSyncRecordError, SyncRecords } from "./records.ts";
+import type { Choice, ConflictField } from "./ticket-sync.ts";
 
 /** The first wait before a failed step is tried again, and the longest (§14.6, §8.5). */
 export const RETRY_FIRST_MS = 60_000;
 export const RETRY_MAX_MS = 6 * 3_600_000;
+/** A change on the board waits this long for more of its burst, then goes out (§14.6). */
+export const SETTLE_MS = 5000;
+/** How often every linked issue is looked up, to find those that are gone (§14.5). */
+export const SWEEP_INTERVAL_MS = 3_600_000;
+/** How long the App's access and the repository's settings are taken as checked. */
+const REACH_MS = 10 * 60_000;
+/** What a poll is taken to cost when a low budget is spread until its reset (§8.5). */
+const POLL_COST = 20;
 
 export type SyncState = "off" | "linking" | "idle" | "syncing" | "waiting" | "failing";
 
@@ -60,7 +95,7 @@ export interface SyncStatus {
   state: SyncState;
   /** Why it fails, while `failing`. */
   error?: string;
-  /** When a failed step is tried again. */
+  /** When a failed step is tried again, or until when the rate limit makes it wait. */
   retry_at?: string;
   /** The link's progress while linking, and once done. */
   progress: LinkProgress | null;
@@ -76,6 +111,8 @@ export interface SyncStatus {
   refused: RefusedMatch[];
   /** Tickets whose `external` names an issue the repository doesn't list (§14.6). */
   missing: MissingIssue[];
+  /** Under `status = "project"`: the points a poll of the project's items cost (§14.6). */
+  project_cost?: number;
 }
 
 /** A linked ticket's `sync` in `GET /v1/tickets/:key` (§13.3). */
@@ -88,8 +125,10 @@ export interface TicketSync {
   left: { field: string; github: unknown }[];
   /** Relationships waiting for the other ticket's issue (§14.5). */
   pending: string[];
-  /** A discovered ticket waits in triage before it is exported (§14.5). */
+  /** It waits to be accepted before it is exported (§14.5). */
   held: boolean;
+  /** Its `## Comments` entries that stay on the board: a run's, or older than the link (§14.4). */
+  local_comments: number;
 }
 
 /** The body of `POST /v1/projects/:slug/sync/link` (§13.3). */
@@ -106,10 +145,23 @@ export interface SyncServiceOptions {
   store: Store;
   github: GitHubAppService;
   now?: () => Date;
-  /** Between writes that create content (§14.6); 1 s by default. Tests set 0. */
+  /** Between writes (§14.6); 1 s by default. Tests set 0. */
   createIntervalMs?: number;
+  /** The most issues and comments made in an hour (§14.6). */
+  createsPerHour?: number;
+  /** How long a change on the board waits for more; tests shorten it. */
+  settleMs?: number;
+  /**
+   * Runs a planned pass in `ms`; answers how to call that off. `setTimeout`
+   * by default: tests run the passes themselves, whatever the machine's speed.
+   */
+  schedule?: (run: () => void, ms: number) => () => void;
+  /** For the moves GitHub's states make (§14.3): into a state that integrates, say. */
+  moves?: Omit<MoveContext, "store" | "github">;
   /** The first wait before a failed step is tried again; tests shorten it. */
   retryFirstMs?: number;
+  /** Told what a move from GitHub warns of, such as a local base that didn't follow a push (§8.5). */
+  onWarning?: (message: string) => void;
 }
 
 interface Job {
@@ -121,6 +173,29 @@ interface Job {
   running?: Promise<void>;
   timer?: ReturnType<typeof setTimeout>;
   cancelled: boolean;
+  /** The passes, one at a time. */
+  passes: Promise<void>;
+  memory: PassMemory;
+  /** When the next pass is planned. */
+  passAt?: number;
+  /** Calls off the planned pass. */
+  passTimer?: () => void;
+  lastPoll?: Date;
+  /** When the next pass polls; now, after a start or a failure. */
+  nextPoll?: Date;
+  failingSince?: Date;
+  /** Tickets asked to be exported again (`board sync now --export`). */
+  exports: string[];
+  reach?: { key: string; at: number; reached: Reached };
+}
+
+/** The repository, as the App reaches it. */
+interface Reached {
+  issues: GitHubIssues;
+  target: LinkTarget;
+  owner: string;
+  ownerType: "User" | "Organization";
+  isPrivate: boolean;
 }
 
 export class SyncService {
@@ -135,10 +210,32 @@ export class SyncService {
   /** Reconciles waiting or running, by slug, one at a time. */
   private readonly reconciling = new Map<string, Promise<void>>();
   private unsubscribe: (() => void) | undefined;
+  /** Whether passes run by themselves: from {@link start} on. */
+  private scheduling = false;
+  /** One pace for every project: GitHub counts the App's writes together (§14.6). */
+  private readonly pacer: WritePacer;
 
   constructor(private readonly options: SyncServiceOptions) {
     this.now = options.now ?? (() => new Date());
     this.records = new SyncRecords(options.store.dataDir, options.store.folder.runtime);
+    this.pacer = new WritePacer({
+      intervalMs: options.createIntervalMs ?? 1000,
+      now: this.now,
+      ...(options.createsPerHour !== undefined ? { createsPerHour: options.createsPerHour } : {}),
+    });
+    options.store.ticketSync = (slug, key) => this.inboxSync(slug, key);
+    options.store.onTicketWritten = ({ project, previous, ticket, author }) => {
+      const record = this.cache.get(project);
+      if (!record) return;
+      record.entries ??= {};
+      const known = record.entries[ticket.key];
+      const seen = known ?? seeEntries([], previous?.body ?? "", "system");
+      const next = seeEntries(seen, ticket.body, writerOf(author), previous?.body ?? "");
+      if (next === known) return;
+      record.entries[ticket.key] = [...next];
+      // Saved at once: who wrote an entry can't be told from the file (§14.4).
+      this.records.write(project, record).catch(() => {});
+    };
   }
 
   /**
@@ -148,6 +245,18 @@ export class SyncService {
    */
   async start(): Promise<void> {
     this.stopped = false;
+    for (const job of this.jobs.values()) {
+      if (!job.cancelled) continue;
+      // Stopped before, as for a switch that was undone (§4.6): on as after a restart.
+      job.cancelled = false;
+      job.memory = new PassMemory();
+      delete job.timer;
+      delete job.passTimer;
+      delete job.passAt;
+      delete job.nextPoll;
+    }
+    // Entries noted while it was stopped are in the records before they are read.
+    await this.records.settled();
     this.unsubscribe ??= this.options.store.changes.subscribe((change) => {
       if (change.kind === "project" && "project" in change) {
         const slug = String(change.project);
@@ -159,37 +268,97 @@ export class SyncService {
             if (job?.state === "failing" && !job.running) this.reconcile(p.slug);
           }
         }
+      } else if (change.kind === "ticket" && "project" in change) {
+        this.plan(String(change.project), this.options.settleMs ?? SETTLE_MS);
       }
     });
+    this.scheduling = true;
     for (const project of this.options.store.projects()) {
       if (!project.sync) continue;
       try {
         const record = await this.records.read(project.slug);
-        if (record) this.cache.set(project.slug, record);
-        if (record && !record.link.done) {
-          this.jobFor(project.slug).cancelled = false;
-          this.launch(project.slug);
+        if (record) {
+          this.cache.set(project.slug, record);
+          this.seeEdits(project.slug, record);
         }
+        if (record?.link.done) this.plan(project.slug, 0);
+        if (record && !record.link.done) this.launch(project.slug);
         // [sync] added by hand while the engine was stopped.
         if (!record) this.reconcile(project.slug);
       } catch (error) {
         if (!(error instanceof InvalidSyncRecordError)) throw error;
         this.jobFor(project.slug).state = "failing";
         this.jobFor(project.slug).error = error.message;
+        await this.raiseFailed(project.slug, error.message);
+        this.lookAgain(project.slug);
       }
     }
   }
 
+  /** An invalid record waits for the person (§14.5): it is read again until they fixed it. */
+  private lookAgain(slug: string): void {
+    const job = this.jobFor(slug);
+    if (this.stopped || job.cancelled || job.timer) return;
+    job.timer = setTimeout(() => {
+      delete job.timer;
+      this.reconcile(slug);
+    }, this.options.retryFirstMs ?? RETRY_FIRST_MS);
+  }
+
+  /** Entries added by hand while the engine was stopped are the person's (§14.4, `manual`). */
+  private seeEdits(slug: string, record: SyncRecord): void {
+    for (const [key, seen] of Object.entries(record.entries ?? {})) {
+      const ticket = this.options.store.ticket(slug, key);
+      if (!ticket || !record.entries) continue;
+      record.entries[key] = [...seeEntries(seen, ticket.body, "person")];
+    }
+  }
+
+  /**
+   * Stops its own work; {@link start} goes on with it. Who writes a ticket's
+   * comments is still noted: runs are followed during a switch (§4.6), and
+   * their entries mustn't pass for the person's (§14.4).
+   */
   async stop(): Promise<void> {
     this.stopped = true;
+    this.scheduling = false;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     await Promise.all(this.reconciling.values());
     for (const job of this.jobs.values()) {
       job.cancelled = true;
       if (job.timer) clearTimeout(job.timer);
+      job.passTimer?.();
     }
-    await Promise.all([...this.jobs.values()].map((j) => j.running?.catch(() => {})));
+    await Promise.all(
+      [...this.jobs.values()].flatMap((j) => [j.running?.catch(() => {}), j.passes]),
+    );
+    await this.records.settled();
+  }
+
+  /** Repositories whose sync waits for the rate limit or has failed for 10 minutes (§14.6). */
+  forgeProblems(): ForgeWait[] {
+    const now = this.now().getTime();
+    const problems: ForgeWait[] = [];
+    for (const [slug, job] of this.jobs) {
+      const repo = this.cache.get(slug)?.repo ?? slug;
+      if (job.state === "waiting" && job.retryAt) {
+        problems.push({
+          forge: "github",
+          message: `GitHub's rate limit: the issue sync of ${repo} waits until ${job.retryAt.toISOString()}`,
+        });
+      } else if (
+        job.state === "failing" &&
+        job.failingSince &&
+        now - job.failingSince.getTime() >= POLL_FAILING_MS
+      ) {
+        problems.push({
+          forge: "github",
+          message: `the issue sync of ${repo} has failed since ${job.failingSince.toISOString()}: ${job.error ?? "unknown error"}`,
+        });
+      }
+    }
+    return problems;
   }
 
   /** Invalid sync records, for `/v1/health`. */
@@ -200,7 +369,15 @@ export class SyncService {
   private jobFor(slug: string): Job {
     let job = this.jobs.get(slug);
     if (!job) {
-      job = { state: "idle", progress: null, failures: 0, cancelled: false };
+      job = {
+        state: "idle",
+        progress: null,
+        failures: 0,
+        cancelled: false,
+        passes: Promise.resolve(),
+        memory: new PassMemory(),
+        exports: [],
+      };
       this.jobs.set(slug, job);
     }
     return job;
@@ -219,13 +396,33 @@ export class SyncService {
       ...(linked && job?.error ? { error: job.error } : {}),
       ...(linked && job?.retryAt ? { retry_at: job.retryAt.toISOString() } : {}),
       progress: linked ? (job?.progress ?? null) : null,
-      last_poll: null,
-      next_poll: null,
+      last_poll: (linked && job?.lastPoll?.toISOString()) || null,
+      next_poll: (linked && job?.nextPoll?.toISOString()) || null,
       tickets: tickets.length,
       conflicts: tickets.reduce((n, t) => n + t.conflicts.length, 0),
-      invalid: 0,
+      invalid: job?.memory.invalid.size ?? 0,
       refused: record?.refused ?? [],
       missing: record?.missing ?? [],
+      ...(linked && job?.memory.projectCost !== undefined
+        ? { project_cost: job.memory.projectCost }
+        : {}),
+    };
+  }
+
+  /** What the inbox says of a linked ticket (§11): its waiting fields, and what was taken off it. */
+  private inboxSync(slug: string, key: string): InboxTicketSync | undefined {
+    const base = this.cache.get(slug)?.tickets[key];
+    const ticket = this.options.store.ticket(slug, key);
+    if (!base || !ticket) return undefined;
+    if (base.conflicts.length === 0 && base.removed === undefined) return undefined;
+    return {
+      conflicts: conflictsOf(ticket, base),
+      since: base.conflicts_since ?? base.synced_at,
+      ...(base.removed !== undefined
+        ? {
+            triage: `opened on GitHub; the board took off what nobody in [sync] people set: ${base.removed.join(", ")}`,
+          }
+        : {}),
     };
   }
 
@@ -241,28 +438,27 @@ export class SyncService {
     const repo = fullSync(project).repo;
     const number = linkedNumber(ticket, repo);
     const base: TicketBase | undefined = this.cache.get(slug)?.tickets[key];
-    const held =
-      number === undefined &&
-      ticket.discovered_from != null &&
-      ticket.status === discoveryState(project.workflow);
+    const held = number === undefined && heldFromExport(ticket, project);
     const github = (base?.github ?? {}) as Record<string, unknown>;
-    const board = (base?.board ?? {}) as Record<string, unknown>;
     return {
       issue:
         number === undefined
           ? null
           : { number, url: `https://github.com/${repo}/issues/${number}` },
       last_synced: base?.synced_at ?? null,
-      conflicts: (base?.conflicts ?? []).map((field) => ({
-        field,
-        board: board[field],
-        github: github[field],
-      })),
+      conflicts: base ? conflictsOf(ticket, base) : [],
       outside: base?.outside ?? [],
       github_only: (base?.github_only ?? []).map((g) => ({ relation: g.relation, issue: g.issue })),
       left: (base?.left ?? []).map((field) => ({ field, github: github[field] })),
       pending: base?.pending ?? [],
       held,
+      local_comments:
+        commentEntries(ticket.body).filter((e) => e.github === undefined).length -
+        (project.sync.comments === false
+          ? 0
+          : entriesToPost(ticket.body, this.cache.get(slug)?.entries?.[key] ?? []).filter(
+              ({ entry }) => entry.github === undefined,
+            ).length),
     };
   }
 
@@ -484,11 +680,14 @@ export class SyncService {
     if (job) {
       job.cancelled = true;
       if (job.timer) clearTimeout(job.timer);
+      job.passTimer?.();
       await job.running?.catch(() => {});
+      await job.passes;
       this.jobs.delete(slug);
     }
-    await this.records.remove(slug);
     this.cache.delete(slug);
+    await this.records.remove(slug);
+    await dropSyncFailed(this.options.store, slug);
   }
 
   /** Reconciles a project's link with its `[sync]` after a change of its settings. */
@@ -506,6 +705,8 @@ export class SyncService {
             : error instanceof Error
               ? error.message
               : String(error);
+        if (error instanceof InvalidSyncRecordError) this.lookAgain(slug);
+        return this.raiseFailed(slug, job.error);
       })
       .finally(() => {
         if (this.reconciling.get(slug) === next) this.reconciling.delete(slug);
@@ -530,12 +731,15 @@ export class SyncService {
         // A hand edit of repo (§12.5): the sync waits until it is set back.
         const waiting = this.jobFor(slug);
         waiting.state = "failing";
+        waiting.passTimer?.();
+        delete waiting.passAt;
         waiting.error = `[sync] repo changed to ${repo} while linked to ${known.repo} (sync_relink): set it back, or remove [sync] and link the other repository`;
       } else if (job?.error?.includes("sync_relink")) {
         job.state = known.link.done ? "idle" : "linking";
         delete job.error;
         if (!known.link.done) this.launch(slug);
-      }
+        else this.plan(slug, 0);
+      } else if (known.link.done) this.plan(slug, 0);
       return;
     }
     if (job?.running) return;
@@ -584,6 +788,7 @@ export class SyncService {
     }
     this.cache.set(slug, record);
     if (!record.link.done) this.launch(slug);
+    else this.plan(slug, 0);
   }
 
   /** Runs (or goes on with) a project's link in the background. */
@@ -613,7 +818,7 @@ export class SyncService {
       await runLink({
         store: this.options.store,
         project,
-        issues,
+        issues: this.paced(issues, job),
         settings,
         target,
         now: this.now,
@@ -623,29 +828,16 @@ export class SyncService {
           await this.records.write(slug, r);
           this.cache.set(slug, r);
         },
-        ...(this.options.createIntervalMs !== undefined
-          ? { createIntervalMs: this.options.createIntervalMs }
-          : {}),
         progress: (p) => {
           job.progress = p;
         },
         cancelled: () => job.cancelled,
       });
-      job.state = "idle";
-      job.failures = 0;
-      delete job.error;
-      delete job.retryAt;
+      await this.works(slug, job);
+      this.plan(slug, 0);
     } catch (error) {
       if (error instanceof LinkCancelled || job.cancelled) return;
-      job.state = "failing";
-      job.error = error instanceof Error ? error.message : String(error);
-      if (error instanceof InvalidSyncRecordError) return;
-      const wait = Math.min(
-        (this.options.retryFirstMs ?? RETRY_FIRST_MS) * 2 ** job.failures,
-        RETRY_MAX_MS,
-      );
-      job.failures++;
-      job.retryAt = new Date(this.now().getTime() + wait);
+      const wait = await this.failed(slug, job, error);
       if (!this.stopped) {
         job.timer = setTimeout(() => {
           delete job.timer;
@@ -655,22 +847,323 @@ export class SyncService {
     }
   }
 
+  // ── Passes (§14.6) ─────────────────────────────────────────────────────────
+
+  private paced(issues: GitHubIssues, job: Job): GitHubIssues {
+    return issues.with({
+      pacer: this.pacer,
+      cancelled: () => {
+        if (job.cancelled) throw new LinkCancelled();
+      },
+    });
+  }
+
+  /** The sync works: whatever failed before is over. */
+  private async works(slug: string, job: Job): Promise<void> {
+    job.state = "idle";
+    job.failures = 0;
+    delete job.error;
+    delete job.retryAt;
+    delete job.failingSince;
+    await dropSyncFailed(this.options.store, slug);
+  }
+
+  /**
+   * Notes a failure (§14.6): GitHub's rate limit makes the sync wait, anything
+   * else is tried again after a minute, then twice as long each time, with a
+   * `sync_failed` notice. An invalid record waits for the person, and is
+   * looked at every minute. Answers how long to wait.
+   */
+  private async failed(slug: string, job: Job, error: unknown): Promise<number> {
+    const now = this.now();
+    const until = waitsUntil(error);
+    if (until) {
+      job.state = "waiting";
+      job.retryAt = until;
+      delete job.error;
+      return Math.max(1000, until.getTime() - now.getTime());
+    }
+    job.state = "failing";
+    job.error = error instanceof Error ? error.message : String(error);
+    job.failingSince ??= now;
+    await this.raiseFailed(slug, job.error);
+    if (error instanceof InvalidSyncRecordError) {
+      delete job.retryAt;
+      return this.retryAfterMs(1);
+    }
+    job.failures++;
+    const wait = this.retryAfterMs(job.failures);
+    job.retryAt = new Date(now.getTime() + wait);
+    return wait;
+  }
+
+  private retryAfterMs(failures: number): number {
+    return Math.min(
+      (this.options.retryFirstMs ?? RETRY_FIRST_MS) * 2 ** (failures - 1),
+      RETRY_MAX_MS,
+    );
+  }
+
+  private raiseFailed(slug: string, reason: string): Promise<void> {
+    return raiseSyncNotice(this.options.store, "sync_failed", slug, null, reason, this.now());
+  }
+
+  /** Plans a project's next pass in `ms`, unless one comes sooner. */
+  private plan(slug: string, ms: number): void {
+    if (!this.scheduling || !this.cache.get(slug)?.link.done) return;
+    const job = this.jobFor(slug);
+    const now = this.now().getTime();
+    // A failing or waiting sync isn't hurried by changes on the board.
+    const at = Math.max(now + ms, job.retryAt?.getTime() ?? 0);
+    if (job.passAt !== undefined && job.passAt <= at) return;
+    job.passTimer?.();
+    job.passAt = at;
+    const schedule =
+      this.options.schedule ??
+      ((run, wait) => {
+        const timer = setTimeout(run, wait);
+        return () => clearTimeout(timer);
+      });
+    job.passTimer = schedule(() => {
+      delete job.passTimer;
+      delete job.passAt;
+      void this.pass(slug);
+    }, at - now);
+  }
+
+  private pollIntervalMs(slug: string): number {
+    const set = this.options.store.global?.github?.poll_interval;
+    const interval = set !== undefined ? durationMs(set) : DEFAULT_POLL_INTERVAL_MS;
+    // A low budget is spread until its reset (§8.5).
+    const now = this.now();
+    const owner = this.cache.get(slug)?.repo.split("/")[0] ?? "";
+    const budget = this.options.github.limits.lowest(owner, now);
+    if (!budget || budget.remaining >= budget.limit * LOW_BUDGET) return interval;
+    const polls = Math.max(1, Math.floor(budget.remaining / POLL_COST));
+    return Math.max(interval, (budget.resetAt - now.getTime()) / polls);
+  }
+
+  /**
+   * Runs a pass once those before it are done. It polls when that is due, or
+   * with `poll`. Never throws: a failure is in the status and the inbox.
+   */
+  pass(slug: string, options: { poll?: boolean } = {}): Promise<void> {
+    const job = this.jobFor(slug);
+    const pass = job.passes.then(() => this.passNow(slug, job, options.poll === true));
+    job.passes = pass;
+    return pass;
+  }
+
+  private async passNow(slug: string, job: Job, forced: boolean): Promise<void> {
+    const record = this.cache.get(slug);
+    const project = this.options.store.project(slug);
+    if (this.stopped || job.cancelled || !record?.link.done || !project?.sync) return;
+    if (record.repo.toLowerCase() !== fullSync(project).repo.toLowerCase()) return;
+    const now = this.now();
+    const poll = forced || job.nextPoll === undefined || now >= job.nextPoll;
+    const exports = job.exports;
+    job.exports = [];
+    const swept = record.swept_at ?? record.link.at;
+    const request: PassRequest = {
+      poll,
+      sweep: exports.length > 0 || now.getTime() - Date.parse(swept) >= SWEEP_INTERVAL_MS,
+      exports,
+    };
+    const conflicts = conflictSignature(record);
+    if (poll) job.state = "syncing";
+    let next: number;
+    try {
+      const pass = await this.preparePass(project, job, record);
+      const result = await pass.run(request);
+      if (poll && !result.readAt) {
+        job.lastPoll = now;
+        job.nextPoll = new Date(now.getTime() + this.pollIntervalMs(slug));
+      }
+      const failures = [...job.memory.failures.entries()];
+      const first = failures[0];
+      if (first) {
+        // The rest of the project goes on syncing.
+        job.state = "failing";
+        job.failingSince ??= now;
+        delete job.retryAt;
+        job.error = failures.map(([key, f]) => `${key}: ${f.error}`).join("; ");
+        await this.raiseFailed(slug, job.error);
+      } else await this.works(slug, job);
+      const waits = result.readAt ?? result.createAt;
+      if (waits && !first) {
+        job.state = "waiting";
+        job.retryAt = waits;
+      }
+      const retries = failures.map(([, f]) => f.retryAt);
+      const due = [
+        ...(job.nextPoll ? [job.nextPoll.getTime()] : []),
+        ...(waits ? [waits.getTime()] : []),
+        ...retries,
+        ...(result.more ? [0] : []),
+      ];
+      next = Math.max(0, Math.min(...due) - this.now().getTime());
+      // Only reads or creates wait: the board's other changes still go out.
+      if (waits) {
+        this.planAt(slug, job, next);
+        return;
+      }
+    } catch (error) {
+      if (error instanceof LinkCancelled || job.cancelled) return;
+      delete job.nextPoll;
+      delete job.reach;
+      job.exports = [...new Set([...exports, ...job.exports])];
+      next = await this.failed(slug, job, error);
+    } finally {
+      if (conflictSignature(record) !== conflicts) {
+        this.options.store.changes.record({ kind: "inbox" });
+      }
+    }
+    this.plan(slug, next);
+  }
+
+  /** Plans the next pass without making changes on the board wait for `retryAt`. */
+  private planAt(slug: string, job: Job, ms: number): void {
+    const { retryAt } = job;
+    delete job.retryAt;
+    this.plan(slug, ms);
+    if (retryAt) job.retryAt = retryAt;
+  }
+
+  private async preparePass(project: Project, job: Job, record: SyncRecord): Promise<SyncPass> {
+    const slug = project.slug;
+    const { store, github, moves } = this.options;
+    const owner = record.repo.split("/")[0] as string;
+    const gate = (kind: "read" | "write") => {
+      if (job.cancelled) throw new LinkCancelled();
+      const until = github.limits.syncWaits(owner, kind, this.now());
+      if (until) throw new SyncWaits(until);
+    };
+    gate("write");
+    // The disk's word counts: the person may have broken or removed the record.
+    const saved = await this.records.read(slug);
+    if (!saved) await this.records.write(slug, record);
+    const { issues, target } = await this.reached(project, job);
+    return new SyncPass({
+      store,
+      project,
+      sync: fullSync(project),
+      target,
+      issues: this.paced(issues, job),
+      pacer: this.pacer,
+      record,
+      memory: job.memory,
+      now: this.now,
+      save: async () => {
+        if (job.cancelled) throw new LinkCancelled();
+        await this.records.write(slug, record);
+      },
+      move: async (key, to, author) => {
+        const context = { ...moves, store, github };
+        const { ticket, warnings } = await personMove(context, slug, key, to, author, this.now());
+        for (const { message } of warnings ?? []) this.options.onWarning?.(`${key}: ${message}`);
+        return ticket;
+      },
+      notice: (kind, key, reason) => raiseSyncNotice(store, kind, slug, key, reason, this.now()),
+      gate,
+      retryAfterMs: (failures) => this.retryAfterMs(failures),
+    });
+  }
+
+  /** {@link reach}, asked again every ten minutes and after a failure or a change of settings. */
+  private async reached(project: Project, job: Job): Promise<Reached> {
+    const key = JSON.stringify([
+      project.sync,
+      project.workflow.states.map((s) => s.name),
+      this.options.store.global?.github,
+    ]);
+    const at = this.now().getTime();
+    if (job.reach?.key === key && at - job.reach.at < REACH_MS) return job.reach.reached;
+    const reached = await this.reach(project.sync ?? {}, project);
+    job.reach = { key, at, reached };
+    return reached;
+  }
+
+  /** `POST /v1/projects/:slug/sync/now` (§13.3): a pass at once, with a poll. */
+  syncNow(slug: string, exports: readonly string[] = []): SyncStatus {
+    const project = this.linkedOr409(slug);
+    for (const key of exports) {
+      if (!this.options.store.ticket(slug, key)) {
+        throw new ApiError(404, "not_found", `unknown ticket: ${key}`, { ticket: key });
+      }
+    }
+    const record = this.cache.get(slug);
+    const job = this.jobFor(slug);
+    if (!record?.link.done) {
+      // Its link isn't done: a failed step is tried again now.
+      if (job.timer) clearTimeout(job.timer);
+      delete job.timer;
+      if (record) this.launch(slug);
+      else this.reconcile(project.slug);
+      return this.status(slug);
+    }
+    job.exports = [...new Set([...job.exports, ...exports])];
+    job.memory.failures.clear();
+    delete job.reach;
+    void this.pass(slug, { poll: true });
+    return { ...this.status(slug), state: "syncing" };
+  }
+
+  /** `POST /v1/tickets/:key/sync/resolve` (§13.3): the person's choice for a waiting field. */
+  async resolve(key: string, field: string, take: "board" | "github"): Promise<Ticket> {
+    const { store } = this.options;
+    const project = store.projectOfKey(key);
+    const slug = project?.slug ?? "";
+    if (!project || !store.ticket(slug, key)) {
+      throw new ApiError(404, "not_found", `unknown ticket: ${key}`, { ticket: key });
+    }
+    this.linkedOr409(slug);
+    const job = this.jobFor(slug);
+    const work = job.passes.then(async () => {
+      const record = this.cache.get(slug);
+      if (!record?.tickets[key]?.conflicts.includes(field)) {
+        throw new ApiError(409, "no_conflict", `${key}'s ${field} doesn't wait for a choice`, {
+          ticket: key,
+          field,
+        });
+      }
+      const choice: Choice = { field: field as ConflictField, take };
+      try {
+        await (await this.preparePass(project, job, record)).resolve(key, choice);
+      } catch (error) {
+        if (error instanceof ApiError && !(error.cause instanceof GitHubError)) throw error;
+        if (
+          error instanceof SyncWaits ||
+          error instanceof GitHubError ||
+          error instanceof IssueChanged ||
+          error instanceof ApiError
+        )
+          throw new ApiError(503, "unavailable", `GitHub: ${error.message}`);
+        throw error;
+      } finally {
+        // Also when it still waits: GitHub's value may be another one now.
+        store.changes.record({ kind: "inbox" });
+      }
+    });
+    job.passes = work.catch(() => {});
+    await work;
+    return store.ticket(slug, key) as Ticket;
+  }
+
+  private linkedOr409(slug: string): Project {
+    const project = this.projectOr404(slug);
+    if (!project.sync) {
+      throw new ApiError(409, "not_linked", `${slug} isn't linked to a repository's issues`);
+    }
+    return project;
+  }
+
   /**
    * The repository as the sync reaches it through the App (§14.1): its
    * installation with Issues (read and write), and under `status =
    * "project"` the organization's project with a `Status` option for each
    * state. Anything missing is a 409 `sync_unavailable` saying what.
    */
-  private async reach(
-    sync: SyncConfig,
-    project: Project,
-  ): Promise<{
-    issues: GitHubIssues;
-    target: LinkTarget;
-    owner: string;
-    ownerType: "User" | "Organization";
-    isPrivate: boolean;
-  }> {
+  private async reach(sync: SyncConfig, project: Project): Promise<Reached> {
     const repoText = sync.repo ?? defaultRepo(project);
     if (repoText === undefined) throw invalidSettings("repo", "name the repository");
     const [owner, name] = repoText.split("/") as [string, string];
@@ -695,12 +1188,14 @@ export class SyncService {
     }
     const issues = new GitHubIssues(app, repo);
     const info = await issues.info().catch(unavailable);
-    const described = await app.describe().catch(() => ({ slug: "" }));
+    // Who the App is tells the board's writes from an outsider's: no guess.
+    const described = await app.describe().catch(unavailable);
     const target: LinkTarget = {
       repo: repoName(repo),
+      fullName: info.fullName,
       status: sync.status ?? SYNC_DEFAULTS.status,
       issueTypes: info.issueTypes,
-      appSlug: described.slug || undefined,
+      appSlug: described.slug,
     };
     if (sync.status === "project" && sync.project) {
       const match = GITHUB_ORG_PROJECT.exec(sync.project) as RegExpExecArray;
@@ -821,5 +1316,44 @@ function syncUnavailable(message: string, details?: Record<string, unknown>): Ap
 /** A GitHub refusal while checking the link: the sync can't work (§14.1). */
 function unavailable(error: unknown): never {
   if (error instanceof ApiError) throw error;
-  throw syncUnavailable(error instanceof Error ? error.message : String(error));
+  const refusal = syncUnavailable(error instanceof Error ? error.message : String(error));
+  refusal.cause = error;
+  throw refusal;
+}
+
+/** Until when GitHub asked for nothing, when that is why a step failed. */
+function waitsUntil(error: unknown): Date | undefined {
+  if (error instanceof SyncWaits) return error.until;
+  const cause = error instanceof ApiError ? error.cause : error;
+  return cause instanceof GitHubError ? cause.waitUntil : undefined;
+}
+
+/** A ticket's waiting fields with both sides' values, each as the ticket has them (§13.3). */
+function conflictsOf(ticket: Ticket, base: TicketBase) {
+  return base.conflicts.map((field) => ({
+    field,
+    board: boardValue(ticket, field),
+    github: gitHubValue(field, base.github[field as BaseField]),
+  }));
+}
+
+function boardValue(ticket: Ticket, field: string): unknown {
+  if (field === "body") return mirroredBody(ticket.body);
+  if (field === "priority") return ticket.priority ?? DEFAULT_PRIORITY;
+  return (ticket as unknown as Record<string, unknown>)[field] ?? null;
+}
+
+/** GitHub's value of a field: a type, priority or risk as the ticket's, else as the issue has it. */
+function gitHubValue(field: string, value: unknown): unknown {
+  const read = { type: readType, priority: readPriority, risk: readRisk }[field];
+  const found = read?.(value as string[]);
+  return found?.ok ? found.value : (value ?? null);
+}
+
+function conflictSignature(record: SyncRecord): string {
+  return JSON.stringify(
+    Object.entries(record.tickets).flatMap(([key, base]) =>
+      base.conflicts.length > 0 ? [[key, base.conflicts, base.github]] : [],
+    ),
+  );
 }
