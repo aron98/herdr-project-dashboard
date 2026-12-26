@@ -278,6 +278,7 @@ export interface NodeRuntime {
  * (`not_found`, `machine_unknown`, `blocked`, `finished`, `unavailable`, …) or
  * one of the adapter's own: `unknown_node` (not in the config), `hc_missing`
  * (no `hc` to run), `protocol` (an answer it couldn't read), `timeout`.
+ * `unanswered` when herdr-core went away before it answered the call.
  */
 export class RuntimeError extends Error {
   override readonly name = "RuntimeError";
@@ -285,7 +286,17 @@ export class RuntimeError extends Error {
     readonly kind: string,
     message: string,
     readonly hint?: string,
+    readonly unanswered = false,
   ) {
     super(message);
   }
+}
+
+/**
+ * Whether an operation that failed with `error` may have been done all the
+ * same: herdr-core gave no answer, or none that says it wasn't.
+ */
+export function mayHaveHappened(error: unknown): boolean {
+  if (!(error instanceof RuntimeError)) return true;
+  return error.unanswered || error.kind === "timeout" || error.kind === "protocol";
 }
