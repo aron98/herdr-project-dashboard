@@ -10,7 +10,7 @@ export type MergeResult = { ok: true; text: string } | { ok: false };
 const MAX_CELLS = 4_000_000;
 
 /** `base[start, end)` became `lines`. */
-interface Change {
+export interface LineChange {
   start: number;
   end: number;
   lines: string[];
@@ -20,8 +20,8 @@ export function mergeLines(base: string, ours: string, theirs: string): MergeRes
   if (ours === theirs || theirs === base) return { ok: true, text: ours };
   if (ours === base) return { ok: true, text: theirs };
   const lines = splitLines(base);
-  const a = changes(lines, splitLines(ours));
-  const b = changes(lines, splitLines(theirs));
+  const a = lineChanges(lines, splitLines(ours));
+  const b = lineChanges(lines, splitLines(theirs));
   const merged: string[] = [];
   let at = 0;
   let i = 0;
@@ -29,7 +29,7 @@ export function mergeLines(base: string, ours: string, theirs: string): MergeRes
   while (i < a.length || j < b.length) {
     const x = a[i];
     const y = b[j];
-    let take: Change;
+    let take: LineChange;
     if (x && y && x.start <= y.end && y.start <= x.end) {
       if (x.start !== y.start || x.end !== y.end || !sameLines(x.lines, y.lines)) {
         return { ok: false };
@@ -38,7 +38,7 @@ export function mergeLines(base: string, ours: string, theirs: string): MergeRes
       i++;
       j++;
     } else if (y === undefined || (x !== undefined && x.start < y.start)) {
-      take = x as Change;
+      take = x as LineChange;
       i++;
     } else {
       take = y;
@@ -61,7 +61,7 @@ function splitLines(text: string): string[] {
 }
 
 /** The changed blocks between two texts, in order, from a longest common subsequence. */
-function changes(from: readonly string[], to: readonly string[]): Change[] {
+export function lineChanges(from: readonly string[], to: readonly string[]): LineChange[] {
   let head = 0;
   while (head < from.length && head < to.length && from[head] === to[head]) head++;
   let tail = 0;
@@ -87,7 +87,7 @@ function changes(from: readonly string[], to: readonly string[]): Change[] {
           : Math.max(lcs[(i + 1) * width + j] as number, lcs[i * width + j + 1] as number);
     }
   }
-  const found: Change[] = [];
+  const found: LineChange[] = [];
   let i = 0;
   let j = 0;
   while (i < n || j < m) {
