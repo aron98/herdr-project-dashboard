@@ -480,9 +480,12 @@ describe("a review", () => {
     expect(await failure(pulls().review(1, review, "DASH-1 review 1"))).toBeInstanceOf(
       ForgeUnreachable,
     );
-    await pulls().review(1, review, "DASH-1 review 1");
-    await pulls().review(1, review, "DASH-1 review 1");
+    // Its address is its body's comment, also when that was there already.
+    const address = await pulls().review(1, review, "DASH-1 review 1");
+    expect(await pulls().review(1, review, "DASH-1 review 1")).toBe(address);
     expect(texts()).toEqual(["one", "two", review.body]);
+    const pull = await pulls().get(1);
+    expect(address).toBe(`${pull.url}/overview?commentId=${bitbucket.pull().comments.at(-1)?.id}`);
     // Another round says the same again.
     await pulls().review(1, review, "DASH-1 review 2");
     expect(texts()).toHaveLength(6);

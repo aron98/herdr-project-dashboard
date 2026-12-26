@@ -43,6 +43,11 @@ export const PrRecordSchema = z.looseObject({
   refused_run: z.string().optional(),
   /** The highest review round posted on it. */
   reviews_posted: z.int().nonnegative(),
+  /**
+   * Where each posted round's review is on the forge, by round: a round
+   * posted on a pull request since replaced by a new one keeps its address.
+   */
+  review_urls: z.record(z.string(), z.string().min(1)).optional(),
   /** The highest decision number posted on it. */
   decisions_posted: z.int().nonnegative(),
   /** An approval posted by the integration, for the Approve decision that follows it. */

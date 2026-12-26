@@ -311,13 +311,16 @@ export function reworkReason(
  * review (`latest`) is a `reject` with rounds left (`maxRounds`); and none
  * of its implementation runs started since then, so each rejected round,
  * each request and each fix request gets one rework run. One that fails
- * or stops isn't started again by itself (§7.8); one the engine dropped
- * during its start (`dropped`, §7.6) doesn't count.
+ * or stops isn't started again by itself (§7.8). One the engine dropped
+ * during its start (`dropped`, §7.6) doesn't count, and neither do the runs
+ * before it: it was to do their work again, as the person's restart of the
+ * round's stopped run is (§7.8). A dropped hand-off replaces nothing (§7.11).
  */
 export function reworkNeeded(
   ticket: Pick<Ticket, "key" | "status"> & Partial<Pick<Ticket, "agent">>,
   workflow: Pick<Workflow, "states">,
-  runs: readonly (Pick<Run, "kind" | "ticket" | "started_at"> & Partial<Pick<Run, "dropped">>)[],
+  runs: readonly (Pick<Run, "kind" | "ticket" | "started_at"> &
+    Partial<Pick<Run, "dropped" | "handed_off_from">>)[],
   latest: TriggerReview | null | undefined,
   maxRounds: number,
   decision?: TriggerDecision | null,
@@ -327,14 +330,14 @@ export function reworkNeeded(
   if (ticket.agent === "never") return false;
   const reason = reworkReason(ticket.key, latest, maxRounds, decision, fix);
   if (!reason) return false;
-  const since = Date.parse(reason.since);
-  return !runs.some(
-    (r) =>
-      r.kind === "implement" &&
-      r.ticket === ticket.key &&
-      !r.dropped &&
-      !(Date.parse(r.started_at) < since),
+  const own = runs.filter((r) => r.kind === "implement" && r.ticket === ticket.key);
+  const since = Math.max(
+    Date.parse(reason.since),
+    ...own
+      .filter((r) => r.dropped && r.handed_off_from === undefined)
+      .map((r) => Date.parse(r.started_at)),
   );
+  return !own.some((r) => !r.dropped && !(Date.parse(r.started_at) < since));
 }
 
 /** The state category each decision moves a ticket to (§8.4). */

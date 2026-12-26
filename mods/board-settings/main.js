@@ -101,6 +101,7 @@ import {
   SOURCE_TEXT,
   setNames,
   setSetting,
+  settingKinds,
   settingLine,
   stayInFilesText,
   TAKES_EFFECT_TEXT,
@@ -258,14 +259,16 @@ export default class SettingsViewMod extends View {
   /**
    * During `herdr-app check` there is no engine: every page is drawn from
    * sample answers, with an edit, problems, a review, a confirmation and a
-   * conflict, so the check goes through each part of the view.
+   * conflict, so the check goes through each part of the view. The pages
+   * list one setting of each kind ({@link settingKinds}); `view.test.ts`
+   * draws them with every setting.
    */
   preview() {
     const effective = {
       nodes: { self: { roles: ["control", "worker"] }, "gpu-box": { roles: ["worker"] } },
       agents: {},
     };
-    this.schema.data = { settings: /** @type {any} */ (SETTINGS) };
+    this.schema.data = { settings: settingKinds(/** @type {any} */ (SETTINGS)) };
     this.settings.data = {
       file: "~/.config/herdr-board/config.toml",
       version: "check",
@@ -341,7 +344,7 @@ export default class SettingsViewMod extends View {
     };
     state.confirm = ["allow_public_bind", "permissions.registries"];
     state.reviewing = true;
-    this.editing = { key: "global", path: "stop_grace", type: "duration" };
+    this.editing = { key: "global", path: "commit_interval", type: "duration" };
     this.adding = "node";
     this.newProject.setNodes(["self", "gpu-box"]);
     this.newProject.problems = new Map([["slug", ["Check"]]]);

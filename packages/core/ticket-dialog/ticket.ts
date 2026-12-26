@@ -8,7 +8,14 @@
  * What only the Herdr app needs (props, app commands, Esc, the change feed's
  * filter) stays in `mods/board-ticket/ticket.js`.
  */
-import type { Decision, DecisionKind, Finding, Review, Severity } from "../model/review.ts";
+import type {
+  Decision,
+  DecisionKind,
+  Finding,
+  ListedReview,
+  Review,
+  Severity,
+} from "../model/review.ts";
 import type { ListedRun, Run, RunKind, RunState } from "../model/run.ts";
 import type { Ticket } from "../model/ticket.ts";
 import {
@@ -468,6 +475,8 @@ export interface ReviewRound {
   run: string;
   base: string;
   head: string;
+  /** Its review on the pull request (§8.5); `null` when none was posted. */
+  url: string | null;
 }
 
 /**
@@ -477,7 +486,7 @@ export interface ReviewRound {
 export function reviewRounds(detail: unknown): ReviewRound[] {
   const reviews = (detail as { reviews?: unknown } | null | undefined)?.reviews;
   if (!Array.isArray(reviews)) return [];
-  return ([...reviews] as Review[])
+  return ([...reviews] as ListedReview[])
     .sort((a, b) => b.round - a.round)
     .map((r) => ({
       round: r.round,
@@ -494,6 +503,7 @@ export function reviewRounds(detail: unknown): ReviewRound[] {
       run: r.run,
       base: commitOf(r.base),
       head: commitOf(r.head),
+      url: r.url ?? null,
     }));
 }
 
