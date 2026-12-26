@@ -122,9 +122,29 @@ describe("a linked project", () => {
     expect(await view.syncPanel.poll(new Date(at + 29_000))).toBe(false);
     engine.answers[SYNC] = { sync: { ...LINKED, state: "syncing" } };
     expect(await view.syncPanel.poll(new Date(at + 31_000))).toBe(true);
-    const again = view.syncPanel.status.loadedAt.getTime();
+    const again = at + 31_000;
     expect(await view.syncPanel.poll(new Date(again + 2_000))).toBe(false);
     expect(await view.syncPanel.poll(new Date(again + 3_500))).toBe(true);
+  });
+
+  test("a failed poll is one too, and polls never overlap", async () => {
+    const view = await open();
+    const panel = view.syncPanel;
+    const at = panel.status.loadedAt.getTime();
+    let asked = 0;
+    let answer = Promise.reject<unknown>(refusal("unreachable", "no answer"));
+    view.client.get = () => {
+      asked++;
+      return answer;
+    };
+    for (let s = 31; s <= 60; s++) await panel.poll(new Date(at + s * 1000));
+    expect(asked).toBe(1);
+    const slow = Promise.withResolvers<unknown>();
+    answer = slow.promise;
+    const polls = [61, 95, 130].map((s) => panel.poll(new Date(at + s * 1000)));
+    expect(asked).toBe(2);
+    slow.resolve({ sync: LINKED });
+    expect(await Promise.all(polls)).toEqual([true, false, false]);
   });
 
   test('opened with section "sync", the page starts with it', async () => {

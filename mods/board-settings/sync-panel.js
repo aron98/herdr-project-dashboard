@@ -60,6 +60,8 @@ export class SyncPanel {
     this.client = client;
     /** @type {string | null} */
     this.slug = null;
+    /** When `poll` last asked, answered or not. */
+    this.polledAt = 0;
     /** @type {Record<string, LinkForm>} */
     this.forms = {};
     // The feed doesn't tell of a sync's start, progress and end: `poll` asks too.
@@ -85,6 +87,7 @@ export class SyncPanel {
   show(slug) {
     if (slug === this.slug) return;
     this.slug = slug;
+    this.polledAt = 0;
     this.status.moveTo(slug === null ? null : syncPath(slug));
     if (slug === null) return;
     const { text } = this.form(slug);
@@ -100,8 +103,10 @@ export class SyncPanel {
   async poll(now) {
     const sync = this.sync();
     if (sync === null || !sync.linked) return false;
-    const asked = this.status.loadedAt?.getTime() ?? 0;
+    if (this.status.loading) return false;
+    const asked = Math.max(this.polledAt, this.status.loadedAt?.getTime() ?? 0);
     if (now.getTime() - asked < syncPollMs(sync)) return false;
+    this.polledAt = now.getTime();
     await this.status.reload();
     return true;
   }
