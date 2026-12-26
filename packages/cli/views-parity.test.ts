@@ -170,6 +170,7 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
   "review submit": AGENTS,
   "draft submit": AGENTS,
   "permissions request": AGENTS,
+  "chat reply": AGENTS,
 };
 
 /** Commands whose counterparts (the spec's first table) come with another issue. */
@@ -177,6 +178,11 @@ const PENDING: Readonly<Record<string, string>> = {
   "sync status": "#184",
   "sync link": "#184",
   "sync unlink": "#184",
+  chat: "#215 and #216",
+  "chat list": "#215 and #216",
+  "chat end": "#215 and #216",
+  "chat rename": "#215 and #216",
+  "chat delete": "#215 and #216",
 };
 
 /** Every command of the CLI, as `ticket new`; one with {@link FORMS} once per form. */
