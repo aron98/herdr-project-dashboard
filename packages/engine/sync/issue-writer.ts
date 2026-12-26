@@ -41,13 +41,15 @@ export function older(a: Pick<RestIssue, "updated_at">, b: Pick<RestIssue, "upda
 
 /**
  * Changes an issue as `read`; throws {@link IssueChanged} when it no longer is.
- * `starting` runs first, unless there is nothing to write.
+ * `starting` runs first, unless there is nothing to write. `current` says
+ * whether the ticket is still what the change was worked out from: right
+ * before each request, one that isn't holds it back in the same way.
  */
 export async function writeIssue(
   issues: GitHubIssues,
   read: RestIssue,
   change: IssueChange,
-  starting?: () => Promise<void>,
+  { starting, current: still }: { starting?: () => Promise<void>; current?: () => boolean } = {},
 ): Promise<Written> {
   const { number } = read;
   const { write, option } = change;
@@ -55,7 +57,11 @@ export async function writeIssue(
   let expected = read;
   let wrote = false;
   let unexpected = false;
+  const unchanged = () => {
+    if (still?.() === false) throw new IssueChanged(number);
+  };
   const check = (fresh: RestIssue) => {
+    unchanged();
     if (older(fresh, expected) || !sameContent(fresh, expected)) throw new IssueChanged(number);
     expected = { ...expected, updated_at: fresh.updated_at };
   };
@@ -105,6 +111,7 @@ export async function writeIssue(
   if (option) {
     await issues.setProjectOption(option.project, read.node_id, option.id, (now) => {
       if (now?.toLowerCase() !== option.from?.toLowerCase()) throw new IssueChanged(number);
+      unchanged();
     });
     wrote = true;
   }

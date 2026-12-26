@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  answeredEntry,
   commentEntries,
   entriesToPost,
   postedComment,
@@ -10,6 +11,7 @@ import {
   withGitHubComment,
   withoutOutsideComments,
   withPostedMark,
+  withPostedMarks,
 } from "./comments.ts";
 import type { SeenEntry } from "./record.ts";
 
@@ -99,6 +101,58 @@ describe("which entries are the person's (§14.4)", () => {
     expect(postedHash(postedComment(first, "octo"))).toBe(first.hash);
     const theirs = mine.map((s) => ({ ...s, by: "github" as const }));
     expect(posts(edited, seeEntries(theirs, edited, "person"))).toEqual([]);
+  });
+
+  test("an entry being posted stays the same one when it is edited", () => {
+    const id = postedId({ at: AT, text: "Mine" });
+    const { hash } = commentEntries(entry(AT, "Mine"))[0] as { hash: string };
+    const posting: SeenEntry[] = [
+      { at: AT, hash, by: "person", post: true, posting: id, sent: hash },
+    ];
+    const edited = entry(AT, "Better");
+    const seen = seeEntries(posting, edited, "person", entry(AT, "Mine"));
+    expect(seen).toHaveLength(1);
+    // The answer is about the text sent: the edit is still to go out, to the same comment.
+    const answered = answeredEntry(seen, (s) => s.posting === id, 9, hash);
+    expect(answered[0]).toMatchObject({ github: 9, was: hash, post: true });
+    const marked = withPostedMarks(edited, answered);
+    expect(commentEntries(marked)[0]).toMatchObject({ github: 9, text: "Better" });
+    const after = seeEntries(answered, marked, "system", edited);
+    expect(after[0]?.posting).toBeUndefined();
+    expect(entriesToPost(marked, after)).toHaveLength(1);
+    // Another time on it, or gone and back again, is the same entry too.
+    expect(seeEntries(posting, entry(LATER, "Mine"), "person")).toHaveLength(1);
+    const gone = seeEntries(posting, "Text.\n", "person");
+    expect(seeEntries(gone, edited, "person", "Text.\n")).toHaveLength(1);
+    // A run's edit of it isn't the person's to publish.
+    const byRun = seeEntries(posting, edited, "run", entry(AT, "Mine"));
+    expect(posts(edited, byRun)).toEqual([]);
+    expect(answeredEntry(byRun, (s) => s.posting === id, 9, hash)[0]?.post).toBeUndefined();
+  });
+
+  test("a new entry of the same day isn't an edit of one that is posted or waits", () => {
+    const day = "2026-12-01";
+    const one = `## Comments\n\n### ${day}: me\n\nOne\n`;
+    const two = `${one}\n### ${day}: me\n\nTwo\n`;
+    const [first] = commentEntries(one);
+    if (!first) throw new Error("no entry");
+    const posting = seeEntries([], one, "person").map((s) => ({ ...s, posting: "0" }));
+    expect(posts(two, seeEntries(posting, two, "person", one))).toEqual(["One", "Two"]);
+    const waits = seeEntries([], one, "person");
+    expect(posts(two, seeEntries(waits, two, "person", one))).toEqual(["One", "Two"]);
+  });
+
+  test("an edit put back before it went out leaves nothing to do", () => {
+    const body = entry(AT, "Mine");
+    const [first] = commentEntries(body);
+    if (!first) throw new Error("no entry");
+    const posted = withPostedMark(body, first, 9);
+    const mine: SeenEntry[] = [{ at: AT, hash: first.hash, by: "person", github: 9 }];
+    const changed = seeEntries(mine, posted.replace("Mine", "Better"), "person");
+    expect(seeEntries(changed, posted, "person")).toEqual(mine);
+    // Unless a write of the edit is under way: GitHub may have it.
+    const sending = changed.map((s) => ({ ...s, sent: s.hash }));
+    expect(posts(posted, seeEntries(sending, posted, "person"))).toEqual(["Mine"]);
   });
 
   test("a posted comment names the person and reads back as the entry's text", () => {

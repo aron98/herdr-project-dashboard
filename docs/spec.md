@@ -6917,6 +6917,11 @@ least to the state. The first import of a repository's existing issues
   from the entry, so one posted just before the engine stopped, or whose
   post got no clear answer (§14.6), is found and not posted again; if the
   person changed the entry meanwhile, that comment is updated.
+  An entry goes out with the text it has when its request is sent, and not at
+  all if it was deleted while it waited its turn. From before its post until
+  it has its comment's id, the base keeps which comment it is posted as: an
+  edit of its text or its time meanwhile, or a save of an older text without
+  the id, is of the same entry and never makes a second comment.
 - **Comments written by runs stay local**, by the rule above: agent text
   doesn't reach GitHub without the person. To publish what a run wrote,
   the person writes it in an entry of their own.
@@ -6945,6 +6950,13 @@ who wrote each (§14.4), and the project's poll cursor, in
     sent as a whole list. A parent is taken off the issue it was read with
     and set only while there is none, both of which GitHub refuses when
     someone else was faster.
+  - The same holds for the ticket: a write is held back when the ticket isn't
+    as it was worked out from, and the base gets the ticket's values that were
+    sent, never those it has when the answer comes. A change the person makes
+    on the board meanwhile is the next sync's, also after a restart. A ticket
+    deleted while its issue is made has that issue closed as any deleted
+    ticket's; one whose file is back while its issue is closed, or after,
+    has it opened again.
   - The base keeps what the engine read and wrote, never what the answer to
     a write shows beyond that. An issue that was written, or was read in
     the second it changed, is read again at the next poll (§14.6).
@@ -7093,7 +7105,9 @@ who wrote each (§14.4), and the project's poll cursor, in
 - **A lost base** (no file, an invalid one, a link made again): equal fields
   take their value as the base; a field that differs is left on GitHub when
   the issue's value is one the first import wouldn't take (by its author, or
-  an untyped issue's type), and otherwise a conflict, shown as above. While
+  an untyped issue's type), and otherwise a conflict, shown as above; but an
+  issue's open or closed state that the board's App set last is no change of
+  GitHub's, so the ticket's is written to it. While
   `runtime/sync/<slug>.json` is invalid, the engine never writes over it and
   the project's sync waits, with a `sync_failed` notice, until the person
   fixes or removes it.

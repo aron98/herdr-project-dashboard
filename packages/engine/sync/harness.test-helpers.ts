@@ -46,6 +46,13 @@ export class SyncHarness {
   intercept: ((method: string, path: string, op?: string) => Response | undefined) | undefined;
   /** Changes GitHub's answer to a request it has acted on, or loses it by throwing. */
   answered: ((method: string, path: string, op: string | undefined) => Tamper) | undefined;
+  /** Runs around a request: `act` lets GitHub act on it and gives its answer. */
+  around:
+    | ((
+        request: { method: string; path: string; op: string | undefined },
+        act: () => Promise<Response>,
+      ) => Promise<Response>)
+    | undefined;
   /** Requests GitHub acts on, but whose answer never comes. */
   loseAnswer: ((method: string, path: string) => boolean) | undefined;
   /** The machine's settings, and what else the API gets; set before {@link setUp}. */
@@ -125,6 +132,10 @@ export class SyncHarness {
           pathname === "/graphql"
             ? /(?:query|mutation) (\w+)/.exec(await request.clone().text())?.[1]
             : undefined;
+        if (this.around) {
+          const asked = { method: request.method, path: pathname, op };
+          return this.around(asked, () => this.github.fetch(request));
+        }
         const answer = this.intercept?.(request.method, pathname, op);
         if (answer) return answer;
         const tamper = this.answered?.(request.method, pathname, op);

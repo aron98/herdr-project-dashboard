@@ -210,7 +210,7 @@ export class IssueChanged extends Error {
 }
 
 /** Runs right before a write is sent, after it waited its turn: throws to hold it back. */
-export type BeforeWrite = () => Promise<void>;
+export type BeforeWrite = () => void | Promise<void>;
 
 export class GitHubIssues {
   readonly name: string;
@@ -228,16 +228,20 @@ export class GitHubIssues {
     return new GitHubIssues(this.app, this.repo, { ...this.options, ...options });
   }
 
-  /** A write, in its turn; `create` for one that makes an issue or a comment. */
+  /**
+   * A write, in its turn; `create` for one that makes an issue or a comment.
+   * `body` is called once it is its turn, since what is to be written may have
+   * changed while it waited; it or `before` may throw to hold the write back.
+   */
   private async write<T>(
     method: string,
     path: string,
-    body: unknown,
+    body: () => unknown,
     { create = false, before }: { create?: boolean; before?: BeforeWrite | undefined } = {},
   ): Promise<T> {
     await this.options.pacer?.turn(create, this.options.cancelled);
     await before?.();
-    return this.app.request<T>(this.repo, method, path, body);
+    return this.app.request<T>(this.repo, method, path, await body());
   }
 
   private path(rest = ""): string {
@@ -376,9 +380,10 @@ export class GitHubIssues {
     return { ...issueOf(page.body, "GET", path), read_at: page.date };
   }
 
-  async create(write: IssueWrite & { title: string; labels?: string[] }): Promise<RestIssue> {
+  /** Makes an issue of what `make` gives once it is its turn; `make` may throw to hold it back. */
+  async create(make: () => IssueWrite & { title: string; labels?: string[] }): Promise<RestIssue> {
     const path = this.path("/issues");
-    const made = await this.write<RestIssue>("POST", path, clean(write), { create: true });
+    const made = await this.write<RestIssue>("POST", path, () => clean(make()), { create: true });
     return issueOf(made, "POST", path);
   }
 
@@ -406,14 +411,16 @@ export class GitHubIssues {
 
   /** Puts labels on an issue; the others stay. */
   async addLabels(number: number, labels: readonly string[], before?: BeforeWrite): Promise<void> {
-    await this.write("POST", this.path(`/issues/${number}/labels`), { labels }, { before });
+    await this.write("POST", this.path(`/issues/${number}/labels`), () => ({ labels }), {
+      before,
+    });
   }
 
   /** Takes one label off an issue; the others stay. One that is off already is no error. */
   async removeLabel(number: number, label: string, before?: BeforeWrite): Promise<void> {
     const path = this.path(`/issues/${number}/labels/${encodeURIComponent(label)}`);
     try {
-      await this.write("DELETE", path, undefined, { before });
+      await this.write("DELETE", path, () => undefined, { before });
     } catch (error) {
       if (!(error instanceof GitHubError) || error.status !== 404) throw error;
     }
@@ -423,32 +430,32 @@ export class GitHubIssues {
    * Makes `child` (its REST id) a sub-issue of `parent`. GitHub refuses it
    * (422) when the child has a parent, so one set meanwhile isn't replaced.
    */
-  async addSubIssue(parent: number, childId: number): Promise<void> {
-    await this.write("POST", this.path(`/issues/${parent}/sub_issues`), {
-      sub_issue_id: childId,
-    });
+  async addSubIssue(parent: number, childId: number, before?: BeforeWrite): Promise<void> {
+    const body = () => ({ sub_issue_id: childId });
+    await this.write("POST", this.path(`/issues/${parent}/sub_issues`), body, { before });
   }
 
   /** Makes `child` (its REST id) no sub-issue of `parent` any more. */
-  async removeSubIssue(parent: number, childId: number): Promise<void> {
-    await this.write("DELETE", this.path(`/issues/${parent}/sub_issue`), {
-      sub_issue_id: childId,
-    });
+  async removeSubIssue(parent: number, childId: number, before?: BeforeWrite): Promise<void> {
+    const body = () => ({ sub_issue_id: childId });
+    await this.write("DELETE", this.path(`/issues/${parent}/sub_issue`), body, { before });
   }
 
   /** Marks `number` as blocked by `blockerId` (its REST id). */
-  async addBlockedBy(number: number, blockerId: number): Promise<void> {
-    await this.write("POST", this.path(`/issues/${number}/dependencies/blocked_by`), {
-      issue_id: blockerId,
+  async addBlockedBy(number: number, blockerId: number, before?: BeforeWrite): Promise<void> {
+    const body = () => ({ issue_id: blockerId });
+    await this.write("POST", this.path(`/issues/${number}/dependencies/blocked_by`), body, {
+      before,
     });
   }
 
   /** Marks `number` as no longer blocked by `blockerId` (its REST id). */
-  async removeBlockedBy(number: number, blockerId: number): Promise<void> {
+  async removeBlockedBy(number: number, blockerId: number, before?: BeforeWrite): Promise<void> {
     await this.write(
       "DELETE",
       this.path(`/issues/${number}/dependencies/blocked_by/${blockerId}`),
-      undefined,
+      () => undefined,
+      { before },
     );
   }
 
@@ -508,9 +515,11 @@ export class GitHubIssues {
     );
   }
 
-  async postComment(number: number, body: string): Promise<RestComment> {
+  /** Posts a comment of the text `make` gives once it is its turn; it may throw to hold it back. */
+  async postComment(number: number, make: () => string | Promise<string>): Promise<RestComment> {
     const path = this.path(`/issues/${number}/comments`);
-    const made = await this.write<RestComment>("POST", path, { body }, { create: true });
+    const body = async () => ({ body: await make() });
+    const made = await this.write<RestComment>("POST", path, body, { create: true });
     return commentOf(made, "POST", path);
   }
 
@@ -519,13 +528,10 @@ export class GitHubIssues {
     return commentOf(await this.app.request<RestComment>(this.repo, "GET", path), "GET", path);
   }
 
-  async updateComment(id: number, body: string, before?: BeforeWrite): Promise<RestComment> {
-    return this.write<RestComment>(
-      "PATCH",
-      this.path(`/issues/comments/${id}`),
-      { body },
-      { before },
-    );
+  /** Changes a comment to the text `make` gives once it is its turn; it may throw to hold it back. */
+  async updateComment(id: number, make: () => string | Promise<string>): Promise<RestComment> {
+    const body = async () => ({ body: await make() });
+    return this.write<RestComment>("PATCH", this.path(`/issues/comments/${id}`), body);
   }
 
   /**

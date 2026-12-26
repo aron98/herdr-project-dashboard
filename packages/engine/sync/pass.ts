@@ -5,6 +5,7 @@
  * writes nothing, and one cut short is made again from the record.
  */
 import {
+  answeredEntry,
   bodyFromOutside,
   type CommentEntry,
   commentEntries,
@@ -30,13 +31,13 @@ import {
   sameValue,
   seeEntries,
   splitHiddenLine,
+  splitStatus,
   type Ticket,
   TicketSchema,
   takenFields,
-  textHash,
   withGitHubComment,
   withHiddenLine,
-  withPostedMark,
+  withPostedMarks,
 } from "@herdr-board/core";
 import { ApiError } from "../api/errors.ts";
 import { GitHubError, unreadable } from "../forge/github/app.ts";
@@ -65,6 +66,7 @@ import {
   externalOf,
   type FullSyncConfig,
   githubAuthor,
+  ifThere,
   importState,
   type LinkTarget,
   linkedNumber,
@@ -110,8 +112,6 @@ export class PassMemory {
   etags = new Map<string, string>();
   ids = new Map<number, number>();
   failures = new Map<string, TicketFailure>();
-  /** Tickets none of whose comments may be on GitHub without the record knowing (§14.4). */
-  adopted = new Set<string>();
   /** Tickets waiting on an invalid file (§14.5). */
   invalid = new Set<string>();
   /** What the last poll of the project's items cost (§14.6). */
@@ -254,6 +254,10 @@ export class SyncPass {
     await this.syncQueue();
 
     if (this.o.sync.comments) {
+      for (const key of this.numberOf.keys()) {
+        // A comment is told from a new one by its id on the ticket's entry.
+        if (!this.isInvalid(key)) await this.markEntries(key);
+      }
       if (!this.exportOnly && !result.readAt) {
         await this.commentsDue();
         await this.commentsIn(poll?.comments ?? []);
@@ -573,13 +577,13 @@ export class SyncPass {
     if (key === undefined) return;
     this.queue.delete(key);
     if (store.ticket(this.slug, key)) {
-      await store.updateTicket(
-        this.slug,
-        key,
-        ({ external: _, ...ticket }) =>
-          TicketSchema.parse({ ...ticket, updated: now().toISOString() }),
-        "system",
-      );
+      const unlink = (current: Ticket): Ticket => {
+        // Another issue's by now, by hand: that link is the person's.
+        if (linkedNumber(current, this.o.target.repo) !== number) return current;
+        const { external: _, ...ticket } = current;
+        return TicketSchema.parse({ ...ticket, updated: now().toISOString() });
+      };
+      await ifThere(() => store.updateTicket(this.slug, key, unlink, "system"));
     }
     this.forget(key);
     record.unlinked = [...new Set([...(record.unlinked ?? []), key])];
@@ -611,8 +615,8 @@ export class SyncPass {
   // ── Deleted tickets (§14.5) ────────────────────────────────────────────────
 
   private async deletedTickets(): Promise<void> {
-    const { store, record, issues } = this.o;
-    for (const key of Object.keys(record.tickets)) {
+    const { store, record } = this.o;
+    for (const [key, base] of Object.entries(record.tickets)) {
       if (store.ticket(this.slug, key)) continue;
       if (!(await store.isDeleted({ project: this.slug, ticket: key }))) {
         // A file that can't be read isn't a deleted ticket: it waits.
@@ -620,24 +624,12 @@ export class SyncPass {
         continue;
       }
       const number = this.numberOf.get(key) as number;
-      this.o.gate("write");
-      try {
-        const issue = await this.lookUp(number);
-        if (issue === "unsure")
-          throw new GitHubError(`GitHub's answers about #${number} differ`, 0);
-        if (issue !== "gone") {
-          // Made by an earlier try that failed after it, or whose answer was lost.
-          const id = postedId({ at: "deleted", text: key });
-          if (!(await this.postedOn(number)).some((c) => c.posted === id)) {
-            await issues.postComment(number, deletedComment(key, id));
-          }
-          await issues.change(number, (fresh) =>
-            fresh.state === "open" ? { state: "closed", state_reason: "not_planned" } : undefined,
-          );
-        }
-      } catch (error) {
-        // Deleted just now, or an answer about one of its parts only.
-        if (!isGone(error) || (await this.lookUp(number)) !== "gone") throw error;
+      if (!(await this.closeDeleted(key, number))) {
+        // Its file is back: the issue is opened again by its next sync.
+        unsettle(base, "written");
+        await this.o.save();
+        this.queue.add(key);
+        continue;
       }
       // Relationships to it stay on GitHub: the board has nothing to say of them.
       for (const base of Object.values(record.tickets)) {
@@ -656,6 +648,38 @@ export class SyncPass {
       if (record.entries) delete record.entries[key];
       await this.o.save();
     }
+  }
+
+  /** Closes a deleted ticket's issue, unless the ticket's file is back meanwhile: then `false`. */
+  private async closeDeleted(key: string, number: number): Promise<boolean> {
+    const { store, issues } = this.o;
+    const back = () => store.ticket(this.slug, key) !== undefined;
+    this.o.gate("write");
+    try {
+      const issue = await this.lookUp(number);
+      if (issue === "unsure") throw new GitHubError(`GitHub's answers about #${number} differ`, 0);
+      if (issue !== "gone") {
+        // Made by an earlier try that failed after it, or whose answer was lost.
+        const id = postedId({ at: "deleted", text: key });
+        if (!(await this.postedOn(number)).some((c) => c.posted === id)) {
+          await issues.postComment(number, () => {
+            if (back()) throw new NothingToSend();
+            return deletedComment(key, id);
+          });
+        }
+        await issues.change(number, (fresh) => {
+          if (back()) throw new NothingToSend();
+          return fresh.state === "open"
+            ? { state: "closed", state_reason: "not_planned" }
+            : undefined;
+        });
+      }
+    } catch (error) {
+      if (error instanceof NothingToSend) return false;
+      // Deleted just now, or an answer about one of its parts only.
+      if (!isGone(error) || (await this.lookUp(number)) !== "gone") throw error;
+    }
+    return !back();
   }
 
   // ── Issues without a ticket (§14.5, §14.3) ─────────────────────────────────
@@ -713,7 +737,8 @@ export class SyncPass {
       const linked = linkedNumber(ticket, target.repo);
       const numbers = list.map((i) => i.number);
       if (linked === undefined && record.unlinked?.includes(key)) continue;
-      if (linked === undefined && list.length === 1) {
+      // Also a deleted ticket's whose file is back: it has the issue still.
+      if (list.length === 1 && (linked === undefined || linked === numbers[0])) {
         const issue = list[0] as RestIssue;
         await this.match(key, issue, read.get(issue.number)?.details as IssueDetails);
         continue;
@@ -742,7 +767,9 @@ export class SyncPass {
   /** Links an issue to the ticket its trusted hidden line names, as after a lost base (§14.5). */
   private async match(key: string, issue: RestIssue, details: IssueDetails): Promise<void> {
     const { store, project, sync, target, record, now, issues } = this.o;
-    const ticket = await setExternal(store, this.slug, key, externalOf(target.repo, issue), now);
+    const external = externalOf(target.repo, issue);
+    const ticket = await ifThere(() => setExternal(store, this.slug, key, external, now));
+    if (!ticket) return;
     this.know(key, issue.number);
     const base = matchedBase(
       project,
@@ -753,6 +780,18 @@ export class SyncPass {
       issue,
       now,
     );
+    // The board's own last word, as of a ticket that was deleted and is back:
+    // nobody changed the state on GitHub, so the ticket's goes to it.
+    const { status } = base.github;
+    const board = issueValuesOf(ticket, project.workflow, target).status;
+    if (
+      status !== undefined &&
+      splitStatus(status).state !== splitStatus(board).state &&
+      this.context.isApp(details.history.state?.actor ?? null)
+    ) {
+      base.conflicts = base.conflicts.filter((f) => f !== "status");
+      base.left = base.left.filter((f) => f !== "status");
+    }
     if (base.conflicts.length > 0) base.conflicts_since = now().toISOString();
     base.github.status ??= issueValues(snapshotFor(issue, details, target), target).status;
     await relationshipBase({
@@ -1017,7 +1056,6 @@ export class SyncPass {
     const listed = cut.some((k) => !record.tickets[k]) ? await issues.list() : [];
     const waiting: string[] = [];
     for (const key of cut) {
-      if (!store.ticket(this.slug, key)) continue;
       if (!record.tickets[key]) {
         const made = listed.find(
           (i) =>
@@ -1026,12 +1064,23 @@ export class SyncPass {
             this.context.isApp(i.user?.login ?? null),
         );
         if (!made) continue;
+        if (!store.ticket(this.slug, key)) {
+          // Deleted as its issue was made: closed like any deleted ticket's (§14.5).
+          // A file that can't be read isn't a deleted ticket: it waits.
+          const deleted = await store.isDeleted({ project: this.slug, ticket: key });
+          if (!deleted || !(await this.closeDeleted(key, made.number))) waiting.push(key);
+          continue;
+        }
         const read = (await this.readIssues([made.number])).get(made.number);
         if (!read) {
           if (this.again.has(made.number)) waiting.push(key);
           continue;
         }
         await this.match(key, read.issue, read.details);
+        if (!record.tickets[key]) {
+          waiting.push(key);
+          continue;
+        }
       }
       if ((memory.failures.get(key)?.retryAt ?? 0) > now().getTime()) {
         waiting.push(key);
@@ -1056,15 +1105,22 @@ export class SyncPass {
     base.board.depends_on = [];
     delete base.github.parent;
     delete base.github.depends_on;
-    const fields = SYNCED_FIELDS.filter((f) => base.left.includes(f) || base.conflicts.includes(f));
+    // A set never waits: the labels its issue was made with are the board's of
+    // then, and the ones it lacks or has too many the board's change since.
+    if (base.github.labels) base.board.labels = base.github.labels;
+    delete base.github.labels;
+    this.queue.add(key);
+    const fields = SYNCED_FIELDS.filter(
+      (f) => f !== "labels" && (base.left.includes(f) || base.conflicts.includes(f)),
+    );
     base.left = [];
     base.conflicts = [...fields];
     await this.o.save();
-    if (fields.length === 0) return true;
-    const read = (await this.readIssues([base.issue])).get(base.issue);
-    // Gone, and unlinked by that, or changing just now.
-    if (!read) return record.tickets[key] === undefined;
     for (const field of fields) {
+      // For each: the one before may have written the issue.
+      const read = (await this.readIssues([base.issue])).get(base.issue);
+      // Gone, and unlinked by that, or changing just now.
+      if (!read) return record.tickets[key] === undefined;
       await this.guarded(key, base.issue, () =>
         syncTicket(this.context, key, read.issue, read.details, { field, take: "board" }),
       );
@@ -1089,6 +1145,10 @@ export class SyncPass {
       await this.o.save();
     }
     const unlinked = new Set(record.unlinked ?? []);
+    const closedToo = (key: string) => ({
+      ...sync,
+      export_closed: sync.export_closed || wanted.has(key),
+    });
     const keys: string[] = [];
     for (const ticket of store.tickets(this.slug)) {
       const { key } = ticket;
@@ -1100,8 +1160,7 @@ export class SyncPass {
         await this.lostBase(ticket, number);
         continue;
       }
-      const closedToo = { ...sync, export_closed: sync.export_closed || wanted.has(key) };
-      if (exportable(ticket, project, closedToo) && !this.isInvalid(key)) keys.push(key);
+      if (exportable(ticket, project, closedToo(key)) && !this.isInvalid(key)) keys.push(key);
     }
     keys.sort(compareKeys);
     let made = 0;
@@ -1113,26 +1172,31 @@ export class SyncPass {
       const failure = this.o.memory.failures.get(key);
       if (failure && failure.retryAt > now().getTime()) continue;
       await this.guarded(key, undefined, async () => {
-        const ticket = store.ticket(this.slug, key);
-        if (!ticket) return;
         // Listed before the issue is made, and until it is recorded: a stop, or
         // a failure once it was made, makes no second one.
         this.exporting([...(record.exporting ?? []), key]);
         await this.o.save();
-        const issue = await exportTicket(issues, project, target, ticket);
-        this.o.memory.ids.set(issue.number, issue.id);
-        const linked = await setExternal(
-          store,
-          this.slug,
-          key,
-          externalOf(target.repo, issue),
+        const exported = await exportTicket(
+          issues,
+          project,
+          target,
+          () => {
+            const current = store.ticket(this.slug, key);
+            return current && exportable(current, project, closedToo(key)) ? current : undefined;
+          },
           now,
         );
-        const base = emptyBase(issue, { ...ticket, external: linked.external }, now);
-        unsettle(base, "written");
-        base.board.parent = null;
-        base.board.depends_on = [];
-        base.github.status = issueValuesOf(ticket, project.workflow, target).status;
+        if (!exported) {
+          this.exporting((record.exporting ?? []).filter((k) => k !== key));
+          await this.o.save();
+          return;
+        }
+        const { issue, base } = exported;
+        base.github.status = issueValuesOf(base.board, project.workflow, target).status;
+        this.o.memory.ids.set(issue.number, issue.id);
+        const external = externalOf(target.repo, issue);
+        // Deleted meanwhile: its base stays, and the issue is closed for it (§14.5).
+        await ifThere(() => setExternal(store, this.slug, key, external, now));
         record.tickets[key] = base;
         this.exporting((record.exporting ?? []).filter((k) => k !== key));
         this.know(key, issue.number);
@@ -1348,29 +1412,146 @@ export class SyncPass {
   }
 
   /**
-   * Updates the comment of an entry the person changed, unless its text on
-   * GitHub was changed too since the board wrote it: then neither side is
-   * written over, and a notice says so (§14.4). `begin` keeps the edits it has
-   * before the write, for one cut short.
+   * An entry still to go out, with its text as it is now, whatever it was when
+   * the write was planned; `undefined` when it is deleted, or has nothing new.
    */
-  private async updateComment(
+  private entryDue(key: string, is: (s: SeenEntry) => boolean) {
+    const ticket = this.o.store.ticket(this.slug, key);
+    if (!ticket) return undefined;
+    const seen = this.o.record.entries?.[key] ?? [];
+    return entriesToPost(ticket.body, seen).find((p) => is(p.seen));
+  }
+
+  /** Changes what the record says of an entry; nothing else in it moves. */
+  private async noteEntry(
     key: string,
+    is: (s: SeenEntry) => boolean,
+    change: (s: SeenEntry) => SeenEntry,
+  ): Promise<void> {
+    const { record } = this.o;
+    const seen = record.entries?.[key];
+    if (seen)
+      (record.entries as NonNullable<typeof record.entries>)[key] = seen.map((s) =>
+        is(s) ? change(s) : s,
+      );
+    await this.o.save();
+  }
+
+  /** Records that GitHub has `text` (a hash of it) as an entry's comment, also when the entry changed since. */
+  private async entryAnswered(
+    key: string,
+    is: (s: SeenEntry) => boolean,
     id: number,
     text: string,
-    seen: SeenEntry,
-    begin: (writing: string[]) => Promise<void>,
-  ): Promise<Partial<SeenEntry>> {
+  ): Promise<void> {
+    const { record } = this.o;
+    const seen = record.entries?.[key];
+    if (seen)
+      (record.entries as NonNullable<typeof record.entries>)[key] = answeredEntry(
+        seen,
+        is,
+        id,
+        text,
+      );
+    // Recorded before the ticket is written, so its mark isn't a new entry.
+    await this.o.save();
+  }
+
+  /** Gives a ticket's posted entries their comments' ids, also those a stop or a save of an older text left without. */
+  private async markEntries(key: string): Promise<void> {
+    const { store, record } = this.o;
+    const marked = (body: string) => withPostedMarks(body, record.entries?.[key] ?? []);
+    const ticket = store.ticket(this.slug, key);
+    if (!ticket || marked(ticket.body) === ticket.body) return;
+    const mark = (current: Ticket): Ticket => {
+      const body = marked(current.body);
+      return body === current.body ? current : { ...current, body };
+    };
+    await ifThere(() => store.updateTicket(this.slug, key, mark, "system"));
+  }
+
+  /** Posts an entry of the person's, with the text it has when the request is sent (§14.4). */
+  private async postEntry(
+    key: string,
+    number: number,
+    entry: CommentEntry,
+    person: string,
+  ): Promise<void> {
     const { issues } = this.o;
+    let is = (s: SeenEntry) => s.at === entry.at && s.hash === entry.hash;
+    let sent = "";
+    const comment = await issues.postComment(number, async () => {
+      for (;;) {
+        const due = this.entryDue(key, is);
+        if (!due) throw new NothingToSend();
+        const { at, hash } = due.entry;
+        const id = postedId(due.entry);
+        if (due.seen.posting === id && due.seen.sent === hash) {
+          sent = hash;
+          return postedComment(due.entry, person);
+        }
+        // Saved first: from here on GitHub may have it. The save takes a
+        // moment, so the entry is looked at again after it.
+        const was = is;
+        is = (s) => s.posting === id;
+        await this.noteEntry(
+          key,
+          (s) => was(s) && s.at === at && s.hash === hash,
+          (s) => ({ ...s, posting: id, sent: hash }),
+        );
+      }
+    });
+    await this.entryAnswered(key, is, comment.id, sent);
+    await this.markEntries(key);
+  }
+
+  /**
+   * Updates the comment of an entry the person changed, unless its text on
+   * GitHub was changed too since the board wrote it: then neither side is
+   * written over, and a notice says so (§14.4). The record has the edits from
+   * before the write, for one cut short.
+   */
+  private async updateEntry(key: string, id: number, person: string): Promise<void> {
+    const { issues } = this.o;
+    const is = (s: SeenEntry) => s.github === id;
+    const textNow = async () => postedHash((await issues.comment(id)).body ?? "");
     try {
       const { node_id } = await issues.comment(id);
-      const known = seen.writing ?? (await this.editsOf(node_id)).map((e) => e.id);
-      if (!seen.writing) await begin(known);
-      await issues.updateComment(id, text, async () => {
-        const now = postedHash((await issues.comment(id)).body ?? "");
-        if (seen.was !== undefined && now !== seen.was && now !== seen.hash) {
-          throw new CommentChanged(now);
-        }
-      });
+      const known =
+        this.entryDue(key, is)?.seen.writing ?? (await this.editsOf(node_id)).map((e) => e.id);
+      let has: string | undefined;
+      try {
+        await issues.updateComment(id, async () => {
+          for (;;) {
+            const now = await textNow();
+            const due = this.entryDue(key, is);
+            if (!due) throw new NothingToSend();
+            const { seen, entry } = due;
+            // What the board wrote last, or a write without an answer may have.
+            if (seen.was !== undefined && ![seen.was, seen.sent, entry.hash].includes(now)) {
+              throw new CommentChanged(now);
+            }
+            has = now;
+            if (now === entry.hash) throw new NothingToSend();
+            if (seen.sent === entry.hash && seen.was === now && seen.writing) {
+              has = entry.hash;
+              return postedComment(entry, person);
+            }
+            // Saved first; the comment and the entry are looked at again after it.
+            await this.noteEntry(key, is, (s) => ({
+              ...s,
+              was: now,
+              sent: entry.hash,
+              writing: known,
+            }));
+          }
+        });
+      } catch (error) {
+        if (!(error instanceof NothingToSend)) throw error;
+      }
+      // Deleted from the ticket before anything was read: there is nothing to record.
+      if (has === undefined) return;
+      await this.entryAnswered(key, is, id, has);
       const after = await this.editsOf(node_id);
       const lost = after.find((e) => !known.includes(e.id) && !this.context.isApp(e.editor));
       if (lost) {
@@ -1379,18 +1560,23 @@ export class SyncPass {
         ]);
       }
     } catch (error) {
+      const settled = ({ post: _, sent: __, writing: ___, ...rest }: SeenEntry) => rest;
       if (error instanceof CommentChanged) {
+        await this.noteEntry(key, is, (s) => ({ ...settled(s), was: error.hash }));
         await this.refused(key, [
           `comment ${id} was changed on GitHub and on the board: each keeps its own text until one of them is changed again`,
         ]);
-        return { was: error.hash };
+        return;
       }
       // Deleted on GitHub: it isn't posted again (§14.4).
       const issue = this.numberOf.get(key);
       if (!isGone(error) || issue === undefined) throw error;
       if (!(await this.commentGone(id, issue))) throw error;
+      await this.noteEntry(key, is, (s) => {
+        const { was: _, ...rest } = settled(s);
+        return rest;
+      });
     }
-    return {};
   }
 
   private async writeBody(
@@ -1401,15 +1587,12 @@ export class SyncPass {
   ): Promise<boolean> {
     const { store, now } = this.o;
     let written = false;
-    await store.updateTicket(
-      this.slug,
-      key,
-      (current) => {
-        written = current.body === from.body;
-        return written ? { ...current, body, updated: now().toISOString() } : current;
-      },
-      author,
-    );
+    const write = (current: Ticket): Ticket => {
+      written = current.body === from.body;
+      return written ? { ...current, body, updated: now().toISOString() } : current;
+    };
+    // A deleted ticket needs no comments any more.
+    if (!(await ifThere(() => store.updateTicket(this.slug, key, write, author)))) return true;
     if (!written) this.readAgain = true;
     return written;
   }
@@ -1418,98 +1601,75 @@ export class SyncPass {
   private async postedOn(number: number): Promise<PostedOn[]> {
     return (await this.o.issues.commentsOf(number)).flatMap((comment) => {
       if (!this.context.isApp(comment.user?.login ?? null)) return [];
-      const { text, posted } = readPostedComment(comment.body ?? "");
-      return posted !== undefined ? [{ id: comment.id, text, posted }] : [];
+      const { posted } = readPostedComment(comment.body ?? "");
+      return posted !== undefined
+        ? [{ id: comment.id, hash: postedHash(comment.body ?? ""), posted }]
+        : [];
     });
+  }
+
+  /** The entries whose post was cut short, or got no answer: GitHub may have them (§14.4). */
+  private async findPosted(key: string, number: number): Promise<void> {
+    const { record } = this.o;
+    const waits = (s: SeenEntry) => s.posting !== undefined && s.github === undefined;
+    if (!this.entryDue(key, waits)) return;
+    const posted = await this.postedOn(number);
+    for (const { posting, sent } of (record.entries?.[key] ?? []).filter(waits)) {
+      const found = posted.find((c) => c.posted === posting);
+      if (!found) continue;
+      const is = (s: SeenEntry) => s.posting === posting && s.github === undefined;
+      await this.entryAnswered(key, is, found.id, sent ?? found.hash);
+      // Edited on GitHub before the board knew whose it is: read again.
+      if (sent !== undefined && found.hash !== sent) this.commentsAreDue(number);
+    }
   }
 
   /** Posts the person's own entries, and their edits (§14.4). */
   private async commentsOut(): Promise<Date | undefined> {
-    const { store, record, issues, memory, pacer, now, sync } = this.o;
+    const { store, record, memory, pacer, now, sync } = this.o;
     const person = sync.people[0] ?? "the board's owner";
     for (const [key, number] of this.numberOf) {
-      const ticket = store.ticket(this.slug, key);
-      const entries = record.entries?.[key];
-      if (!ticket || !entries || this.isInvalid(key)) continue;
-      const posts = entriesToPost(ticket.body, entries);
-      if (posts.length === 0) continue;
+      if (!store.ticket(this.slug, key) || !record.entries?.[key] || this.isInvalid(key)) continue;
+      if (!this.entryDue(key, () => true)) continue;
       const failure = memory.failures.get(key);
       if (failure && failure.retryAt > now().getTime()) continue;
-      // Posted before a stop, or without an answer, and not marked yet: found
-      // by its hidden id.
-      const known = new Set(entries.map((s) => s.github));
-      let posted: PostedOn[] = [];
-      if (!memory.adopted.has(key)) {
-        posted = (await this.postedOn(number)).filter((c) => !known.has(c.id));
-      }
-      // Until each entry is through: one whose answer is lost, or not reached
-      // before a failure or a wait, is looked up again (§14.4).
-      memory.adopted.delete(key);
-      const ids = new Set(posts.map(({ entry }) => postedId(entry)));
-      /** The comment an entry was posted as, also when the person has changed its text since. */
-      const postOf = (entry: CommentEntry) =>
-        posted.find((c) => c.posted === postedId(entry)) ??
-        posted.find((c) => !ids.has(c.posted) && c.posted === postedId({ ...entry, text: c.text }));
-      for (const { entry, seen } of posts) {
+      await this.findPosted(key, number);
+      await this.markEntries(key);
+      // Looked at anew for each: what waits its turn may be edited or deleted meanwhile.
+      const tried = new Set<string>();
+      const idOf = ({ at, hash, github }: SeenEntry) =>
+        github !== undefined ? `${github}` : `${at}\n${hash}`;
+      for (;;) {
+        const due = this.entryDue(key, (s) => !tried.has(idOf(s)));
+        if (!due) break;
+        tried.add(idOf(due.seen));
         this.o.gate("write");
-        const update = (change: Partial<typeof seen>) => {
-          const list = record.entries?.[key] ?? [];
-          const { post: _, was: __, writing: ___, ...rest } = seen;
-          (record.entries as Record<string, unknown>)[key] = list.map((s) =>
-            s.at === seen.at && s.hash === seen.hash ? { ...rest, ...change } : s,
-          );
-        };
-        let wait: number | undefined;
+        const { github } = due.seen;
+        const wait = github === undefined ? pacer.createWaitMs() : 0;
+        if (wait > 0) return new Date(now().getTime() + wait);
         await this.guarded(key, undefined, async () => {
-          if (entry.github !== undefined) {
-            const text = postedComment(entry, person);
-            const begin = async (writing: string[]) => {
-              update({ ...seen, writing });
-              await this.o.save();
-            };
-            update(await this.updateComment(key, entry.github, text, seen, begin));
-            await this.o.save();
-            return;
+          try {
+            if (github !== undefined) await this.updateEntry(key, github, person);
+            else await this.postEntry(key, number, due.entry, person);
+          } catch (error) {
+            if (!(error instanceof NothingToSend)) throw error;
           }
-          const found = postOf(entry);
-          let comment = found?.id;
-          if (comment === undefined) {
-            wait = pacer.createWaitMs();
-            if (wait > 0) return;
-            comment = (await issues.postComment(number, postedComment(entry, person))).id;
-          }
-          posted = posted.filter((c) => c.id !== comment);
-          const id = comment;
-          // Recorded before the ticket is written, so its mark isn't a new entry.
-          const old = found && found.posted !== postedId(entry);
-          update({ github: id, ...(old ? { post: true, was: textHash(found.text) } : {}) });
-          await this.o.save();
-          await store.updateTicket(
-            this.slug,
-            key,
-            (current) => {
-              const now = commentEntries(current.body).find(
-                (e) => e.github === undefined && e.at === entry.at && e.hash === entry.hash,
-              );
-              return now ? { ...current, body: withPostedMark(current.body, now, id) } : current;
-            },
-            "system",
-          );
         });
-        if (wait !== undefined && wait > 0) return new Date(now().getTime() + wait);
       }
-      memory.adopted.add(key);
     }
     return undefined;
   }
 }
 
-/** A comment the App posted: its own id, its entry's text and its hidden id. */
+/** A comment the App posted: its own id, a hash of its entry's text and its hidden id. */
 interface PostedOn {
   id: number;
-  text: string;
+  hash: string;
   posted: string;
 }
+
+/** The entry was deleted, or has nothing new, by the time its write had its turn. */
+class NothingToSend extends Error {}
 
 /** A comment's text on GitHub isn't the one the board wrote; `hash` is of what it is now. */
 class CommentChanged extends Error {

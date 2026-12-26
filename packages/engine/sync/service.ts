@@ -230,7 +230,7 @@ export class SyncService {
       record.entries ??= {};
       const known = record.entries[ticket.key];
       const seen = known ?? seeEntries([], previous?.body ?? "", "system");
-      const next = seeEntries(seen, ticket.body, writerOf(author));
+      const next = seeEntries(seen, ticket.body, writerOf(author), previous?.body ?? "");
       if (next === known) return;
       record.entries[ticket.key] = [...next];
       // Saved at once: who wrote an entry can't be told from the file (§14.4).

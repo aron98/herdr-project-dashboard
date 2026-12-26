@@ -426,6 +426,8 @@ async function syncFields(
     await context.save();
   }
   if (move) {
+    // Moved on the board meanwhile: what follows from both is worked out again.
+    if (store.ticket(slug, key)?.status !== ticket.status) throw new TicketChanged();
     try {
       const moved = await context.move(key, move.to, githubAuthor(loginOf(move.by)));
       // Only its state: anything else changed meanwhile is the next sync's.
@@ -448,12 +450,20 @@ async function syncFields(
   }
 
   if (refusals.length > 0) await context.refused(key, refusals);
-  const written = await writeFields(context, key, read, theirs, want, async () => {
-    base.writing = seenOf(read, details);
-    await context.save();
+  const sent = fieldsOf(ticket);
+  const written = await writeFields(context, key, read, theirs, want, {
+    starting: async () => {
+      base.writing = seenOf(read, details);
+      await context.save();
+    },
+    current: () => {
+      const now = store.ticket(slug, key);
+      return now !== undefined && sameValue(fieldsOf(now), sent);
+    },
   });
 
-  // The base: what both sides have now (§14.5).
+  // The base: what both sides have now (§14.5). The board's is the ticket as it
+  // was written, not as it is: a change made meanwhile is the next sync's.
   const { parent, depends_on } = base.board;
   base.board = { ...boardBase(ticket), parent, depends_on };
   const shows = issueValuesOf(ticket, workflow, target);
@@ -477,6 +487,12 @@ async function syncFields(
   await context.save();
   if (written.unexpected) context.also(key);
   if (newer) throw newerValue(key, newer);
+}
+
+/** A ticket's synced values, without its relationships. */
+function fieldsOf(ticket: Ticket): Omit<BoardBase, "parent" | "depends_on"> {
+  const { parent: _, depends_on: __, ...fields } = boardBase(ticket);
+  return fields;
 }
 
 /** The refusals for what someone changed just as the board wrote over it (§14.5). */
@@ -597,7 +613,7 @@ function writeFields(
   read: RestIssue,
   theirs: IssueValues,
   want: IssueValues,
-  starting: () => Promise<void>,
+  hooks: { starting: () => Promise<void>; current: () => boolean },
 ): Promise<Written> {
   const { issues, target } = context;
   const write: IssueWrite = {};
@@ -639,7 +655,7 @@ function writeFields(
     if (to !== from && (to === null || found))
       option = { project, from, to, id: found?.id ?? null };
   }
-  return writeIssue(issues, read, { write, labels, option }, starting);
+  return writeIssue(issues, read, { write, labels, option }, hooks);
 }
 
 /**
@@ -902,6 +918,19 @@ export async function syncRelations(
   if (decision.refused) {
     await context.refused(key, [`sub-issue change ${byName(author)}: put back`]);
   }
+  // The ticket's side as this sync worked it out, and what it took: the base
+  // gets this, never the ticket as it is once GitHub answered.
+  const agreed = { parent: mapped.parent, depends_on: [...mapped.depends_on] };
+  const unchanged = () => {
+    const current = store.ticket(slug, key);
+    const now = current && mappedRelations(current, numberOf);
+    if (
+      now?.parent !== agreed.parent ||
+      !sameValue([...now.depends_on].sort(), [...agreed.depends_on].sort())
+    ) {
+      throw new IssueChanged(issue.number);
+    }
+  };
   let wrote = false;
   const write = async (work: () => Promise<void>) => {
     await ifUnchanged(issue.number, work);
@@ -911,8 +940,8 @@ export async function syncRelations(
   // none: GitHub refuses either when someone else was faster.
   const setParent = async (number: number | null) => {
     if (number === theirs) return;
-    if (theirs !== null) await write(() => issues.removeSubIssue(theirs, issue.id));
-    if (number !== null) await write(() => issues.addSubIssue(number, issue.id));
+    if (theirs !== null) await write(() => issues.removeSubIssue(theirs, issue.id, unchanged));
+    if (number !== null) await write(() => issues.addSubIssue(number, issue.id, unchanged));
   };
   let hasParent = theirs;
   let leftAlone: string | undefined;
@@ -940,7 +969,13 @@ export async function syncRelations(
       // Someone else changed it since: the one it had goes to both sides.
       const taken = decision.refused ? was : theirs;
       const login = decision.refused ? (context.sync.people[0] ?? null) : loginOf(author);
-      leftAlone = await takeParent(context, key, taken, login);
+      const has = ticket.parent ?? null;
+      leftAlone = await takeParent(context, key, taken, login, (current) => {
+        if ((current.parent ?? null) !== has) throw new IssueChanged(issue.number);
+      });
+      if (leftAlone === undefined) {
+        agreed.parent = taken !== null ? (keyOf.get(taken) ?? null) : null;
+      }
       if (leftAlone !== undefined && chosen) throw notTaken(key, leftAlone);
       if (decision.refused) {
         await setParent(was);
@@ -987,11 +1022,18 @@ export async function syncRelations(
       loginOf(by(history.blockerRemoved[blockers.remove[0] as number])),
       (t) => ({ ...t, depends_on: (t.depends_on ?? []).filter((k) => !gone.includes(k)) }),
     );
+    agreed.depends_on = agreed.depends_on.filter((k) => !gone.includes(k));
   }
   for (const n of blockers.add) {
     const actor = by(history.blockerAdded[n]);
     const reason = await takeBlocker(context, key, n, loginOf(actor));
-    if (reason === undefined) continue;
+    if (reason === undefined) {
+      const blocker = keyOf.get(n);
+      if (blocker !== undefined && !agreed.depends_on.includes(blocker)) {
+        agreed.depends_on.push(blocker);
+      }
+      continue;
+    }
     alone.set(n, reason);
     if (!options.adopt) {
       refusals.push(`blocked by #${n} ${byName(actor)}: ${reason}; it is left alone on GitHub`);
@@ -1001,17 +1043,19 @@ export async function syncRelations(
   for (const n of blockers.issue) {
     if (blockedBy.includes(n)) continue;
     const id = await context.idOf(n);
-    await write(() => issues.addBlockedBy(issue.number, id));
+    await write(() => issues.addBlockedBy(issue.number, id, unchanged));
   }
   for (const n of blockedBy) {
     if (blockers.issue.includes(n)) continue;
     const id = await context.idOf(n);
-    await write(() => issues.removeBlockedBy(issue.number, id));
+    await write(() => issues.removeBlockedBy(issue.number, id, unchanged));
   }
 
   // ── The base ──
-  const after = store.ticket(slug, key) ?? ticket;
-  const now = mappedRelations(after, numberOf);
+  const now = {
+    ...agreed,
+    pending: mappedRelations(store.ticket(slug, key) ?? ticket, numberOf).pending,
+  };
   base.board.parent = now.parent;
   base.board.depends_on = now.depends_on;
   base.left = base.left.filter((f) => f !== "parent" && f !== "depends_on");
@@ -1093,16 +1137,24 @@ function parentNumber(base: TicketBase, numberOf: ReadonlyMap<string, number>): 
   return base.board.parent !== null ? (numberOf.get(base.board.parent) ?? null) : null;
 }
 
-/** Gives the ticket its issue's parent (§14.3); why not, when the board can't hold it. */
+/**
+ * Gives the ticket its issue's parent (§14.3); why not, when the board can't
+ * hold it. `check` throws when the ticket isn't as the sync read it.
+ */
 async function takeParent(
   context: SyncContext,
   key: string,
   number: number | null,
   login: string | null,
+  check: (current: Ticket) => void,
 ): Promise<string | undefined> {
   const { store, slug, project, record } = context;
   if (number === null) {
-    await changeTicket(context, key, login, ({ parent: _, ...rest }) => rest as Ticket);
+    await changeTicket(context, key, login, (t) => {
+      check(t);
+      const { parent: _, ...rest } = t;
+      return rest as Ticket;
+    });
     return undefined;
   }
   const found = await context.ticketFor(number);
@@ -1141,7 +1193,10 @@ async function takeParent(
         if (!base.left.includes("type")) base.left.push("type");
       }
     }
-    await changeTicket(context, key, login, (t) => ({ ...t, parent }));
+    await changeTicket(context, key, login, (t) => {
+      check(t);
+      return { ...t, parent };
+    });
     return undefined;
   } catch (error) {
     if (error instanceof ApiError) return problemsOf(error);

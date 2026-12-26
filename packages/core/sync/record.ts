@@ -182,6 +182,17 @@ export const SeenEntrySchema = z.strictObject({
   /** A hash of the comment's text on GitHub, while it isn't the entry's (§14.4). */
   was: z.string().optional(),
   /**
+   * The hidden id of the comment it is posted as, from before the post until
+   * the ticket's entry has its comment's id: an edit made meanwhile is of this
+   * same entry, and a comment whose post got no answer is found by it (§14.4).
+   */
+  posting: z.string().optional(),
+  /**
+   * A hash of the text a write under way sends: still there after one cut
+   * short, or without an answer, so GitHub may have it (§14.4).
+   */
+  sent: z.string().optional(),
+  /**
    * The comment's edits, by id, when an update of it was begun: still there
    * after one cut short, so what it wrote over is still told of (§14.4).
    */

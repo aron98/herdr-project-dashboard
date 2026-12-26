@@ -964,6 +964,8 @@
  * @property {number} [github]
  * @property {boolean} [post]
  * @property {string} [was]
+ * @property {string} [posting]
+ * @property {string} [sent]
  * @property {Array<string>} [writing]
  */
 
