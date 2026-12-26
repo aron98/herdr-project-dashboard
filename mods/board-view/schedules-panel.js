@@ -21,6 +21,7 @@ import {
   isScheduleConflict,
   keepMySchedule,
   listed,
+  NEW_SCHEDULE,
   SCHEDULE_FIELD_NAMES,
   SCHEDULE_HINTS,
   SCHEDULE_OWN_FIELDS,
@@ -46,8 +47,6 @@ import {
 /** @typedef {import("./lib/view-actions.js").ScheduleForm} ScheduleForm */
 
 const SMALL = 12;
-/** The editor's address of a schedule that isn't there yet. */
-const NEW = "new";
 /** @type {readonly ScheduleField[]} */
 const FIELDS = [...SCHEDULE_OWN_FIELDS, ...TEMPLATE_FIELDS, "body"];
 
@@ -77,7 +76,7 @@ export class SchedulesPanel {
     this.sets = client.resource("/v1/permissions", {
       affects: (c) => c.kind === "settings" || c.kind === "project",
     });
-    /** @type {string | null} The schedule open in the editor, `new` for a new one. */
+    /** @type {string | null} The schedule open in the editor, `NEW_SCHEDULE` for a new one. */
     this.open = null;
     /** @type {ScheduleForm} */
     this.form = scheduleForm(null);
@@ -198,7 +197,7 @@ export class SchedulesPanel {
     }
   }
 
-  /** Opens a schedule, `new`, or none (`null`); unsaved edits ask first. */
+  /** Opens a schedule, `NEW_SCHEDULE`, or none (`null`); unsaved edits ask first. */
   go(to, cx) {
     if (this.busy) return;
     if (to === this.open && to !== null) return;
@@ -356,7 +355,7 @@ export class SchedulesPanel {
           .border_b(1)
           .border_color(t.border)
           .child(div().flex_1().font_semibold().child(`Schedules · ${this.slug}`))
-          .child(formButton(t, "schedule-new", "New schedule", (cx) => this.go(NEW, cx))),
+          .child(formButton(t, "new-schedule", "New schedule", (cx) => this.go(NEW_SCHEDULE, cx))),
       )
       .child(
         v_flex()

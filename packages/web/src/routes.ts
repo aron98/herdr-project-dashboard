@@ -18,7 +18,7 @@ export type Route =
   | { page: "workflow"; project: string }
   | { page: "settings" }
   | { page: "project-settings"; project: string }
-  /** `id`: the schedule open in the editor, `new` for a new one. */
+  /** `id`: the schedule open in the editor, `NEW_SCHEDULE` for a new one. */
   | { page: "schedules"; project: string; id: string | null }
   | { page: "new-ticket"; project: string }
   | { page: "new-project" }
@@ -59,7 +59,7 @@ export function projectSettingsPath(project: string): string {
   return `/projects/${encodeURIComponent(project)}/settings`;
 }
 
-/** The Schedules page, with a schedule (or `new`) open in the editor when one is given. */
+/** The Schedules page, with a schedule (or `NEW_SCHEDULE`) open in the editor when one is given. */
 export function schedulesPagePath(project: string, id: string | null = null): string {
   const path = `/projects/${encodeURIComponent(project)}/schedules`;
   return id === null ? path : `${path}?id=${encodeURIComponent(id)}`;

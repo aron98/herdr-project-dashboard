@@ -78,6 +78,12 @@ export const SCHEDULE_HINTS: Readonly<Partial<Record<ScheduleField, string>>> = 
   due: "YYYY-MM-DD",
 });
 
+/**
+ * What the views hold, in place of an id, for a schedule that isn't there
+ * yet. No id can be it: ids start with a letter or digit.
+ */
+export const NEW_SCHEDULE = "~new";
+
 export function schedulesPath(project: string): string {
   return `/v1/projects/${encodeURIComponent(project)}/schedules`;
 }

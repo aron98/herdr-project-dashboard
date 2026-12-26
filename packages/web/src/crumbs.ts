@@ -6,6 +6,7 @@
  * browser (`breadcrumb.tsx` draws it).
  */
 import { TAB_NAMES } from "@herdr-board/core/ticket-dialog";
+import { NEW_SCHEDULE } from "@herdr-board/core/view-actions";
 import {
   agentPath,
   boardPath,
@@ -131,7 +132,7 @@ export function crumbsFor(route: Route, facts: CrumbFacts = {}): Crumb[] {
       ];
       if (route.id !== null) {
         trail.push({
-          label: route.id === "new" ? "New schedule" : route.id,
+          label: route.id === NEW_SCHEDULE ? "New schedule" : route.id,
           href: schedulesPagePath(route.project, route.id),
         });
       }

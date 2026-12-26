@@ -49,7 +49,7 @@ describe("crumbsFor", () => {
   test("schedules, a new ticket and a new project", () => {
     const board = ["Home -> /", "dash -> /projects/dash"];
     expect(parts(crumbsFor(route("/projects/dash/schedules")))).toEqual([...board, "Schedules"]);
-    expect(parts(crumbsFor(route("/projects/dash/schedules?id=new")))).toEqual([
+    expect(parts(crumbsFor(route("/projects/dash/schedules?id=~new")))).toEqual([
       ...board,
       "Schedules -> /projects/dash/schedules",
       "New schedule",

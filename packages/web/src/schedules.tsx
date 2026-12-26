@@ -1,6 +1,6 @@
 /**
  * Schedules (§3.4, §3.1): the project's schedules, one line each with a
- * switch, and the schedule editor under them (`?id=<id>`, `?id=new`). The
+ * switch, and the schedule editor under them (`?id=<id>`, `?id=~new`). The
  * editor's rules are the schedules view's (`packages/core/view-actions`):
  * every write names the version it is based on, and a change made elsewhere
  * to an edited field asks before anything is sent over it.
@@ -13,6 +13,7 @@ import {
   isScheduleConflict,
   keepMySchedule,
   listed,
+  NEW_SCHEDULE,
   SCHEDULE_FIELD_NAMES,
   SCHEDULE_HINTS,
   SCHEDULE_OWN_FIELDS,
@@ -41,11 +42,12 @@ import { useLeaveGuard } from "./leave.tsx";
 import { useResource } from "./resource.ts";
 import { parseRoute, schedulesPagePath } from "./routes.ts";
 import { Confirm } from "./run-actions.tsx";
+import { Section } from "./settings-editor.tsx";
 import type { WorkflowAnswer } from "./workflow.ts";
 
 export interface SchedulesPageProps {
   project: string;
-  /** The schedule open in the editor, `new` for a new one. */
+  /** The schedule open in the editor, `NEW_SCHEDULE` for a new one. */
   id: string | null;
   revision: number;
   navigate: (href: string) => void;
@@ -96,7 +98,7 @@ export function SchedulesPage({
     <div class="ticket-page schedules" data-testid="schedules">
       <div class="section-head">
         <h1>Schedules</h1>
-        <a href={schedulesPagePath(project, "new")}>New schedule</a>
+        <a href={schedulesPagePath(project, NEW_SCHEDULE)}>New schedule</a>
       </div>
       {(error ?? workflow.error) && (
         <p role="alert" class="problem">
@@ -206,7 +208,7 @@ function ScheduleEditor({
     if (next !== null) navigate(next);
   }, [next, navigate]);
 
-  const isNew = id === "new" && form.base === null;
+  const isNew = id === NEW_SCHEDULE && form.base === null;
   // Another address of an id that names no schedule, or one deleted elsewhere.
   const gone = !isNew && loaded === null;
   const dirty = scheduleDirty(form);
@@ -343,25 +345,28 @@ function ScheduleEditor({
     <section class="schedule-editor" aria-labelledby="schedule-editor-heading">
       <h2 id="schedule-editor-heading">{form.base?.id ?? "New schedule"}</h2>
       {form.base !== null && <p class="muted">Next run: {scheduleLine(form.base).next}</p>}
-      <div class="fields">{SCHEDULE_OWN_FIELDS.map(row)}</div>
-      <h3>The ticket it creates</h3>
-      <div class="fields">
-        {TEMPLATE_FIELDS.map(row)}
-        <FormRow
-          id="schedule-field-body"
-          label={SCHEDULE_FIELD_NAMES.body}
-          edited={"body" in form.edits}
-          problems={problems.get("body")}
-        >
-          <textarea
+      <Section id="schedule" title="Schedule">
+        <div class="fields">{SCHEDULE_OWN_FIELDS.map(row)}</div>
+      </Section>
+      <Section id="template" title="The ticket it creates">
+        <div class="fields">
+          {TEMPLATE_FIELDS.map(row)}
+          <FormRow
             id="schedule-field-body"
-            rows={10}
-            value={scheduleText(form, "body")}
-            placeholder="Markdown"
-            onInput={(event) => edit("body", event.currentTarget.value)}
-          />
-        </FormRow>
-      </div>
+            label={SCHEDULE_FIELD_NAMES.body}
+            edited={"body" in form.edits}
+            problems={problems.get("body")}
+          >
+            <textarea
+              id="schedule-field-body"
+              rows={10}
+              value={scheduleText(form, "body")}
+              placeholder="Markdown"
+              onInput={(event) => edit("body", event.currentTarget.value)}
+            />
+          </FormRow>
+        </div>
+      </Section>
       {conflicts.length > 0 && (
         <div class="notice conflict" role="alert" data-testid="schedule-conflict">
           <p>
@@ -385,42 +390,46 @@ function ScheduleEditor({
         </div>
       )}
       <FormBar message={message} leaving={leaving} unsaved="saving this schedule">
-        {asking ? (
-          <Confirm
-            label="Delete"
-            question={{ text: deleteScheduleQuestion(id), keep: "Keep it", act: "Delete" }}
-            keep={() => setAsking(false)}
-            act={remove}
-          />
-        ) : (
-          <>
-            {form.base !== null && (
-              <button type="button" class="danger" disabled={busy} onClick={() => setAsking(true)}>
-                Delete…
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={!dirty || busy}
-              onClick={() => {
-                setForm(scheduleForm(loaded));
-                setProblems(new Map());
-                setMessage(null);
-              }}
-            >
-              Revert
-            </button>
-            <button
-              type="button"
-              class="primary"
-              disabled={!dirty || busy || conflicts.length > 0}
-              onClick={save}
-            >
-              {busy ? "Saving…" : "Save"}
-            </button>
-          </>
+        {form.base !== null && (
+          <button type="button" class="danger" disabled={busy} onClick={() => setAsking(true)}>
+            Delete…
+          </button>
         )}
+        <button
+          type="button"
+          disabled={!dirty || busy}
+          onClick={() => {
+            setForm(scheduleForm(loaded));
+            setProblems(new Map());
+            setMessage(null);
+          }}
+        >
+          Revert
+        </button>
+        <button
+          type="button"
+          class="primary"
+          disabled={!dirty || busy || conflicts.length > 0}
+          onClick={save}
+        >
+          {busy ? "Saving…" : "Save"}
+        </button>
       </FormBar>
+      {asking && !leaving.asking && (
+        <div class="sheet-backdrop">
+          <div class="sheet">
+            <h2>Delete {id}</h2>
+            <div class="actions">
+              <Confirm
+                label="Delete"
+                question={{ text: deleteScheduleQuestion(id), keep: "Keep it", act: "Delete" }}
+                keep={() => setAsking(false)}
+                act={remove}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

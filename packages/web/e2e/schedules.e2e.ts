@@ -71,6 +71,12 @@ test("a new schedule is created, with the engine's problems first", async ({ pag
   await page.getByLabel("Cron").fill("0 7 * * 9");
   await page.getByLabel("Title").fill("Report {{date}}");
   await page.getByLabel("Labels").fill("ops");
+  // The sections fold, and keep what was typed.
+  const section = page.getByTestId("section-template").locator("summary");
+  await section.click();
+  await expect(page.getByLabel("Labels")).toBeHidden();
+  await section.click();
+  await expect(page.getByLabel("Labels")).toHaveValue("ops");
   await expect(page.getByLabel("Create in")).toHaveValue("todo");
   await expectNoSidewaysScroll(page);
   const save = page.getByRole("button", { name: "Save" });
@@ -84,6 +90,30 @@ test("a new schedule is created, with the engine's problems first", async ({ pag
     cron: "0 7 * * *",
     template: { title: "Report {{date}}", type: "task", labels: ["ops"] },
   });
+});
+
+test("a schedule can be called new, and another be created after it", async ({ page, request }) => {
+  const slug = await setUp(page, request);
+  await open(page, `/projects/${slug}/schedules`);
+  const create = page.getByRole("link", { name: "New schedule" });
+  const id = page.getByLabel("Id", { exact: true });
+  await create.click();
+  await id.fill("new");
+  await page.getByLabel("Cron").fill("0 7 * * *");
+  await page.getByLabel("Title").fill("Called new");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page).toHaveURL(/\?id=new$/);
+  await expect(page.getByRole("heading", { name: "new", exact: true })).toBeVisible();
+
+  // It is edited as any other.
+  await page.getByLabel("Cron").fill("0 8 * * *");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Saved" })).toBeVisible();
+  expect((await list(request, slug)).find((s) => s.id === "new")?.cron).toBe("0 8 * * *");
+
+  await create.click();
+  await expect(page.getByRole("heading", { name: "New schedule" })).toBeVisible();
+  await expect(id).toHaveValue("");
 });
 
 test("an edit is saved, and asked about before it is left", async ({ page, request }) => {
@@ -142,6 +172,10 @@ test("Delete asks first", async ({ page, request }) => {
   await page.getByRole("button", { name: "Delete…" }).click();
   const question = page.getByRole("alertdialog", { name: "Delete" });
   await expect(question).toContainText("The tickets it created stay.");
+  // A sheet, full screen on phones (§3.4).
+  const viewport = page.viewportSize();
+  const sheet = await page.locator(".sheet").boundingBox();
+  if ((viewport?.width ?? 0) < 640) expect(sheet).toMatchObject({ x: 0, y: 0, ...viewport });
   await question.getByRole("button", { name: "Keep it" }).click();
   expect(await list(request, slug)).toHaveLength(1);
   await page.getByRole("button", { name: "Delete…" }).click();

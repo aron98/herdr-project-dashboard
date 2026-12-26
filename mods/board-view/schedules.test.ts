@@ -88,7 +88,7 @@ describe("the schedules view", () => {
 
   test("New schedule: the engine's problems stand under the field, then it is created", async () => {
     const view = await open();
-    click(draw(view), "schedule-new", cx);
+    click(draw(view), "new-schedule", cx);
     typeInto("weekly-deps; can't change later", "nightly", cx);
     typeInto("0 6 * * 1", "nope", cx);
     typeInto("Update dependencies ({{date}})", "Report", cx);
@@ -120,6 +120,17 @@ describe("the schedules view", () => {
     drawn = texts(draw(view));
     expect(drawn).toContain("Saved");
     expect(having(draw(view), "id", "schedule-nightly")).toHaveLength(1);
+  });
+
+  test("a schedule called new opens as itself, and New schedule still starts another", async () => {
+    engine.answers[LIST] = { schedules: [schedule({ id: "new" })] };
+    const view = await open();
+    click(draw(view), "new-schedule", cx);
+    expect(textIn("0 6 * * 1")).toBe("");
+    expect(having(draw(view), "id", "schedule-delete")).toEqual([]);
+    click(draw(view), "schedule-new", cx);
+    expect(textIn("0 6 * * 1")).toBe(CRON);
+    expect(having(draw(view), "id", "schedule-delete")).toHaveLength(1);
   });
 
   test("a change elsewhere to an edited field asks; to another it is followed", async () => {
@@ -186,11 +197,11 @@ describe("the schedules view", () => {
     const view = await open();
     click(draw(view), "schedule-weekly", cx);
     typeInto("0 6 * * 1", "0 7 * * 1", cx);
-    click(draw(view), "schedule-new", cx);
+    click(draw(view), "new-schedule", cx);
     expect(texts(draw(view))).toContain("Leave without saving this schedule?");
     click(draw(view), "schedule-keep", cx);
     expect(textIn("0 6 * * 1")).toBe("0 7 * * 1");
-    click(draw(view), "schedule-new", cx);
+    click(draw(view), "new-schedule", cx);
     click(draw(view), "schedule-leave", cx);
     expect(textIn("0 6 * * 1")).toBe("");
     expect(texts(draw(view))).toContain("New schedule");

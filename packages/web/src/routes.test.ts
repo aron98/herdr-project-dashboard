@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { NEW_SCHEDULE } from "@herdr-board/core/view-actions";
 import {
   agentPath,
   boardPath,
@@ -42,7 +43,10 @@ describe("parseRoute", () => {
     expect(route(newTicketPagePath("dash"))).toEqual({ page: "new-ticket", project: "dash" });
     const schedules = { page: "schedules", project: "dash" } as const;
     expect(route(schedulesPagePath("dash"))).toEqual({ ...schedules, id: null });
-    expect(route(schedulesPagePath("dash", "new"))).toEqual({ ...schedules, id: "new" });
+    // A schedule may be called "new"; the marker for an unsaved one is no id.
+    for (const id of ["new", NEW_SCHEDULE]) {
+      expect(route(schedulesPagePath("dash", id))).toEqual({ ...schedules, id });
+    }
     expect(route(schedulesPagePath("dash", "a&b"))).toEqual({ ...schedules, id: "a&b" });
   });
 

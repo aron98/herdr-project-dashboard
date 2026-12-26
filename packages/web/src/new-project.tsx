@@ -24,6 +24,7 @@ import { FormBar, type FormMessage, FormRow, useSaveKey } from "./form.tsx";
 import { useLeaveGuard } from "./leave.tsx";
 import { useResource } from "./resource.ts";
 import { boardPath } from "./routes.ts";
+import { Section } from "./settings-editor.tsx";
 import type { SettingsAnswer } from "./settings-form.ts";
 
 export function NewProjectPage({
@@ -106,10 +107,18 @@ export function NewProjectPage({
   return (
     <div class="ticket-page" data-testid="new-project">
       <h1>New project</h1>
-      <div class="fields">
-        {PROJECT_FIELDS.map((field) => row(field, PROJECT_FIELD_INFO[field].hint))}
-        {nodes.map((node) => row(cloneField(node), "where the repository is cloned on this node"))}
-      </div>
+      <Section id="project" title="Project">
+        <div class="fields">
+          {PROJECT_FIELDS.map((field) => row(field, PROJECT_FIELD_INFO[field].hint))}
+        </div>
+      </Section>
+      <Section id="clones" title="Clones">
+        <div class="fields">
+          {nodes.map((node) =>
+            row(cloneField(node), "where the repository is cloned on this node"),
+          )}
+        </div>
+      </Section>
       <FormBar message={message} leaving={leaving} unsaved="creating this project">
         {missing.length > 0 && <span class="muted">Needs {missing.join(", ")}</span>}
         <button

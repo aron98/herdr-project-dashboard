@@ -672,7 +672,8 @@ large screen; the web shows the same graph to look at.
   - Home › Settings
 
   The addresses of the new pages are `/projects/<slug>/schedules` (with
-  `?id=<id>` for a schedule open in the editor, `?id=new` for a new one),
+  `?id=<id>` for a schedule open in the editor, `?id=~new` for a new one,
+  which no schedule's id can be),
   `/projects/<slug>/settings`, `/projects/<slug>/tickets/new`,
   `/projects/<slug>/chat` (the open chat, else the newest, as the board
   mod's Chat shows; with `?id=<id>` for one chat, which gives it the chat
@@ -685,9 +686,9 @@ large screen; the web shows the same graph to look at.
   page has loaded it, and stays while the page reloads. The project part
   also opens a quick switcher: a filter (Enter opens the first project
   matching what the filter says, Esc closes it) and every project, each
-  opening the same page of that project (its board, workflow or filtered
-  inbox), or its board from a ticket, draft or agent. It replaces the
-  board's project menu. On phones the breadcrumb shows its last two parts,
+  opening the same page of that project (its board, workflow, settings,
+  Schedules page or filtered inbox), or its board from a ticket, draft or
+  agent. It replaces the board's project menu. On phones the breadcrumb shows its last two parts,
   with the rest in an overflow menu (…) of plain links, and the page
   doesn't scroll sideways. So on a ticket's tab and on the Agent page,
   where the project part is in the overflow, a phone has no switcher on
@@ -726,8 +727,9 @@ large screen; the web shows the same graph to look at.
   diff and confirmations are full-screen sheets.
 - **Unsaved edits:** the Ticket, New ticket, Draft, Settings, Project
   settings, New project and Schedules pages keep edits until Save, Create or
-  Accept, as the dialog and the draft view do. Leaving the page with edits
-  (a link within the board, Back or Forward) asks on the page first, as Esc
+  Accept, as the dialog and the draft view do; so does the board's New from
+  prompt sheet with a typed prompt, until it is sent. Leaving the page with
+  edits (a link within the board, Back or Forward) asks on the page first, as Esc
   does in the dialog (§3.1); another tab of the same ticket keeps them. A
   comment typed for a review decision counts as an edit while the ticket can
   take a decision. Signing out asks too. While the page asks about Back or
