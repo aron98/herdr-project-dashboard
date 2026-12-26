@@ -395,10 +395,13 @@ export class SyncService {
     const job = this.jobs.get(slug);
     const linked = project.sync !== undefined;
     const tickets = record ? Object.values(record.tickets) : [];
+    const state = job?.state ?? "idle";
+    // `[sync]` is written, and told on the feed, before the link's job starts.
+    const starting = state === "idle" && record?.link.done !== true;
     return {
       linked,
       settings: linked ? fullSync(project) : null,
-      state: !linked ? "off" : (job?.state ?? "idle"),
+      state: !linked ? "off" : starting ? "linking" : state,
       ...(linked && job?.error ? { error: job.error } : {}),
       ...(linked && job?.retryAt ? { retry_at: job.retryAt.toISOString() } : {}),
       progress: linked ? (job?.progress ?? null) : null,

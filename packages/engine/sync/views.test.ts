@@ -53,3 +53,17 @@ test("an item says that its ticket waits for Accept, until the person accepts it
   await h.ok("POST", `/v1/tickets/${key}/accept`);
   expect((await entries()).some((i) => i.ticket === key && i.awaits_acceptance)).toBe(false);
 });
+
+test("a link is never said to be in sync before its first import and export are done", async () => {
+  await h.setUp({ "DASH-1": [{ type: "task", title: "First", status: "todo" }] });
+  const states: string[] = [];
+  // As a view does: it asks on every change the feed names.
+  h.store.changes.subscribe(() => {
+    const { linked, state, tickets } = h.sync.status("dash");
+    if (linked && tickets === 0) states.push(state);
+  });
+  await h.link();
+  expect(states.length).toBeGreaterThan(0);
+  expect(new Set(states)).toEqual(new Set(["linking"]));
+  expect((await h.status()).state).toBe("idle");
+});
