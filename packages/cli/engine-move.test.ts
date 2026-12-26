@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { parseGlobalConfig, type Run } from "@herdr-board/core";
 import { git, Store } from "@herdr-board/engine";
 import { type Engine, startEngine } from "@herdr-board/engine/main";
+import { copyFile, fakeProgram } from "../../test/fake-program.ts";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
 import { removeDir, tempDir } from "../engine/store/test-support.test-helpers.ts";
 import { ENGINE_LABEL, ENGINE_TERMINAL_NAME } from "./commands/engine.ts";
@@ -71,7 +72,7 @@ beforeEach(async () => {
   await mkdir(nodeHome, { recursive: true });
   await mkdir(fakeBin);
   for (const [name, text] of Object.entries(FAKES)) {
-    await writeFile(join(fakeBin, name), text, { mode: 0o755 });
+    await fakeProgram(join(fakeBin, name), text);
   }
   port = freePort();
   runtime = new FakeRuntime();
@@ -185,7 +186,7 @@ async function exec(
 ): Promise<ExecResult> {
   if (argv[0] === "scp") {
     const [from, to] = argv.slice(-2) as [string, string];
-    await Bun.write(node(to.slice(to.indexOf(":") + 1)), Bun.file(from));
+    await copyFile(from, node(to.slice(to.indexOf(":") + 1)));
     return { code: 0, stdout: "", stderr: "" };
   }
   expect(argv.slice(-3)).toEqual(["homelab", "sh", "-s"]);
@@ -206,7 +207,7 @@ const nodeFetch = (async (url: string, init?: RequestInit) => {
 
 async function engineBinary(version = "1.2.3"): Promise<string> {
   const path = join(root, `board-engine-${version}`);
-  await writeFile(path, `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+  await fakeProgram(path, `#!/bin/sh\necho ${version}\n`);
   return path;
 }
 
@@ -707,6 +708,38 @@ describe("[update] is the node's own (§4.5, §4.6)", () => {
         update: { channel: "off", interval: "1d" },
       },
     });
+  });
+});
+
+describe("web_url is the node's own (§4.5, §13.2)", () => {
+  test("a move keeps the node's and leaves this machine's behind", async () => {
+    await singleNode();
+    await writeFile(
+      join(configDir, "config.toml"),
+      `data_dir = "~/data"\nbind = "127.0.0.1:${port}"\nweb_url = "https://laptop.tailnet.example"\nmax_agents = 5\n`,
+    );
+    await mkdir(node(".config/herdr-board"), { recursive: true });
+    await writeFile(
+      node(".config/herdr-board/config.toml"),
+      'bind = "100.64.0.5:7317"\nweb_url = "https://homelab.tailnet.example"\n',
+    );
+    const result = await move();
+    expect(result.err).toBe("");
+    expect(result.code).toBe(0);
+    const text = await readFile(node(".config/herdr-board/config.toml"), "utf8");
+    expect(parseGlobalConfig(text)).toEqual({
+      ok: true,
+      value: {
+        bind: "100.64.0.5:7317",
+        web_url: "https://homelab.tailnet.example",
+        max_agents: 5,
+      },
+    });
+  });
+
+  test("isn't carried to a node without one", () => {
+    const web_url = "https://laptop.tailnet.example";
+    expect(planNodeConfig({ web_url }, { bind: "100.64.0.5:7317" })).toEqual({ action: "same" });
   });
 });
 

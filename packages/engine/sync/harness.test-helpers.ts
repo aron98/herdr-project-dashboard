@@ -164,6 +164,8 @@ export class SyncHarness {
       undefined,
       undefined,
       undefined,
+      undefined,
+      undefined,
       acceptanceIn(this.store),
     );
   }

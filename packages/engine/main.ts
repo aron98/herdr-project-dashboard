@@ -650,6 +650,8 @@ export interface ServeSettings {
   allowPublicBind: boolean;
   /** `tls_cert` and `tls_key` with `~` expanded; only one of them set is kept, so it is refused. */
   tls?: { cert: string; key: string };
+  /** `web_url`: the web board's outside address (§13.2). */
+  webUrl?: string;
 }
 
 export function serveSettings(global: GlobalConfig, home: string, bind?: string): ServeSettings {
@@ -659,6 +661,7 @@ export function serveSettings(global: GlobalConfig, home: string, bind?: string)
     bind: bind ?? global.bind ?? CONFIG_DEFAULTS.bind,
     allowPublicBind: global.allow_public_bind ?? false,
     ...(cert !== "" || key !== "" ? { tls: { cert, key } } : {}),
+    ...(global.web_url !== undefined ? { webUrl: global.web_url } : {}),
   };
 }
 

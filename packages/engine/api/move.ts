@@ -100,12 +100,7 @@ export async function personMove(
         const next =
           integrated === undefined
             ? checked(current)
-            : afterIntegration(
-                current,
-                integrated,
-                () => ({ ...current, status: to, updated: at.toISOString() }),
-                checked,
-              );
+            : afterIntegration(current, integrated, to, at);
         // A move that comes from GitHub doesn't accept an outsider's issue (§14.7).
         return author === "human" ? acceptedByMove(next, project().workflow) : next;
       },
@@ -158,28 +153,17 @@ export async function integrateFirst(
 /**
  * The person's move once the branch has integrated (§8.5): the move was
  * checked before the merge, and the merge can't be taken back, so it
- * follows (`move`) as long as the ticket is still in the state it was moved
+ * follows as long as the ticket is still in the state it was moved
  * from (`from`), even if an edit changed a guard meanwhile. A ticket that
- * left that state meanwhile (a hand edit, a workflow change) is checked
- * again from where it is (`check`); a refusal says the branch was
- * integrated.
+ * left that state meanwhile (a hand edit, a workflow change) stays where it
+ * is, and the 409 says the branch was integrated.
  */
-export function afterIntegration(
-  current: Ticket,
-  from: string,
-  move: () => Ticket,
-  check: (current: Ticket) => Ticket,
-): Ticket {
-  if (current.status === from) return move();
-  try {
-    return check(current);
-  } catch (error) {
-    if (!(error instanceof ApiError)) throw error;
-    throw new ApiError(
-      error.status,
-      error.code,
-      `${current.key}'s branch was integrated, but the ticket moved from ${from} to ${current.status} meanwhile: ${error.message}`,
-      error.details,
-    );
-  }
+export function afterIntegration(current: Ticket, from: string, to: string, at: Date): Ticket {
+  if (current.status === from) return { ...current, status: to, updated: at.toISOString() };
+  throw new ApiError(
+    409,
+    "transition_rejected",
+    `${current.key}'s branch was integrated, but the ticket moved from ${from} to ${current.status} meanwhile and stays there`,
+    { ticket: current.key, from: current.status, to },
+  );
 }

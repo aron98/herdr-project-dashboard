@@ -115,6 +115,12 @@ export const RunSchema = z
      * update whose engine wouldn't serve it waits for the run to end.
      */
     bridge_contract: z.int().positive().optional(),
+    /**
+     * Set when the engine cancelled the run during its start, because its
+     * ticket was moved or its hand-off dropped (§7.6, §7.11), not the person:
+     * no agent worked, so it isn't a round's rework run (§8.3).
+     */
+    dropped: z.literal(true).optional(),
     /** Why the run failed before or while starting (§7.5, §7.6), for the person. */
     error: z.string().optional(),
     started_at: DateTimeSchema,

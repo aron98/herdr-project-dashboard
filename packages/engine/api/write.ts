@@ -407,12 +407,7 @@ export function writeRoutes(router: Router, context: ApiContext): void {
           acceptedByMove(
             integrated === undefined
               ? decided(current)
-              : afterIntegration(
-                  current,
-                  integrated.from,
-                  () => ({ ...current, status: integrated.to, updated: at.toISOString() }),
-                  decided,
-                ),
+              : afterIntegration(current, integrated.from, integrated.to, at),
             projectOr404(store, project.slug).workflow,
           ),
         (number, current, next) => ({
