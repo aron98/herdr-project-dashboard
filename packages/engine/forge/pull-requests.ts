@@ -70,6 +70,7 @@ import {
   type NodeExec,
   type PullCheck,
   type PullRequest,
+  PullRequestDeleted,
   type RateLimit,
   type ReviewComment,
   WAITS_FOR,
@@ -85,6 +86,8 @@ export const REPOLL_AFTER_CHANGE_MS = 10_000;
 export const POLL_FAILING_MS = 10 * 60_000;
 /** A branch update the forge accepted but that hasn't shown up is asked for again this much later. */
 export const UPDATE_AGAIN_MS = 5 * 60_000;
+/** After so many failed tries in a row (about a quarter of an hour), a review holds nothing up any more (§8.5). */
+export const REVIEW_TRIES = 5;
 
 /** The ticket's branch. */
 function branchOf(key: string): string {
@@ -502,6 +505,13 @@ export async function integratePullRequest(
         }`,
       };
     }
+    // Without a record, only the head says whether this is what was approved (§8.5).
+    if (record?.number === undefined && run !== undefined && pull.head !== commitOf(run.head)) {
+      return {
+        ok: false,
+        reason: `${key}'s pull request isn't at its latest submission (its head is ${pull.head}): approve it once the board has pushed that, or see its pr_failed item if the push was refused`,
+      };
+    }
     if (pull.state === "merged") {
       await saveRecord(store, project.slug, key, repo, pull);
       return { ok: true, result: "merged", pullRequest: pull.url };
@@ -553,6 +563,12 @@ export async function integratePullRequest(
       const url = store.prs.get(project.slug, key)?.url ?? "";
       return { ok: true, result: "auto_merge", pullRequest: url };
     }
+    if (error instanceof PullRequestDeleted) {
+      return {
+        ok: false,
+        reason: `${key}'s pull request was deleted on ${repo.label}: request changes, and the next submission opens a new one`,
+      };
+    }
     return { ok: false, reason: errorText(error) };
   }
 }
@@ -600,6 +616,21 @@ function recordRepo(repo: ForgeRepo): Pick<PrRecord, "repo" | "forge"> {
 /** Names a decision for good, so a forge posts it once ({@link ForgePulls.comment}). */
 function decisionKey(key: string, decision: Pick<Decision, "decision" | "number">): string {
   return `${key} ${decision.decision} ${decision.number}`;
+}
+
+/** A deleted pull request, of which only its record is left. */
+function closedPull(record: PrRecord): PullRequest {
+  return {
+    number: record.number as number,
+    id: record.id as string,
+    url: record.url ?? "",
+    state: "closed",
+    draft: record.draft ?? false,
+    merged_at: null,
+    closed_at: null,
+    head: record.head ?? "",
+    auto_merge: false,
+  };
 }
 
 /** The record's fields that come from the pull request itself. */
@@ -950,7 +981,7 @@ export class PullRequestFollower {
         project.slug,
         ticket.key,
         this.options.store.ticket(project.slug, ticket.key)?.status ?? ticket.status,
-        failedText(step, errorText(error)),
+        `${failedText(step, errorText(error))}${this.holdText(project.slug, ticket.key, step)}`,
         this.now(),
       );
       return false;
@@ -960,6 +991,27 @@ export class PullRequestFollower {
     else if (forge !== undefined) this.repoStatus(repo).unreachable = false;
     await this.succeeded(project, ticket, step);
     return true;
+  }
+
+  /**
+   * Whether the ticket's reviews can't be posted (§8.5): posting them, or
+   * the update of the pull request that comes first, failed
+   * {@link REVIEW_TRIES} times in a row.
+   */
+  private reviewGivenUp(id: string): boolean {
+    return (["review", "open"] as const).some(
+      (step) => this.retries.failures(`${id}:${step}`) >= REVIEW_TRIES,
+    );
+  }
+
+  /** What a failed step means for a merge that waits for the ticket's reviews, for its item. */
+  private holdText(slug: string, key: string, step: Step): string {
+    const record = this.options.store.prs.get(slug, key);
+    if (step !== "review" && step !== "open") return "";
+    if (!record?.merge_when_ready || !this.reviewUnposted(slug, key, record)) return "";
+    return this.reviewGivenUp(`${slug}/${key}`)
+      ? ". The merge no longer waits for the agent review, which stays on the board"
+      : `. The merge waits for the agent review, until ${REVIEW_TRIES} tries have failed`;
   }
 
   /**
@@ -1149,6 +1201,8 @@ export class PullRequestFollower {
       await store.prs.update(slug, key, (r) =>
         r === undefined ? r : { ...r, reviews_posted: Math.max(r.reviews_posted, last) },
       );
+      const id = `${slug}/${key}`;
+      if (this.failing.get(id)?.has("review")) await this.succeeded(project, ticket, "review");
     }
     if (open && reviews.length > 0) {
       const ok = await this.step(project, ticket, "review", repo, async (forge) => {
@@ -1164,7 +1218,8 @@ export class PullRequestFollower {
         }
         this.changed();
       });
-      if (!ok) return;
+      // One that can't be posted doesn't hold the ticket's decisions and merge for good.
+      if (!ok && !this.reviewGivenUp(`${slug}/${key}`)) return;
     }
 
     // 4. Ready for review in human review, and in a state that integrates.
@@ -1546,8 +1601,11 @@ export class PullRequestFollower {
     if (number === undefined) {
       pull = await opened();
     } else {
-      const known = await pulls.get(number);
-      if (known.state === "merged") {
+      const known = await pulls.get(number).catch((error: unknown) => {
+        if (error instanceof PullRequestDeleted) return undefined;
+        throw error;
+      });
+      if (known === undefined || known.state === "merged") {
         pull = await opened();
       } else {
         try {
@@ -1652,6 +1710,11 @@ export class PullRequestFollower {
       } catch (error) {
         answer = { pulls: [], error };
       }
+      // A deleted pull request was closed without merging (§8.5).
+      const deleted = new Set(answer.deleted);
+      for (const { record } of entries) {
+        if (deleted.has(record.id as string)) answer.pulls.push(closedPull(record));
+      }
       if (answer.error !== undefined) {
         // What was read of the others still counts.
         const { error, pulls } = answer;
@@ -1694,7 +1757,7 @@ export class PullRequestFollower {
       for (const { entry, pull } of seen) {
         if (pull.state === "open") continue;
         await this.recordSeen(entry, pull, polledAt);
-        await this.seen(entry, pull, polledAt);
+        await this.seen(entry, pull, polledAt, deleted.has(pull.id));
       }
       for (const { entry, pull } of open) await this.seen(entry, pull, polledAt);
     }
@@ -1778,7 +1841,12 @@ export class PullRequestFollower {
   }
 
   /** What a poll saw of a pull request, once recorded, reaches its ticket. */
-  private async seen(entry: Followed, pull: PullRequest, polledAt: Date): Promise<void> {
+  private async seen(
+    entry: Followed,
+    pull: PullRequest,
+    polledAt: Date,
+    deleted = false,
+  ): Promise<void> {
     const { store, runtime } = this.options;
     const now = this.now();
     const { project, ticket, record, repo } = entry;
@@ -1834,7 +1902,9 @@ export class PullRequestFollower {
           slug,
           key,
           after?.status ?? ticket.status,
-          `its pull request was closed without merging: ${pull.url}`,
+          deleted
+            ? `its pull request was deleted on ${repo.label} without merging, so the ticket's next submission opens a new one: ${pull.url}`
+            : `its pull request was closed without merging: ${pull.url}`,
           now,
         );
       }
@@ -1855,9 +1925,10 @@ export class PullRequestFollower {
       pull.mergeable === "MERGEABLE" &&
       pull.merge_state === "CLEAN"
     ) {
-      // The person's decision goes on the pull request first: once it is
-      // merged, nothing is posted any more. A later poll merges.
+      // The agents' reviews and the person's decision go on the pull request
+      // first: once it is merged, nothing is posted any more. A later poll merges.
       if (this.decisionPending(slug, key, current)) return;
+      if (this.reviewUnposted(slug, key, current) && !this.reviewGivenUp(`${slug}/${key}`)) return;
       // Someone's commits, which followBlocked has said.
       if (!isOwnHead(current, pull.head)) return;
       const ok = await this.step(project, ticket, "merge", repo, async (forge) => {
@@ -1926,6 +1997,13 @@ export class PullRequestFollower {
           d.number > record.decisions_posted &&
           !(d.decision === "approve" && record.approval_posted),
       );
+  }
+
+  /** Whether an agent review is still to be posted on the pull request. */
+  private reviewUnposted(slug: string, key: string, record: PrRecord): boolean {
+    return this.options.store
+      .reviews(slug)
+      .some((r) => r.ticket === key && r.round > record.reviews_posted);
   }
 
   /**

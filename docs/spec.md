@@ -175,7 +175,7 @@ line: glyph, ticket key, title, why it is here, and age.
 | `agent_stopped` | `✕` | A run ended without submitting, or failed |
 | `state_removed` | `⇄` | A workflow change removed the ticket's state, so it moved to the first `todo` state or the one chosen in the workflow editor (§6.4; informational) |
 | `integration_failed` | `⚠` | The ticket's branch didn't integrate cleanly, or its pull request couldn't be approved or set to merge, so it stays in `human_review` (§8.5) |
-| `pr_closed` | `⊗` | The ticket's pull request was closed without merging; an approved ticket goes back to human review (§8.5) |
+| `pr_closed` | `⊗` | The ticket's pull request was closed without merging, or deleted; an approved ticket goes back to human review (§8.5) |
 | `pr_blocked` | `⧖` | The ticket's pull request can't merge: fix runs used up, or it waits for something the board can't do, such as an approval a rule asks for (§8.5) |
 | `pr_failed` | `↯` | A step on the ticket's pull request failed (a push, opening it, posting a review) and is being tried again (§8.5), or waits for a node its forge is reached from (§8.6) |
 | `pr_merged` | `⇲` | The ticket's pull request was merged, but the ticket can't follow it to `done`: it is cancelled, or it entered its state after the merge; or, under `merge`, a review's move merged its branch while the ticket was moved elsewhere. It stays where it is (informational, §8.5) |
@@ -4418,10 +4418,16 @@ into `base_branch`, and the engine moves it along with the ticket:
   first, then the approval, then the merge, which the engine makes itself at
   a later poll. Until the pull request shows the pushed commit, a poll of it
   merges nothing and starts no rework. A submission whose push was refused
-  can't be approved: a failure that says so. A merge the
-  engine makes at a later poll comes only once every decision of the person's
-  is posted, and takes only a head the engine pushed or that its own branch
-  updates made. With commits someone
+  can't be approved: a failure that says so. So is Approve without a record
+  of the pull request (above) when its head isn't the submitted commit. A
+  merge the engine makes at a later poll comes only once every agent review
+  and every decision of the person's is posted, and takes only a head the
+  engine pushed or that its own branch updates made. A review that can't be
+  posted doesn't hold the merge for good: the ticket's `pr_failed` item says
+  that the merge waits for it, and after five failed tries in a row (about a
+  quarter of an hour) of posting it, or of the pull request's update before
+  it, the item says that the merge no longer waits. The review stays on the
+  board. With commits someone
   else pushed since, the ticket waits in `merging` with a `pr_blocked` item:
   the person merges on the forge, or requests changes, so that the next run
   takes them in.
@@ -4457,7 +4463,10 @@ into `base_branch`, and the engine moves it along with the ticket:
   `merging → human_review`, guard `pr_closed`). In any state but a
   `cancelled` one, a `pr_closed` notice is raised; it replaces the ticket's
   `human_review` item, as `integration_failed` does (§11). Approving again
-  reopens the pull request; the next submission does too.
+  reopens the pull request; the next submission does too. A pull request
+  **deleted** on the forge (Bitbucket can) counts as closed, and the item
+  says that it was deleted. It can't be reopened: Approve fails saying so,
+  and the next submission opens a new one.
 - **A done ticket reopened:** its merged work is in the base, so its next
   implementation run starts `board/<KEY>` afresh from `origin/<base_branch>`
   (§7.5), and its next submission opens a new pull request.
@@ -4759,8 +4768,9 @@ supported.
 - **Which node:** a worker that has every capability the project requires
   (`[placement] requires`, §7.3): the project's default node (§4.3) if it
   does, else the others that do. Of several, the first that is connected
-  makes the call; when it goes away, the next try takes another. A project that requires nothing is called for from its
-  default node. The node needs `curl`, and HTTPS access to Bitbucket.
+  makes the call; when it goes away, the next try takes another. A project
+  that requires nothing is called for from its default node. The node needs
+  `curl`, and HTTPS access to Bitbucket.
 - **The token stays on the node.** `token_file` is a path on it, holding an
   HTTP access token of the account the board acts as, with write permission
   for the repositories; only its owner may read the file (`0600`). Every

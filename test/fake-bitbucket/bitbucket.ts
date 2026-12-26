@@ -106,6 +106,7 @@ export class FakeBitbucket {
   pageSize = 100;
   /** Sees each request first; its answer, if any, is given instead of the fake's. */
   intercept: ((method: string, path: string, headers: Headers) => Response | undefined) | undefined;
+  private removed = 0;
   private comments = 0;
   private readonly server: ReturnType<typeof Bun.serve>;
 
@@ -137,7 +138,13 @@ export class FakeBitbucket {
     return pull;
   }
 
-  /** Someone merges, declines or deletes a pull request by hand. */
+  /** Someone deletes a pull request by hand; its number isn't used again. */
+  remove(id: number): void {
+    this.pulls.splice(this.pulls.indexOf(this.pull(id)), 1);
+    this.removed += 1;
+  }
+
+  /** Someone merges or declines a pull request by hand. */
   end(id: number, state: "MERGED" | "DECLINED"): void {
     const pull = this.pull(id);
     const head = this.headOf(pull);
@@ -299,7 +306,7 @@ export class FakeBitbucket {
       );
     }
     const pull: FakeBitbucketPull = {
-      id: this.pulls.length + 1,
+      id: this.pulls.length + this.removed + 1,
       version: 0,
       state: "OPEN",
       draft: this.drafts && body.draft === true,

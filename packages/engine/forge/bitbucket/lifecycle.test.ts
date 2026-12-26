@@ -22,7 +22,7 @@ import {
 import { mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { GlobalConfig, Project, Run, Ticket } from "@herdr-board/core";
-import { FakeBitbucket } from "../../../../test/fake-bitbucket/bitbucket.ts";
+import { FakeBitbucket, refusal } from "../../../../test/fake-bitbucket/bitbucket.ts";
 import { FakeRuntime } from "../../../../test/fake-runtime/runtime.ts";
 import { type EngineServer, startServer } from "../../api/server.ts";
 import { prepareCheckout } from "../../dispatch/checkout.ts";
@@ -138,7 +138,7 @@ const GLOBAL = (): GlobalConfig => ({
 const project = () => store.project("dash") as Project;
 const ticket = () => store.ticket("dash", "DASH-1") as Ticket;
 const record = () => store.prs.get("dash", "DASH-1");
-const pull = () => bitbucket.pull();
+const pull = (id = 1) => bitbucket.pull(id);
 const items = () => inboxItems(store, clock).filter((i) => i.ticket === "DASH-1");
 const item = (kind: string) => items().find((i) => i.kind === kind);
 const moveTo = (status: string) =>
@@ -195,7 +195,7 @@ async function implement(text = "hello\n"): Promise<Run> {
   return (await submitRun(store, runtime, run, "DASH-1", `Said hello (${runs})`, clock)).run;
 }
 
-async function review(verdict: "pass" | "reject"): Promise<void> {
+async function review(verdict: "pass" | "reject", risk: "low" | "med" = "med"): Promise<void> {
   const implemented = store.runs().findLast((r) => r.kind === "implement") as Run;
   const reviewer = await store.writeRun({
     id: `r_rev_${runs}`,
@@ -222,7 +222,7 @@ async function review(verdict: "pass" | "reject"): Promise<void> {
     "DASH-1",
     {
       verdict,
-      risk: "med",
+      risk,
       criteria: [{ text: "Says hello", met: verdict === "pass", evidence: "feature.txt" }],
       findings: [
         { severity: "minor", file: "feature.txt", line: 1, title: "Say it louder" },
@@ -752,6 +752,81 @@ for (const nodes of [["laptop"], ["laptop", "server"]]) {
           expect(item("pr_failed")?.reason).toContain("commits the board didn't push");
           expect(merges()).toEqual([]);
         });
+      });
+
+      test("a merge without a person waits for the agent review to be posted", async () => {
+        bitbucket.drafts = false;
+        await implement();
+        await follower.pass();
+        await review("pass", "low");
+        expect(ticket().status).toBe("merging");
+        tick();
+        await follower.pollNow();
+        expect(merges()).toEqual([]);
+        await follow();
+        await follow();
+        expect(ticket().status).toBe("done");
+        expect(pull().comments.at(-1)?.text).toEndWith("herdr-board: DASH-1 review 1");
+      });
+
+      test("but not for good when the review can't be posted, and its item says so", async () => {
+        bitbucket.drafts = false;
+        await implement();
+        await follower.pass();
+        await review("pass", "low");
+        bitbucket.intercept = (method, path) =>
+          method === "POST" && path.includes("/comments")
+            ? refusal(403, "AuthorisationException", "No comments here.")
+            : undefined;
+        await follow();
+        expect(ticket().status).toBe("merging");
+        expect(merges()).toEqual([]);
+        expect(item("pr_failed")?.reason).toMatch(
+          /^posting the review failed: .*No comments here\.\. The merge waits for the agent review, until 5 tries have failed$/,
+        );
+        // Longer than any of the waits between the first five tries.
+        for (let i = 0; i < 3; i += 1) {
+          tick(10 * 60_000);
+          await follower.pass();
+        }
+        await follower.pollNow();
+        expect(merges()).toEqual([]);
+        bitbucket.vetoes = ["Needs 1 approval"];
+        tick(10 * 60_000);
+        await follow();
+        expect(item("pr_failed")?.reason).toContain(
+          "The merge no longer waits for the agent review",
+        );
+        bitbucket.vetoes = [];
+        await follow();
+        expect(ticket().status).toBe("done");
+        expect(merges()).toHaveLength(1);
+      });
+
+      test("a deleted pull request sends the ticket back with an item; the next submission opens another", async () => {
+        await toHumanReview();
+        bitbucket.vetoes = ["Needs 1 approval"];
+        await decide("approve");
+        await follow();
+        expect(ticket().status).toBe("merging");
+        bitbucket.remove(1);
+        await follow();
+        expect(ticket().status).toBe("human_review");
+        expect(items().map((i) => i.kind)).toEqual(["pr_closed"]);
+        expect(item("pr_closed")?.reason).toContain("was deleted on Bitbucket");
+        const raised = item("pr_closed");
+        await follow();
+        expect(item("pr_closed")).toEqual(raised as never);
+
+        const { status, body } = await decide("approve");
+        expect(status).toBe(409);
+        expect(JSON.stringify(body)).toContain("request changes, and the next submission opens");
+        await decide("changes", "Louder");
+        await implement("HELLO\n");
+        await follow();
+        expect(record()).toMatchObject({ number: 2, state: "open" });
+        expect(pull(2).state).toBe("OPEN");
+        expect(items().filter((i) => i.kind.startsWith("pr_"))).toEqual([]);
       });
 
       test("the board doesn't merge commits someone else pushed after the approval", async () => {

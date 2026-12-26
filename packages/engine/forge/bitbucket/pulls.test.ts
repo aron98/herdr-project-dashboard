@@ -651,8 +651,8 @@ describe("polling", () => {
     expect(bitbucket.requests.length - before).toBe(5);
   });
 
-  test("a deleted pull request is left out; a repository that isn't found is an error", async () => {
-    expect(await pulls().poll(["7"])).toEqual({ pulls: [] });
+  test("a deleted pull request is said to be; a repository that isn't found is an error", async () => {
+    expect(await pulls().poll(["7"])).toEqual({ pulls: [], deleted: ["7"] });
     bitbucket.intercept = () =>
       refusal(404, "repository.NoSuchRepositoryException", "Repository does not exist.");
     expect((await pulls().poll(["7"])).error).toBeInstanceOf(ForgeError);

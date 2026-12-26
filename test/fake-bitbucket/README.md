@@ -14,6 +14,7 @@ merge (409).
 
 - `pulls`, `requests`, `writes()`: what is there, and what was asked;
 - `end(id, "MERGED" | "DECLINED")`: someone merges or declines by hand;
+- `remove(id)`: someone deletes the pull request;
 - `vetoes`, `conflicted`, `outcome`: what the merge test answers;
 - `builds`, `minimumBuilds`, `conditions`: build statuses by commit, and
   which of them the repository requires;

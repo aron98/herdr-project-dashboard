@@ -41,6 +41,9 @@ export class ForgeUnreachable extends ForgeError {
   }
 }
 
+/** The forge says that the pull request doesn't exist (any more): someone deleted it. */
+export class PullRequestDeleted extends ForgeError {}
+
 /** A pull request as the engine reads it. */
 export interface PullRequest {
   number: number;
@@ -180,12 +183,15 @@ export interface ForgePulls {
   /** The end of a check's log, when the forge gives it. */
   jobLog(job: number): Promise<string | undefined>;
   /**
-   * Reads the pull requests `ids`. One the forge no longer knows is left
-   * out; so is one that couldn't be read, with `error` saying why.
+   * Reads the pull requests `ids`. One that couldn't be read is left out,
+   * with `error` saying why; one the forge says was deleted is in `deleted`.
    */
-  poll(
-    ids: readonly string[],
-  ): Promise<{ pulls: PullRequest[]; rateLimit?: RateLimit; error?: unknown }>;
+  poll(ids: readonly string[]): Promise<{
+    pulls: PullRequest[];
+    deleted?: string[];
+    rateLimit?: RateLimit;
+    error?: unknown;
+  }>;
 }
 
 /** Runs a command on the run's node (the node runtime's `exec`). */

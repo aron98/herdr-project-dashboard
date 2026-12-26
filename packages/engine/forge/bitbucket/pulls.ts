@@ -30,6 +30,7 @@ import {
   ForgeUnreachable,
   type PullCheck,
   type PullRequest,
+  PullRequestDeleted,
   type PullReview,
 } from "../types.ts";
 import type { NodeAnswer, NodeCall } from "./node.ts";
@@ -80,8 +81,6 @@ type LineType = "ADDED" | "CONTEXT";
 
 /** Bitbucket refused the version a write named: the pull request changed meanwhile. */
 class OutOfDate extends ForgeError {}
-/** Bitbucket has no such pull request: it was deleted. */
-class NoPullRequest extends ForgeError {}
 
 export class BitbucketPulls implements ForgePulls {
   private readonly rest: string;
@@ -363,14 +362,20 @@ export class BitbucketPulls implements ForgePulls {
    * its ticket nor hides the others. Without the node, or under a rate
    * limit, the rest isn't asked for.
    */
-  async poll(ids: readonly string[]): Promise<{ pulls: PullRequest[]; error?: unknown }> {
+  async poll(
+    ids: readonly string[],
+  ): Promise<{ pulls: PullRequest[]; deleted: string[]; error?: unknown }> {
     const pulls: PullRequest[] = [];
+    const deleted: string[] = [];
     let failed: { error: unknown } | undefined;
     for (const id of ids) {
       try {
         pulls.push(await this.look(Number(id)));
       } catch (error) {
-        if (error instanceof NoPullRequest) continue;
+        if (error instanceof PullRequestDeleted) {
+          deleted.push(id);
+          continue;
+        }
         failed ??= { error };
         if (error instanceof ForgeUnreachable) break;
         if (error instanceof ForgeError && error.waitUntil !== undefined) {
@@ -379,7 +384,7 @@ export class BitbucketPulls implements ForgePulls {
         }
       }
     }
-    return { pulls, ...(failed ?? {}) };
+    return { pulls, deleted, ...(failed ?? {}) };
   }
 
   /** A pull request with whether it can merge, and the rollup of its builds. */
@@ -685,7 +690,7 @@ export class BitbucketPulls implements ForgePulls {
       throw new OutOfDate(message, status);
     }
     if (status === 404 && errors.some((e) => /NoSuchPullRequest/.test(String(e.exceptionName)))) {
-      throw new NoPullRequest(message, status);
+      throw new PullRequestDeleted(message, status);
     }
     throw new ForgeError(message, status);
   }
