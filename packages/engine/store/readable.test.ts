@@ -79,6 +79,11 @@ describe("canRead", () => {
     },
   );
 
+  test("a ticket or a schedule under another name than its own isn't loaded", () => {
+    expect(canRead("projects/dash/tickets/DASH-9.md", TICKET)).toBe(false);
+    expect(canRead("projects/dash/schedules/weekly.md", SCHEDULE)).toBe(false);
+  });
+
   test("a draft that isn't one", () => {
     expect(canRead("projects/dash/drafts/2026-12-01-plan.json", "{}")).toBe(false);
     expect(canRead("projects/dash/drafts/2026-12-01-plan.json", "not JSON")).toBe(false);
