@@ -49,6 +49,11 @@ const elevation: Counterpart = {
   mods: ["board-inbox/main.js", '"POST", elevationPath(key, action), { sets }'],
 };
 
+const syncAction: Counterpart = {
+  web: ["sync.tsx", "post(syncPath(project, action))"],
+  mods: ["board-settings/sync-panel.js", '"POST", syncPath(slug, action)'],
+};
+
 /** What the person does in the views instead of each command. */
 const COUNTERPARTS: Readonly<Record<string, Counterpart>> = {
   "project add": {
@@ -143,6 +148,27 @@ const COUNTERPARTS: Readonly<Record<string, Counterpart>> = {
     web: ["settings-page.tsx", 'post("/v1/nodes/check")'],
     mods: ["board-settings/main.js", '"POST", NODES_CHECK_PATH'],
   },
+  "sync status": {
+    web: ["sync.tsx", "useResource<{ sync: SyncStatusView }>(syncPath(project),"],
+    mods: ["board-settings/sync-panel.js", "slug === null ? null : syncPath(slug)"],
+  },
+  "sync link": {
+    web: ["sync.tsx", 'syncPath(project, "link"), { ...linkBody(text), confirm'],
+    mods: [
+      "board-settings/sync-panel.js",
+      '"POST", syncPath(slug, "link"), { ...linkBody(form.text), confirm',
+    ],
+  },
+  "sync now": syncAction,
+  "sync unlink": syncAction,
+  "sync resolve": {
+    web: ["sync.tsx", "post(resolvePath(ticket), { field, take })"],
+    mods: ["board-ticket/main.js", "{ path: resolvePath(key), body: { field, take } }"],
+  },
+  "ticket accept": {
+    web: ["sync.tsx", "post(acceptPath(ticket))"],
+    mods: ["board-ticket/main.js", "this.settle({ path: acceptPath(key) }"],
+  },
 };
 
 const MACHINES = "works on machines, over SSH or here; the views reach only the engine";
@@ -172,16 +198,6 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
   "permissions request": AGENTS,
 };
 
-/** Commands whose counterparts (the spec's first table) come with another issue. */
-const PENDING: Readonly<Record<string, string>> = {
-  "sync status": "#184",
-  "sync link": "#184",
-  "sync unlink": "#184",
-  "sync now": "#184",
-  "sync resolve": "#184",
-  "ticket accept": "#184",
-};
-
 /** Every command of the CLI, as `ticket new`; one with {@link FORMS} once per form. */
 function commandsOf(help: Readonly<Record<string, CommandHelp>>): string[] {
   return Object.entries(help).flatMap(([name, { subcommands, bare }]) => {
@@ -191,9 +207,9 @@ function commandsOf(help: Readonly<Record<string, CommandHelp>>): string[] {
   });
 }
 
-/** The commands with no counterpart, no exception and no issue that brings one. */
+/** The commands with no counterpart and no exception. */
 function unaccounted(commands: readonly string[]): string[] {
-  const known = { ...COUNTERPARTS, ...EXCEPTIONS, ...PENDING };
+  const known = { ...COUNTERPARTS, ...EXCEPTIONS };
   return commands.filter((command) => !Object.hasOwn(known, command));
 }
 
@@ -246,7 +262,7 @@ describe("every CLI command in the views", () => {
   });
 
   test("the lists name no command the CLI doesn't have, and none twice", () => {
-    const listed = [COUNTERPARTS, EXCEPTIONS, PENDING].flatMap((list) => Object.keys(list));
+    const listed = [COUNTERPARTS, EXCEPTIONS].flatMap((list) => Object.keys(list));
     expect(listed.toSorted()).toEqual(COMMANDS.toSorted());
   });
 
@@ -266,7 +282,7 @@ describe("every CLI command in the views", () => {
   }
 
   test("the spec's tables say the same", () => {
-    const views = [COUNTERPARTS, PENDING].flatMap((list) => Object.keys(list));
+    const views = Object.keys(COUNTERPARTS);
     expect(views.filter((command) => !tables.counterparts.includes(command))).toEqual([]);
     const without = Object.keys(EXCEPTIONS);
     expect(without.filter((command) => !tables.exceptions.includes(command))).toEqual([]);
