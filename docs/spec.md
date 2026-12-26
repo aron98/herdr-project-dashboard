@@ -2271,7 +2271,8 @@ project, §12.2) where the values are used.
 `Project.workflow` is the project's effective workflow (§6.4).
 `Run.kind`: `implement | review | plan | chat`; a planning run records its
 `prompt` (§9.1), a chat run its `chat` and, once ended, why (`ended`:
-`person`, `idle` or `deleted`, §9.3); runs also record their `project` and,
+`person`, `idle` or `deleted`, §9.3) and, until a task that is typed in has
+reached its agent, `task_due` (§9.3); runs also record their `project` and,
 once submitted, the one-line `summary` from `board submit`, the submitted
 commit (`head`) and when it came (`submitted_at`). A run that failed before its agent got the task records why
 (`error`), which its `agent_stopped` item shows (D56). A run whose worktree
@@ -5037,7 +5038,8 @@ sequenceDiagram
   together, in order, when it rests next.
 - A message is **typed in at most once** in a run. When herdr-core says it
   wasn't typed in (the node can't be reached, the agent is blocked), it
-  stays `queued` and is tried again. When no answer comes (`send` timed out,
+  stays `queued` and is tried again; while its terminal can't be reached,
+  trying again changes nothing in the chat. When no answer comes (`send` timed out,
   or herdr-core went away meanwhile), the text may be in the terminal: it
   counts as delivered and isn't typed again, and an engine note says that it
   isn't known whether the message arrived, so the person looks in the
@@ -5091,7 +5093,11 @@ empty and `BOARD_CHAT` holds the chat's id. The task is the `chat` template
 (§12.3), delivered as the profile says (§7.6); the person's messages always
 come by `send`, so a chat's harness must take typed input, as every
 interactive agent does. A task that can't be delivered (`task = "send"`)
-fails the run, which the chat says with why. The worktree is removed when
+fails the run, which the chat says with why. The run records that its task is
+still to be typed in (`task_due`) from before its agent starts until it is
+in: an engine that starts again and finds it so fails the run in the same
+way, instead of typing messages into an agent that doesn't know what they
+are. The worktree is removed when
 the run ends (a failure is only logged), after the engine has killed any
 agent the run still has there: one that never got its task, or that couldn't
 be killed when its start was called off. While the node can't be reached,

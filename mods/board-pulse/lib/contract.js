@@ -918,6 +918,7 @@
  * @property {string} [prompt]
  * @property {ChatId} [chat]
  * @property {ChatEnd} [ended]
+ * @property {true} [task_due]
  * @property {string} [base]
  * @property {string} [head]
  * @property {Id} [account]

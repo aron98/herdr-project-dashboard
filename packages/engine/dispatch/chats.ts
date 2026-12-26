@@ -49,6 +49,7 @@ import {
   chatRuns,
   chatWaits,
   currentChatRun,
+  endedBefore,
   invalidChat,
   isStarting,
   openChatRun,
@@ -131,11 +132,13 @@ export class ChatService {
   start(): void {
     const { store } = this.options;
     this.running = true;
-    // Runs from before have their task: messages may follow at once.
     for (const run of store.runs()) {
-      if (run.kind === "chat" && isRunInProgress(run) && !this.delivering.has(run.id)) {
-        this.liveOf(run).ready = true;
-      }
+      if (run.kind !== "chat" || !isRunInProgress(run)) continue;
+      // This engine is starting it, or typing its task in.
+      if (this.delivering.has(run.id) || isStarting(store, run.id)) continue;
+      // One from before has its task, so messages may follow at once, unless it says otherwise.
+      if (run.task_due) this.background(run.chat as string, () => this.failUntasked(run.id));
+      else this.liveOf(run).ready = true;
     }
     this.unsubscribe?.();
     this.unsubscribe = store.changes.subscribe((change) => {
@@ -480,6 +483,14 @@ export class ChatService {
     const live = this.liveOf(run);
     if (!live.ready || live.agent !== "resting") return;
     if (!store.chats.get(id)?.messages.some((m) => m.queued)) return;
+    // Nothing is written nor told while the terminal can't be reached; the next tick looks again.
+    try {
+      await runtime.read(run.terminal);
+    } catch (error) {
+      this.reportOnce(id, error);
+      return;
+    }
+    if (!this.running || this.ending.has(id)) return;
     const at = this.now();
     let waiting: ChatMessage[] = [];
     // Kept as given before they are typed in, so nothing that happens then (no
@@ -522,6 +533,25 @@ export class ChatService {
     }
   }
 
+  /**
+   * Fails a run the engine before left without its task: its agent wouldn't
+   * know what the messages are. They wait for the next run, and
+   * {@link tidy} kills the agent.
+   */
+  private async failUntasked(id: string): Promise<void> {
+    const run = await this.options.store.updateRun(id, (current) =>
+      isRunInProgress(current)
+        ? {
+            ...current,
+            state: "failed",
+            ended_at: this.now().toISOString(),
+            error: "the engine stopped while the agent's task was still to be typed in",
+          }
+        : undefined,
+    );
+    await this.check(run.chat as string);
+  }
+
   /** Tells in the chat how its current run ended, once. */
   private async check(id: string): Promise<void> {
     const { store } = this.options;
@@ -534,7 +564,7 @@ export class ChatService {
       if (chat.record.awaiting !== undefined) await store.chats.update(id, requeued);
       return;
     }
-    if (chat.record.closed === run.id) return;
+    if (chat.record.closed === run.id || endedBefore(chat, run)) return;
     await store.chats.update(id, (current) => {
       if (current.record.closed === run.id) return undefined;
       const { record, messages } =

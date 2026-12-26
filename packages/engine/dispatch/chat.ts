@@ -181,6 +181,14 @@ export function requeued(chat: StoredChat): StoredChat {
   };
 }
 
+/**
+ * Whether the chat ended, and tells so, before the hand-off's run `run` was
+ * recorded: that run is called off, and the chat has nothing to say of it.
+ */
+export function endedBefore(chat: StoredChat, run: Run): boolean {
+  return run.handed_off_from !== undefined && chat.record.closed === run.handed_off_from;
+}
+
 // ── Starting ──────────────────────────────────────────────────────────────────
 
 /** Which chat a run starts for: a new one, or an ended one to go on in. */
@@ -245,6 +253,14 @@ export function handOffChatRun(
   });
 }
 
+/** Records that a run's task was typed in; one whose delivery failed has ended, and keeps `task_due`. */
+async function taskDone(store: Store, id: string): Promise<void> {
+  if (store.run(id)?.task_due === undefined) return;
+  await store.updateRun(id, ({ task_due: _, ...current }) =>
+    current.ended_at === null ? current : undefined,
+  );
+}
+
 async function run(
   base: StartRunOptions,
   project: Project,
@@ -288,13 +304,15 @@ async function run(
   if (from !== undefined) {
     await linkHandoff(store, from, run);
     await store.chats.update(start.chat, (chat) =>
-      withNote(
-        requeued(chat),
-        { kind: "handed_off", from: from.id },
-        run.id,
-        now(),
-        routing?.routed.account,
-      ),
+      endedBefore(chat, run)
+        ? undefined
+        : withNote(
+            requeued(chat),
+            { kind: "handed_off", from: from.id },
+            run.id,
+            now(),
+            routing?.routed.account,
+          ),
     );
   }
   const options: StartRunOptions = {
@@ -334,13 +352,19 @@ async function run(
       worktree: chatWorktreePath(store.global?.worktree_root, project.slug, run.id),
       file: { path: CHAT_FILE, text: chatFile(chat.record.title, project, chat.messages) },
     });
-    run = await store.updateRun(run.id, (current) => ({ ...current, worktree: checkout.worktree }));
+    run = await store.updateRun(run.id, (current) => ({
+      ...current,
+      worktree: checkout.worktree,
+      ...(profile.task === "send" ? { task_due: true as const } : {}),
+    }));
     await due(grantBridgeCode(store, run, credential, now()));
     run = await launch(options, run, node.name, runCommand(profile, task, checkout.worktree), {
       cwd: checkout.worktree,
       env: routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
     });
-    const delivered = deliver(options, run, profile, task, run.terminal as string);
+    const delivered = deliver(options, run, profile, task, run.terminal as string).then(() =>
+      taskDone(store, run.id),
+    );
     return { started: true, run, delivered };
   } catch (error) {
     return await endStart(options, run, error);

@@ -423,6 +423,40 @@ describe("messages", () => {
     expect(await said(c.id)).toEqual(["person: Hi"]);
   });
 
+  test("while the node can't be reached, trying again writes and tells nothing", async () => {
+    await open();
+    const c = await openChat("Hi");
+    const { read, send } = runtime;
+    runtime.read = runtime.send = async () => {
+      throw new RuntimeError("unavailable", "no route");
+    };
+    c.agent.status("idle");
+    await settle();
+    const written = () =>
+      Promise.all(
+        ["json", "jsonl"].map(async (ext) => {
+          const { ino, mtimeMs } = await stat(join(dir, `runtime/chats/dash/${c.id}.${ext}`));
+          return [ino, mtimeMs];
+        }),
+      );
+    const before = await written();
+    const told: unknown[] = [];
+    const unsubscribe = store.changes.subscribe((change) => void told.push(change));
+    for (let i = 0; i < 3; i++) {
+      chats.tick();
+      await settle();
+    }
+    expect(await written()).toEqual(before);
+    expect(told).toEqual([]);
+    unsubscribe();
+    expect((await detail(c.id)).chat).toMatchObject({ agent: "resting", queued: [1] });
+    expect(errors.filter((e) => e.includes("no route"))).toHaveLength(1);
+    Object.assign(runtime, { read, send });
+    chats.tick();
+    await settle();
+    expect(c.agent.sent).toEqual(["Message 1 from the person:\nHi"]);
+  });
+
   test.each([
     ["a timeout", new RuntimeError("timeout", "no answer")],
     ["herdr-core going away", new RuntimeError("unavailable", "no answer", undefined, true)],
@@ -897,6 +931,62 @@ describe("an agent an ended run still has", () => {
   });
 });
 
+describe('an engine restart with `task = "send"`', () => {
+  const TYPED = { agents: { chat: { argv: ["fake-chat"], task: "send" as const } } };
+
+  test("an agent that never got its task gets no message: its run ends, and the chat says why", async () => {
+    await open(TYPED);
+    const c = await openChat("Hi");
+    expect(store.run(c.run.id)).toMatchObject({ state: "working", task_due: true });
+    const runs = join(dir, "runtime/runs.jsonl");
+    const crashed = await readFile(runs, "utf8");
+    const global = store.global as GlobalConfig;
+    await close();
+    // A crash stops the delivery and records nothing of it.
+    await dispatcher.delivered();
+    await writeFile(runs, crashed);
+    c.agent.status("idle");
+    await engine(global, runtime);
+    await settle();
+    expect(c.agent.sent).toEqual([]);
+    expect(c.agent.live).toBe(false);
+    expect(store.run(c.run.id)).toMatchObject({ state: "failed" });
+    expect(await said(c.id)).toEqual(["person: Hi …", "(failed)"]);
+    expect((await detail(c.id)).messages.at(-1)?.text).toContain(
+      "the agent's task was still to be typed in",
+    );
+
+    // Reopened, the new agent gets its task, then the message.
+    await ok("POST", `/v1/chats/${c.id}/reopen`);
+    const { agent } = current(c.id);
+    agent.status("idle");
+    await settle();
+    await turn(agent);
+    expect(agent.sent).toHaveLength(2);
+    expect(agent.sent[0]).toContain("You are the project chat of Project dash.");
+    expect(agent.sent[1]).toBe("Message 1 from the person:\nHi");
+  });
+
+  test("an agent that has its task goes on, and gets the messages", async () => {
+    await open(TYPED);
+    const c = await openChat("Hi");
+    c.agent.status("idle");
+    await settle();
+    expect(store.run(c.run.id)?.task_due).toBeUndefined();
+    c.agent.status("working");
+    await settle();
+    const global = store.global as GlobalConfig;
+    await close();
+    await engine(global, runtime);
+    await settle();
+    expect(c.agent.sent).toHaveLength(1);
+    c.agent.status("idle");
+    await settle();
+    expect(c.agent.sent.slice(1)).toEqual(["Message 1 from the person:\nHi"]);
+    expect((await detail(c.id)).chat.open).toBe(true);
+  });
+});
+
 describe("history", () => {
   test("a reopened chat goes on in a new run, with its history as data", async () => {
     await open();
@@ -1072,6 +1162,7 @@ describe("a chat's token (§13.2)", () => {
       "GET /v1/projects/dash/tickets",
       "GET /v1/projects/dash/workflow",
       "GET /v1/projects/dash/schedules",
+      "GET /v1/projects/dash/schedules/daily-report",
       "GET /v1/tickets/DASH-1",
       "GET /v1/tickets/DASH-1/runs",
       "GET /v1/tickets/DASH-1/history",
@@ -1084,6 +1175,12 @@ describe("a chat's token (§13.2)", () => {
     await open();
     const c = await openChat();
     const { draft } = await ok<{ draft: Draft }>("POST", "/v1/drafts", DRAFT(), c.token);
+    await ok("POST", "/v1/projects/dash/schedules", {
+      id: "daily-report",
+      cron: "0 7 * * *",
+      spawn_into: "todo",
+      template: { type: "task", title: "Report {{date}}" },
+    });
     for (const line of allowed(draft.id)) {
       const [method, path] = line.split(" ") as [string, string];
       expect({ line, status: (await request(method, path, undefined, c.token)).status }).toEqual({
@@ -1246,6 +1343,27 @@ describe("a usage limit (§7.11)", () => {
     await settle();
     expect(next.agent.sent).toEqual(["Message 1 from the person:\nWhat is next?"]);
     expect(await said(c.id)).toEqual(["person: What is next?", "(handed_off)"]);
+  });
+
+  test("End chat just before the new run is recorded: the chat says only that it ended", async () => {
+    await open(POOL);
+    const c = await openChat("Hi");
+    c.agent.status("idle");
+    await settle();
+    await limited(c.agent);
+    const write = store.writeRun.bind(store);
+    store.writeRun = async (run, options) => {
+      if (run.handed_off_from !== undefined) await ok("POST", `/v1/chats/${c.id}/end`);
+      return write(run, options);
+    };
+    await dispatcher.pass();
+    await settle();
+    expect(store.runs().map((r) => r.state)).toEqual(["stopped", "cancelled"]);
+    expect(runtime.callsOf("start")).toHaveLength(1);
+    chats.tick();
+    await settle();
+    expect((await said(c.id)).filter((m) => m.startsWith("("))).toEqual(["(ended)"]);
+    expect((await detail(c.id)).chat.open).toBe(false);
   });
 
   test("while no account fits it waits, takes messages, and End chat drops it", async () => {

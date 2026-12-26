@@ -72,6 +72,12 @@ export const RunSchema = z
     /** Why the engine ended a chat run (§9.3); left out by one that failed or was handed off. */
     ended: ChatEndSchema.optional(),
     /**
+     * Set on a chat run whose task is typed in (`task = "send"`, §7.6) from
+     * before its agent starts until the task is in, so an engine that starts
+     * again knows an agent that never got it (§9.3).
+     */
+    task_due: z.literal(true).optional(),
+    /**
      * A review run's diff (§8.2): the base and the submitted commit it
      * reviews, each `<branch>@<commit>` as in the review file (§5.4). On an
      * implementation run, `head` is the commit it submitted (§7.6), which
