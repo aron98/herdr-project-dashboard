@@ -60,6 +60,11 @@ export interface RunTrackerOptions {
    * default.
    */
   limitCheck?: (run: Run, terminal: TerminalAddress, seen: LimitSeen) => Promise<boolean>;
+  /**
+   * Told what was seen of an unfinished chat run's agent (§9.3), in order,
+   * once it is applied to the run: the chat's messages wait for it to rest.
+   */
+  onChat?: (run: Run, observation: RunObservation) => void;
 }
 
 /** The agent statuses at which the engine looks for a usage limit (§7.11). */
@@ -338,7 +343,10 @@ export class RunTracker {
     if (tracking.grace === "start") this.startGrace(run);
     else if (tracking.grace === "cancel") this.cancelGrace(id);
     const next = tracking.next;
-    if (next === undefined) return;
+    if (next === undefined) {
+      if (run.kind === "chat") this.options.onChat?.(run, observation);
+      return;
+    }
     const ends = !isRunInProgress({ state: next.state });
     const at = this.now().toISOString();
     const updated = await store.updateRun(id, (current) => {
@@ -355,6 +363,7 @@ export class RunTracker {
       };
     });
     if (!isRunInProgress(updated)) this.forget(id);
+    else if (updated.kind === "chat") this.options.onChat?.(updated, observation);
   }
 
   /**
@@ -362,7 +371,9 @@ export class RunTracker {
    * its agent comes to rest, becomes blocked (not again while it stays so)
    * or its terminal ended; at reconciliation, one found resting or blocked;
    * and once more before the stop grace ends the run, in case the screen
-   * wasn't drawn to its end when the agent came to rest.
+   * wasn't drawn to its end when the agent came to rest. A chat's agent is
+   * looked at from its status already, which comes before the turn's event:
+   * its rest ends its turn in the chat (§9.3).
    */
   private atLimitCheck(run: Run, observation: RunObservation): boolean {
     if (this.options.limitCheck === undefined || run.submitted_at !== undefined) return false;
@@ -370,8 +381,11 @@ export class RunTracker {
     switch (observation.type) {
       case "turn":
         return RESTING.has(observation.state ?? "");
-      case "status":
-        return observation.state === "blocked" && this.statuses.get(run.id) !== "blocked";
+      case "status": {
+        const { state } = observation;
+        if (state === this.statuses.get(run.id)) return false;
+        return state === "blocked" || (run.kind === "chat" && RESTING.has(state ?? ""));
+      }
       case "found":
         return observation.state === "blocked" || RESTING.has(observation.state ?? "");
       case "finished":

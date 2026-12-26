@@ -79,6 +79,8 @@ export interface CliContext {
   addMachine?: (target: string, name: string) => Promise<number>;
   /** The terminal `board attach` runs in; this process's by default. */
   terminal?: AttachTerminal;
+  /** What the person types into `board chat <project>`; this terminal by default. Tests pass a fake. */
+  chatInput?: () => ChatInput;
   /** Opens a WebSocket (`board attach`); tests may replace it. */
   webSocket?: (url: string) => WebSocket;
 }
@@ -112,6 +114,15 @@ export interface ExecOptions {
    * failed (255).
    */
   mayFail?: boolean;
+}
+
+/** Where `board chat` reads the person's lines, next to what it prints. */
+export interface ChatInput {
+  /** Each line typed, until the person leaves (`ctrl+d`). */
+  lines(): AsyncIterable<string>;
+  /** Prints with `write`, keeping the line being typed. */
+  show(write: () => void): void;
+  close(): void;
 }
 
 /** The terminal `board attach` shows an agent's terminal in. */

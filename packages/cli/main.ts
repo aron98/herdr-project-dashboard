@@ -22,6 +22,7 @@ import {
   WORKFLOW_USAGE,
   workflowCommand,
 } from "./commands/board.ts";
+import { CHAT_USAGE, chatCommand } from "./commands/chat.ts";
 import { DOCTOR_USAGE, doctorCommand } from "./commands/doctor.ts";
 import { DRAFT_USAGE, draftCommand, PLAN_USAGE, planCommand } from "./commands/draft.ts";
 import { ENGINE_USAGE, engineCommand, INIT_USAGE, initCommand } from "./commands/engine.ts";
@@ -63,6 +64,8 @@ Commands:
                                A project's GitHub issue sync
   plan <project> "<prompt>"  Start a planning run that drafts tickets
   draft submit | show | accept | discard
+  chat <project>             Talk to an agent about the project's tickets
+  chat list | end | rename | delete | reply
   submit <KEY> --summary …   Finish an implementation run (an agent, in its run)
   attach <KEY>               The ticket's agent terminal here (ctrl+\\ detaches)
   run restart | cancel | take-over <run|KEY>  Act on a run, or a ticket's latest
@@ -103,6 +106,7 @@ export const COMMANDS: Readonly<Record<string, Command>> = {
   doctor: doctorCommand,
   plan: planCommand,
   draft: draftCommand,
+  chat: chatCommand,
   review: reviewCommand,
   mods: modsCommand,
   token: tokenCommand,
@@ -120,6 +124,8 @@ export interface CommandHelp {
   subcommands?: Readonly<Record<string, string>>;
   /** The command also runs without a subcommand, taking options instead (`board inbox`). */
   bare?: boolean;
+  /** Its first argument may also be one of its own (`board chat <project>`). */
+  ownArgument?: boolean;
 }
 
 function subs(names: readonly string[], usage: string): Record<string, string> {
@@ -169,6 +175,12 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
   draft: {
     usage: DRAFT_USAGE,
     subcommands: subs(["submit", "show", "accept", "discard"], DRAFT_USAGE),
+  },
+  chat: {
+    usage: CHAT_USAGE,
+    bare: true,
+    ownArgument: true,
+    subcommands: subs(["list", "end", "rename", "delete", "reply"], CHAT_USAGE),
   },
   review: { usage: REVIEW_USAGE, subcommands: subs(["submit"], REVIEW_USAGE) },
   mods: { usage: MODS_USAGE, subcommands: subs(["install", "uninstall"], MODS_USAGE) },
@@ -234,6 +246,7 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
     ...(options.compiled !== undefined ? { compiled: options.compiled } : {}),
     ...(options.addMachine ? { addMachine: options.addMachine } : {}),
     ...(options.terminal ? { terminal: options.terminal } : {}),
+    ...(options.chatInput ? { chatInput: options.chatInput } : {}),
     ...(options.webSocket ? { webSocket: options.webSocket } : {}),
   };
   const [name, ...args] = rest;
@@ -253,7 +266,11 @@ export async function main(argv: readonly string[], options: CliOptions = {}): P
   }
   const first = commandHelp.subcommands ? args[0] : undefined;
   // Without a subcommand, a bare command reads its first argument as an option.
-  const sub = commandHelp.bare && first?.startsWith("-") ? undefined : first;
+  const own =
+    commandHelp.ownArgument &&
+    first !== undefined &&
+    commandHelp.subcommands?.[first] === undefined;
+  const sub = (commandHelp.bare && first?.startsWith("-")) || own ? undefined : first;
   if (sub?.startsWith("-") && sub !== "--") {
     // An option where the subcommand belongs.
     context.err(`board: unknown option ${sub.split("=")[0]}\n\n${commandHelp.usage}`);
@@ -297,6 +314,9 @@ export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set([
   "--export-closed",
   "--dry-run",
   "--check",
+  "--new",
+  "--runs",
+  "--history",
 ]);
 
 /**

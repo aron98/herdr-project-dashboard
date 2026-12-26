@@ -344,7 +344,7 @@ export default class SettingsViewMod extends View {
     };
     state.confirm = ["allow_public_bind", "permissions.registries"];
     state.reviewing = true;
-    this.editing = { key: "global", path: "commit_interval", type: "duration" };
+    this.editing = { key: "global", path: "chat.idle_timeout", type: "duration" };
     this.adding = "node";
     this.newProject.setNodes(["self", "gpu-box"]);
     this.newProject.problems = new Map([["slug", ["Check"]]]);
@@ -1968,7 +1968,7 @@ function pageTitle(page, projects) {
 
 /** @param {string} name */
 function isBuiltinName(name) {
-  return ["implementer", "reviewer", "planner"].includes(name);
+  return ["implementer", "reviewer", "planner", "chat"].includes(name);
 }
 
 /** A field's label: its path without the node's, profile's, account's or permission set's part. */

@@ -52,6 +52,7 @@ import {
 import { AccountMarks } from "./accounts.ts";
 import { isTempFile, removeTempFiles, writeFileAtomic } from "./atomic.ts";
 import { ChangeLog } from "./changes.ts";
+import { Chats } from "./chats.ts";
 import { type Author, History } from "./commits.ts";
 import { Grants } from "./grants.ts";
 import { enteredTimes, type StatusChange, statusHistory } from "./history.ts";
@@ -278,6 +279,8 @@ export class Store {
    * (`runtime/grants.json`, §7.12). A change of a ticket settles its grant.
    */
   grants!: Grants;
+  /** The projects' chats (`runtime/chats/`, §9.3). */
+  chats!: Chats;
   private watcher: FolderWatcher | undefined;
   /** Watches `runtime/` for a hand fix of an invalid `inbox.json`. */
   private runtimeWatcher: FolderWatcher | undefined;
@@ -437,6 +440,9 @@ export class Store {
       store.grants = await Grants.load(folder.grants, (project, key) =>
         opened.changes.record({ kind: "ticket", project, key }),
       );
+      store.chats = await Chats.load(folder.chats, (project, id) =>
+        opened.changes.record({ kind: "chat", project, id }),
+      );
       store.changes.onRecord = (change) => {
         if (change.kind === "ticket") opened.settleGrant(change.project, change.key);
         else if (change.kind === "project") opened.settleGrants(change.project);
@@ -479,6 +485,7 @@ export class Store {
       await this.watcher?.close();
       await this.runtimeWatcher?.close();
       await this.grants?.written();
+      await this.chats?.written();
       await this.history.close();
     } finally {
       this.lock.release();
@@ -652,6 +659,9 @@ export class Store {
     }
     const grants = this.grants?.problem();
     if (grants !== undefined) all.push({ path: this.rel(this.folder.grants), message: grants });
+    for (const { path, message } of this.chats?.problems() ?? []) {
+      all.push({ path: `${this.rel(this.folder.chats)}/${path}`, message });
+    }
     if (this.enteredError !== undefined) {
       all.push({
         path: this.rel(this.folder.entered),
@@ -931,7 +941,7 @@ export class Store {
    * appending one line. `token` grants a run token to an unfinished run; a
    * run that has ended loses its token (§13.2). An omac run gets a one-time
    * bridge code instead, from {@link grantBridgeCode}. Records a change of
-   * the run's ticket for the change feed, since its card shows the run.
+   * the run's ticket, or its chat (§9.3), for the change feed: they show the run.
    */
   async writeRun(run: Run, options: { token?: string } = {}): Promise<Run> {
     this.check();
@@ -1052,6 +1062,7 @@ export class Store {
     })}\n`;
     await appendFile(this.folder.runs, line, { mode: RUNS_FILE_MODE });
     const index = this.runList.findIndex((r) => r.id === run.id);
+    const before = this.runList[index]?.state;
     if (index === -1) this.runList.push(run);
     else this.runList[index] = run;
     const previous = this.runTokens.get(run.id);
@@ -1062,6 +1073,12 @@ export class Store {
     if (kept !== undefined) this.grantHash(run.id, kept);
     if (run.ticket !== null) {
       this.changes.record({ kind: "ticket", project: run.project, key: run.ticket });
+    } else if (run.chat !== undefined) {
+      this.changes.record({ kind: "chat", project: run.project, id: run.chat });
+      // Its `agent_blocked` item comes or goes (§11).
+      if ((before === "blocked") !== (run.state === "blocked")) {
+        this.changes.record({ kind: "inbox" });
+      }
     }
   }
 

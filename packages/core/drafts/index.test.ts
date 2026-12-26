@@ -8,6 +8,7 @@ import {
   draftPermissionSets,
   draftTickets,
   draftTicketsInOrder,
+  newChatDraftId,
   newDraftId,
   withDraftPermissions,
 } from "./index.ts";
@@ -457,6 +458,15 @@ describe("newDraftId", () => {
     const taken = new Set(["2026-11-29-pulse", "2026-11-29-pulse-2"]);
     expect(newDraftId("pulse", at, (id) => taken.has(id))).toBe("2026-11-29-pulse-3");
   });
+});
+
+test("newChatDraftId: the date, chat, and the title's first words", () => {
+  const at = new Date("2026-11-29T18:00:00Z");
+  expect(newChatDraftId("Split the importer", at, () => false)).toBe(
+    "2026-11-29-chat-split-the-importer",
+  );
+  expect(newChatDraftId("…", at, () => false)).toBe("2026-11-29-chat");
+  expect(newChatDraftId("…", at, (id) => id === "2026-11-29-chat")).toBe("2026-11-29-chat-2");
 });
 
 test("draftTicketsInOrder walks parents before children", () => {

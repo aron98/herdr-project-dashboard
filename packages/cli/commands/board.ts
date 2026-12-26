@@ -11,6 +11,7 @@ import {
   CONFIG_DEFAULTS,
   type Health,
   inboxSubject,
+  type ListedRun,
   loadWorkflow,
   type Project,
   permissionRequests,
@@ -18,6 +19,7 @@ import {
   type Workflow,
   workflowFileProblems,
 } from "@herdr-board/core";
+import { historyText, type StatusChange } from "@herdr-board/core/ticket-dialog";
 import type { InboxEntry } from "@herdr-board/engine";
 import { loadGlobalConfig } from "@herdr-board/engine/main";
 import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts";
@@ -37,7 +39,7 @@ export const TICKET_FIELDS_USAGE = `  --type <epic|story|task|bug>   --title <te
 export const TICKET_USAGE = `Usage: board ticket new <project> --title <text> [fields] [--status <todo state>]
        board ticket new [<project>] --discovered-from <KEY> --title <text> [fields]
                         [--reason <why it needs its permission sets>]
-       board ticket show <KEY>
+       board ticket show <KEY> [--runs] [--history]
        board ticket list <project> [--status <s,…>] [--type <t,…>] [--query <words>]
        board ticket edit <KEY> [fields] [--clear <field,…>] [--no-permission <set>]
        board ticket move <KEY> <state>
@@ -186,12 +188,41 @@ async function ticketNew(argv: readonly string[], context: CliContext): Promise<
 }
 
 async function ticketShow(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, {});
+  const args = parseArgs(argv, { runs: "boolean", history: "boolean" });
   const [key] = positionals(args, ["the ticket's key"], TICKET_USAGE);
   const client = await EngineClient.connect(context);
-  const detail = await client.get<TicketDetail>(`/v1/tickets/${encodeURIComponent(key as string)}`);
-  print(context, detail, showTicket(detail));
+  const path = `/v1/tickets/${encodeURIComponent(key as string)}`;
+  const detail = await client.get<TicketDetail>(path);
+  const runs = args.booleans.has("runs")
+    ? (await client.get<{ runs: ListedRun[] }>(`${path}/runs`)).runs
+    : undefined;
+  const history = args.booleans.has("history")
+    ? (await client.get<{ history: StatusChange[] }>(`${path}/history`)).history
+    : undefined;
+  print(context, { ...detail, ...(runs ? { runs } : {}), ...(history ? { history } : {}) }, [
+    ...showTicket(detail),
+    ...(runs ? ["", "Runs:", ...showRuns(runs)] : []),
+    ...(history ? ["", "History:", ...showHistory(history)] : []),
+  ]);
   return 0;
+}
+
+/** A ticket's runs, oldest first, each with what became of it. */
+function showRuns(runs: readonly ListedRun[]): string[] {
+  if (runs.length === 0) return ["  none"];
+  return runs.flatMap((r) => {
+    const about = [r.kind, r.state, `on ${r.node}`, r.account].filter(Boolean).join(", ");
+    const more = [r.summary, r.error].filter((l) => l !== undefined).map((l) => `    ${l}`);
+    return [`  ${r.id}  ${r.started_at}  ${about}`, ...more];
+  });
+}
+
+function showHistory(history: readonly StatusChange[]): string[] {
+  if (history.length === 0) return ["  none"];
+  return history.map((change) => {
+    const { what, who, when } = historyText(change);
+    return `  ${when}  ${what}  by ${who}`;
+  });
 }
 
 function showTicket(detail: TicketDetail): string[] {
@@ -391,7 +422,10 @@ export async function inboxCommand(argv: readonly string[], context: CliContext)
   const rows = result.items.map((i) => [
     i.kind,
     inboxSubject(i),
-    (i.title ?? i.reason ?? "").replace(/\s+/g, " ").trim(),
+    // A draft's id is what `board draft show` takes (§9.3).
+    `${i.draft != null ? `${i.draft}: ` : ""}${i.title ?? i.reason ?? ""}`
+      .replace(/\s+/g, " ")
+      .trim(),
     i.id,
   ]);
   print(

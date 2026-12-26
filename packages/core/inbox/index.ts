@@ -32,6 +32,9 @@
  * stopped or failed planning run stays while no later planning run of the
  * project has started, so restarting or cancelling resolves it.
  *
+ * A chat run (§9.3) raises only `agent_blocked`, which names its chat: the
+ * chat shows how a run of it ended.
+ *
  * `human_review`, `review_exhausted` and `triage` are as old as the ticket's
  * stay in its state (`entered_at`); without it, the latest review (for the
  * review kinds) or `created` (for `triage`) stands in.
@@ -87,7 +90,7 @@ export interface InboxTicketSync {
 
 /** The run fields the inbox reads; a full `Run` fits. */
 export type InboxRun = Pick<Run, "id" | "kind" | "ticket" | "state" | "started_at" | "ended_at"> &
-  Partial<Pick<Run, "error" | "limit" | "handoff_refused" | "elevation_requested">>;
+  Partial<Pick<Run, "error" | "limit" | "chat" | "handoff_refused" | "elevation_requested">>;
 
 /** A ticket whose next run waits for the person's sign-off (§7.12). */
 export interface InboxElevation {
@@ -181,16 +184,17 @@ export const ACCOUNTS_SUBJECT = "accounts";
 
 /**
  * What an item is about, as every client names it: the ticket's key, else
- * the project's draft or planning run, else the engine (its update items).
+ * the project's draft, planning run or chat, else the engine (its update items).
  * The web board and the mods, which can't import this module, have the same.
  */
 export function inboxSubject(
-  item: Pick<InboxItem, "kind" | "project" | "ticket" | "draft" | "run">,
+  item: Pick<InboxItem, "kind" | "project" | "ticket" | "draft" | "run" | "chat">,
 ): string {
   if (item.ticket !== null) return item.ticket;
   if (item.kind === "accounts_exhausted") return ACCOUNTS_SUBJECT;
   if (item.project === null) return ENGINE_SUBJECT;
   if (item.draft != null) return `${item.project} draft`;
+  if (item.chat != null) return `${item.project} chat`;
   if (item.run != null) return `${item.project} planning`;
   return item.project;
 }
@@ -436,7 +440,7 @@ function projectCandidates(
   const runs = project.runs ?? [];
   const latestRun = latestRuns(runs);
   const latestPlan = runs
-    .filter((r) => r.ticket === null)
+    .filter((r) => r.kind === "plan")
     .reduce((max, r) => Math.max(max, Date.parse(r.started_at)), Number.NEGATIVE_INFINITY);
   for (const run of runs) {
     const ticket = run.ticket === null ? undefined : tickets.get(run.ticket);
@@ -449,11 +453,12 @@ function projectCandidates(
           ticket: run.ticket,
           run: run.id,
           run_kind: run.kind,
+          ...(run.chat !== undefined ? { chat: run.chat } : {}),
           ...(ticket ? { state_category: category(ticket) ?? null } : {}),
         },
         run.started_at,
       );
-    } else if (run.state === "stopped" || run.state === "failed") {
+    } else if (run.kind !== "chat" && (run.state === "stopped" || run.state === "failed")) {
       // Its hand-off, or the accounts_exhausted item while that waits, stands for it (§7.11).
       if (run.limit !== undefined && run.handoff_refused === undefined) continue;
       if (ticket) {

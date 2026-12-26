@@ -92,6 +92,8 @@ export class SpawnHcTransport implements HcTransport {
       throw new RuntimeError(
         "unavailable",
         `herdr-core ended ${method} without an answer${stderr ? `: ${stderr}` : ""}`,
+        undefined,
+        true,
       );
     })();
     try {

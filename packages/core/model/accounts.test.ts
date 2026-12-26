@@ -246,7 +246,7 @@ describe("the account pool in the global config", () => {
   test("a built-in profile no account fits says to redefine it", () => {
     const accounts = { "openai-api": poolExample.accounts["openai-api"] };
     const config = { ...poolExample, accounts, pool: { order: ["openai-api"] } };
-    for (const name of ["implementer", "reviewer", "planner"]) {
+    for (const name of ["implementer", "reviewer", "planner", "chat"]) {
       expect(problems(config)).toContainEqual({
         path: `agents.${name}`,
         message: expect.stringContaining(`${name} is a built-in profile`),
@@ -263,6 +263,7 @@ describe("the account pool in the global config", () => {
       implementer: omac,
       reviewer: omac,
       planner: omac,
+      chat: omac,
       coder: { argv: ["claude"] },
     };
     const result = problems({ ...config, agents });
@@ -287,6 +288,7 @@ describe("the account pool in the global config", () => {
       implementer: { argv: ["claude"], model: "claude-opus-5-5" },
       reviewer: { argv: ["claude"], model: "claude-opus-5-5" },
       planner: { argv: ["claude"], model: "claude-opus-5-5" },
+      chat: { argv: ["claude"], model: "claude-opus-5-5" },
     };
     expect(problems({ ...poolExample, tiers, agents })).toEqual([]);
   });

@@ -21,7 +21,7 @@ import { board } from "../views/board.ts";
 import { inboxEntries, inboxItems } from "../views/inbox.ts";
 import { pulse } from "../views/pulse.ts";
 import { searchTickets, ticketDetail, ticketTransitions, unknownTypes } from "../views/tickets.ts";
-import { badRequest, json, notFound } from "./errors.ts";
+import { badRequest, forbidden, json, notFound } from "./errors.ts";
 import type { Router } from "./router.ts";
 import type { ApiContext } from "./server.ts";
 import { projectSettingsView } from "./settings.ts";
@@ -53,14 +53,26 @@ export function readRoutes(router: Router, context: ApiContext): void {
     return json(pulse(store, itemsFor(request, at), nextRunOf, at));
   });
 
-  router.get("/v1/inbox", ({ request, url }) => {
-    const slug = url.searchParams.get("project");
-    if (slug !== null) project(slug);
-    // Items without a project are in the unfiltered inbox only (§11).
-    const at = now();
-    const items = itemsFor(request, at).filter((i) => slug === null || i.project === slug);
-    return json({ items: inboxEntries(items, store, at) });
-  });
+  router.get(
+    "/v1/inbox",
+    ({ request, url, caller }) => {
+      const slug = url.searchParams.get("project");
+      // A chat reads the inbox of its project only (§13.2).
+      if (caller?.type === "run" && slug !== caller.run.project) {
+        throw forbidden(
+          `run ${caller.run.id} may only read the inbox of its own project: add ?project=${caller.run.project}`,
+          "run_token_refused",
+          { run: caller.run.id },
+        );
+      }
+      if (slug !== null) project(slug);
+      // Items without a project are in the unfiltered inbox only (§11).
+      const at = now();
+      const items = itemsFor(request, at).filter((i) => slug === null || i.project === slug);
+      return json({ items: inboxEntries(items, store, at) });
+    },
+    { chatToken: true },
+  );
 
   router.get("/v1/projects", () =>
     json({
@@ -81,32 +93,42 @@ export function readRoutes(router: Router, context: ApiContext): void {
       const { slug, workflow: _, ...config } = project(params.slug);
       return json(projectSettingsView(context, slug, config, text));
     },
-    { runToken: true },
+    { runToken: true, chatToken: true },
   );
 
-  router.get("/v1/projects/:slug/workflow", ({ params }) => {
-    return json(workflowView(store, project(params.slug)));
-  });
-
-  router.get("/v1/projects/:slug/board", ({ params }) =>
-    json(board(store, project(params.slug), now())),
+  router.get(
+    "/v1/projects/:slug/workflow",
+    ({ params }) => {
+      return json(workflowView(store, project(params.slug)));
+    },
+    { chatToken: true },
   );
 
-  router.get("/v1/projects/:slug/tickets", ({ params, url }) => {
-    const p = project(params.slug);
-    const status = listParam(url, "status");
-    const type = listParam(url, "type");
-    const wrong = unknownTypes(type);
-    if (wrong.length > 0) {
-      throw badRequest("invalid_query", `unknown ticket type: ${wrong.join(", ")}`, {
-        type: wrong,
+  router.get(
+    "/v1/projects/:slug/board",
+    ({ params }) => json(board(store, project(params.slug), now())),
+    { chatToken: true },
+  );
+
+  router.get(
+    "/v1/projects/:slug/tickets",
+    ({ params, url }) => {
+      const p = project(params.slug);
+      const status = listParam(url, "status");
+      const type = listParam(url, "type");
+      const wrong = unknownTypes(type);
+      if (wrong.length > 0) {
+        throw badRequest("invalid_query", `unknown ticket type: ${wrong.join(", ")}`, {
+          type: wrong,
+        });
+      }
+      const q = url.searchParams.get("q") ?? "";
+      return json({
+        tickets: searchTickets(store, p, { status, type: type as TicketType[], q }),
       });
-    }
-    const q = url.searchParams.get("q") ?? "";
-    return json({
-      tickets: searchTickets(store, p, { status, type: type as TicketType[], q }),
-    });
-  });
+    },
+    { chatToken: true },
+  );
 
   router.get(
     "/v1/tickets/:key",
@@ -115,27 +137,35 @@ export function readRoutes(router: Router, context: ApiContext): void {
       const sync = context.sync?.ticketSync(p.slug, ticket.key);
       return json({ ...ticketDetail(store, p, ticket), ...(sync ? { sync } : {}) });
     },
-    { runToken: true },
+    { runToken: true, chatToken: true },
   );
 
-  router.get("/v1/tickets/:key/transitions", ({ params }) => {
-    const { project: p, ticket } = findTicket(params.key);
-    const capacity =
-      context.capacity?.(p, ticket) ??
-      ticketCapacity(
-        store,
-        context.nodes?.topology ?? Topology.fromConfig(store.global),
-        p,
-        ticket,
-      );
-    return json(ticketTransitions(store, p, ticket, capacity, now()));
-  });
+  router.get(
+    "/v1/tickets/:key/transitions",
+    ({ params }) => {
+      const { project: p, ticket } = findTicket(params.key);
+      const capacity =
+        context.capacity?.(p, ticket) ??
+        ticketCapacity(
+          store,
+          context.nodes?.topology ?? Topology.fromConfig(store.global),
+          p,
+          ticket,
+        );
+      return json(ticketTransitions(store, p, ticket, capacity, now()));
+    },
+    { chatToken: true },
+  );
 
-  router.get("/v1/tickets/:key/history", async ({ params }) => {
-    const { project: p, ticket } = findTicket(params.key);
-    const history = (await store.ticketHistory(p.slug, ticket.key)) ?? [];
-    return json({ ticket: ticket.key, history });
-  });
+  router.get(
+    "/v1/tickets/:key/history",
+    async ({ params }) => {
+      const { project: p, ticket } = findTicket(params.key);
+      const history = (await store.ticketHistory(p.slug, ticket.key)) ?? [];
+      return json({ ticket: ticket.key, history });
+    },
+    { chatToken: true },
+  );
 
   function project(slug: string | undefined): Project {
     const p = slug === undefined ? undefined : store.project(slug);

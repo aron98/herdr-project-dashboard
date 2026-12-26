@@ -84,6 +84,7 @@ export function runActionQuestion(
  * its blocked item (`agent_blocked`) take over and cancel, next to "Go to
  * agent". Any other run's item, a review run's or a planning run's, offers
  * cancel only: the engine restarts and takes over only implementation runs.
+ * A chat run's item offers none: a chat is ended from the chat (§9.3).
  * An item that doesn't say its run's kind is treated the same way. Restart
  * and take over need the ticket in an `active` state (§7.8): an
  * implementation run's item whose ticket is in another state, such as
@@ -98,6 +99,8 @@ export function inboxRunActions(item: {
 }): RunAction[] {
   if (typeof item.run !== "string" || item.run === "") return [];
   if (item.kind !== "agent_stopped" && item.kind !== "agent_blocked") return [];
+  // A chat is ended from the chat (§9.3).
+  if (item.run_kind === "chat") return [];
   if (item.ticket === null || item.run_kind !== "implement") return ["cancel"];
   if (item.state_category !== "active") return ["cancel"];
   return item.kind === "agent_stopped"
@@ -195,6 +198,7 @@ export const RUN_ACTION_REFUSALS: Readonly<Record<string, string>> = Object.free
   needs_sandbox: "its approved permission sets need sandboxed profiles",
   needs_ssh_remote: "its approved permission sets need an SSH remote",
   node_unavailable: "its node can't be reached",
+  chat_run: "a chat is ended and reopened from the chat",
   not_found: "the run is gone",
   unavailable: "the engine can't act on runs",
 });

@@ -5,7 +5,7 @@
  * - exchanges the run's one-time code (`BOARD_BRIDGE_CODE`) for the run token
  *   at `POST /v1/runs/:id/bridge`, before it answers anything, so the code is
  *   spent before the agent could see it;
- * - forwards the six operations of `routes.ts` to the engine with the run
+ * - forwards the operations of `routes.ts` to the engine with the run
  *   token, and refuses everything else with a 403 `bridge_refused`;
  * - never puts the token into an answer or a log line;
  * - names its own contract on everything it sends the engine (§4.6).
@@ -185,7 +185,7 @@ export interface BridgeOptions {
   log?: (line: string) => void;
 }
 
-/** Answers the facade's requests: the health check and the six operations. */
+/** Answers the facade's requests: the health check and the operations of `routes.ts`. */
 export class Bridge {
   private readonly fetcher: typeof fetch;
   private readonly log: (line: string) => void;
@@ -196,13 +196,13 @@ export class Bridge {
   }
 
   async handle(request: Request): Promise<Response> {
-    const { pathname } = new URL(request.url);
-    const response = await this.answer(request, pathname);
+    const { pathname, searchParams } = new URL(request.url);
+    const response = await this.answer(request, pathname, searchParams);
     this.log(`${request.method} ${pathname} ${response.status}`);
     return response;
   }
 
-  private async answer(request: Request, path: string): Promise<Response> {
+  private async answer(request: Request, path: string, query: URLSearchParams): Promise<Response> {
     const { runId, token, problem } = this.options;
     if (request.method === "GET" && path === "/status") {
       return Response.json({
@@ -212,13 +212,13 @@ export class Bridge {
         problem: problem ?? null,
       });
     }
-    const match = matchRoute(request.method, path);
+    const match = matchRoute(request.method, path, query);
     if (match === null) {
       return errorResponse(
         403,
         "bridge_refused",
-        "board-bridge forwards only board submit, review submit, ticket new, draft submit " +
-          "and ticket show",
+        "board-bridge forwards only board submit, review submit, ticket new, draft submit, " +
+          "ticket show and permissions request, and a project chat's reply and reads",
       );
     }
     if (token === null) {

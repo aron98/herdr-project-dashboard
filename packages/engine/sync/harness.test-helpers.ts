@@ -178,6 +178,7 @@ export class SyncHarness {
       undefined,
       undefined,
       acceptanceIn(this.store),
+      (key) => this.store.projectOfKey(key)?.slug,
     );
   }
 

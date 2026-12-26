@@ -41,16 +41,24 @@ export function scheduleRoutes(router: Router, context: ApiContext): void {
     await context.scheduler?.tick();
   };
 
-  router.get("/v1/projects/:slug/schedules", ({ params }) => {
-    const p = projectOr404(store, params.slug);
-    const schedules = store.schedules(p.slug).sort((a, b) => (a.id < b.id ? -1 : 1));
-    return json({ schedules: schedules.map(view) });
-  });
+  router.get(
+    "/v1/projects/:slug/schedules",
+    ({ params }) => {
+      const p = projectOr404(store, params.slug);
+      const schedules = store.schedules(p.slug).sort((a, b) => (a.id < b.id ? -1 : 1));
+      return json({ schedules: schedules.map(view) });
+    },
+    { chatToken: true },
+  );
 
-  router.get("/v1/projects/:slug/schedules/:id", ({ params }) => {
-    const p = projectOr404(store, params.slug);
-    return json({ schedule: view(scheduleOr404(store, p, params.id)) });
-  });
+  router.get(
+    "/v1/projects/:slug/schedules/:id",
+    ({ params }) => {
+      const p = projectOr404(store, params.slug);
+      return json({ schedule: view(scheduleOr404(store, p, params.id)) });
+    },
+    { chatToken: true },
+  );
 
   router.post("/v1/projects/:slug/schedules", async ({ params, request }) => {
     const p = projectOr404(store, params.slug);
