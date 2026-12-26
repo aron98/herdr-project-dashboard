@@ -156,9 +156,16 @@ export interface ForgePulls {
   diffLines(number: number): Promise<Map<string, Set<number>>>;
   /**
    * Posts a review at its commit; `key` as in {@link comment}. A commit or
-   * place the forge refuses is a {@link ForgeError} with status 422.
+   * place the forge refuses is a {@link ForgeError} with status 422. Resolves
+   * with the review's address, also when it was there already, if the forge
+   * says it.
    */
-  review(number: number, review: PullReview, key: string, token?: string): Promise<void>;
+  review(
+    number: number,
+    review: PullReview,
+    key: string,
+    token?: string,
+  ): Promise<string | undefined>;
   /** Turns auto-merge on, or merges now, or says that the forge has none. */
   enableAutoMerge(
     pull: Pick<PullRequest, "id" | "number" | "head">,

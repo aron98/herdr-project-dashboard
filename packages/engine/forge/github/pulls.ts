@@ -343,8 +343,14 @@ export class GitHubPulls implements ForgePulls {
   /**
    * Posts a review at `commit` (§8.5): `COMMENT`, `APPROVE` or
    * `REQUEST_CHANGES`, with inline comments; as the person with `token`.
+   * Resolves with the review's address.
    */
-  async review(number: number, review: PullReview, _key: string, token?: string): Promise<void> {
+  async review(
+    number: number,
+    review: PullReview,
+    _key: string,
+    token?: string,
+  ): Promise<string | undefined> {
     const body = {
       commit_id: review.commit,
       body: review.body,
@@ -354,8 +360,11 @@ export class GitHubPulls implements ForgePulls {
         : {}),
     };
     const path = `${this.base}/pulls/${number}/reviews`;
-    if (token === undefined) await this.app.request(this.repo, "POST", path, body);
-    else await this.app.requestAs(token, "POST", path, body);
+    const posted =
+      token === undefined
+        ? await this.app.request<{ html_url?: string } | undefined>(this.repo, "POST", path, body)
+        : await this.app.requestAs<{ html_url?: string } | undefined>(token, "POST", path, body);
+    return posted?.html_url || undefined;
   }
 
   /**

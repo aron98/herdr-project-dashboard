@@ -481,6 +481,10 @@ describe("review tab", () => {
       ["nit", ["Typo"]],
     ]);
     expect(latest?.criteria.map((c) => c.met)).toEqual([true, false]);
+    // Only a round posted on a pull request has a link to it (§8.5).
+    const url = "https://github.com/example/dash/pull/1#pullrequestreview-1";
+    const posted = reviewRounds({ reviews: [{ ...review(1, "reject"), url }, review(2, "pass")] });
+    expect(posted.map((r) => r.url)).toEqual([null, url]);
     expect(reviewRounds({})).toEqual([]);
     expect(reviewRounds(undefined)).toEqual([]);
   });

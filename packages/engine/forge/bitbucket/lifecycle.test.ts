@@ -385,6 +385,10 @@ for (const nodes of [["laptop"], ["laptop", "server"]]) {
         expect(pull().comments.map((c) => c.anchor?.line)).toEqual([1, undefined]);
         expect(pull().comments[1]?.text).toContain("**Agent review: reject** (round 1)");
         expect(pull().comments[1]?.text).toContain("Mention it in the README");
+        // The round links to the comment with the review's body (§3.1).
+        expect(record()?.review_urls).toEqual({
+          "1": `${record()?.url}/overview?commentId=${pull().comments[1]?.id}`,
+        });
 
         const two = await implement("HELLO\n");
         await follower.pass();
