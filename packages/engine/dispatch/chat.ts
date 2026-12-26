@@ -5,6 +5,7 @@
  * terminal by the chat service (`chats.ts`), and the agent answers with
  * `board chat reply`.
  */
+import { relative } from "node:path";
 import {
   CHAT_FILE,
   type ChatMessage,
@@ -21,7 +22,7 @@ import {
 } from "@herdr-board/core";
 import type { NodeSpec } from "../nodes/topology.ts";
 import { runCommand } from "../sandbox/omac.ts";
-import type { StoredChat } from "../store/chats.ts";
+import type { ChatProblem, StoredChat } from "../store/chats.ts";
 import type { Store } from "../store/store.ts";
 import { type AccountRouting, handoffOf, linkHandoff, routingRecord } from "./accounts.ts";
 import { chatWorktreePath, prepareDetached } from "./checkout.ts";
@@ -52,8 +53,8 @@ export const CHAT_PROFILE = "chat";
 export class ChatError extends Error {
   override readonly name = "ChatError";
   constructor(
-    /** `chat_open` or `chat_ended` (409), `unknown_chat` (404). */
-    readonly code: "chat_open" | "chat_ended" | "unknown_chat",
+    /** `chat_open`, `chat_ended` or `invalid_file` (409), `unknown_chat` (404). */
+    readonly code: "chat_open" | "chat_ended" | "invalid_file" | "unknown_chat",
     message: string,
     readonly details: Record<string, unknown> = {},
   ) {
@@ -63,6 +64,17 @@ export class ChatError extends Error {
 
 export function unknownChat(id: string): ChatError {
   return new ChatError("unknown_chat", `unknown chat: ${id}`, { chat: id });
+}
+
+/** A chat whose file can't be used (§5.6): what is wrong with it, and what can be done. */
+export function invalidChat(store: Store, id: string, problem: ChatProblem): ChatError {
+  const path = `${relative(store.dataDir, store.folder.chats)}/${problem.path}`;
+  const open = openChatRun(store, id) !== undefined;
+  return new ChatError(
+    "invalid_file",
+    `${path}: ${problem.message}; fix or remove it${open ? ", or end the chat, which leaves the file as it is" : ""}`,
+    { path, chat: id },
+  );
 }
 
 // ── A chat and its runs ───────────────────────────────────────────────────────
@@ -101,11 +113,29 @@ export function openChatRun(store: Store, chat: string): Run | undefined {
   return run !== undefined && keepsChatOpen(store, run) ? run : undefined;
 }
 
-/** The project's open chat (§9.3), of which there is at most one, by its run. */
-function openRunOf(store: Store, project: string): Run | undefined {
+/** The runs that keep a chat open, of every project or of one, whatever became of their chats' files. */
+export function openChatRuns(store: Store, project?: string): Run[] {
   return store
     .runs()
-    .find((r) => r.kind === "chat" && r.project === project && keepsChatOpen(store, r));
+    .filter(
+      (r) =>
+        r.kind === "chat" &&
+        (project === undefined || r.project === project) &&
+        keepsChatOpen(store, r),
+    );
+}
+
+/** The project's open chat (§9.3), of which there is at most one, by its run. */
+function openRunOf(store: Store, project: string): Run | undefined {
+  return openChatRuns(store, project)[0];
+}
+
+/** The chat runs whose start is under way, per store: one may still get an agent once it has ended. */
+const starting = new WeakMap<Store, Set<string>>();
+
+/** Whether the start of a chat run is under way, also when the run was ended meanwhile. */
+export function isStarting(store: Store, run: string): boolean {
+  return starting.get(store)?.has(run) ?? false;
 }
 
 // ── Messages ──────────────────────────────────────────────────────────────────
@@ -274,6 +304,8 @@ async function run(
       store.run(started.id)?.ended !== undefined ? "the chat was ended" : base.dropped?.(started),
   };
   const due = <T>(step: Promise<T>) => whileDue(options, run, step);
+  const under = starting.get(store) ?? new Set();
+  starting.set(store, under.add(run.id));
   try {
     const engineUrl =
       typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;
@@ -311,6 +343,8 @@ async function run(
     const delivered = deliver(options, run, profile, task, run.terminal as string);
     return { started: true, run, delivered };
   } catch (error) {
-    return endStart(options, run, error);
+    return await endStart(options, run, error);
+  } finally {
+    under.delete(run.id);
   }
 }

@@ -10,6 +10,9 @@ import { CONFIG_DEFAULTS, type GlobalConfig } from "../model/config.ts";
 /** The title of a chat without a message yet. */
 export const NEW_CHAT_TITLE = "New chat";
 
+/** The title of an open chat whose file can't be used, so nobody knows its own. */
+export const INVALID_CHAT_TITLE = "Unreadable chat";
+
 /** A chat's title from its first message: its first words, on one line, at most 60 characters. */
 export function chatTitle(text: string): string {
   const line = text.replace(/\s+/g, " ").trim();
@@ -83,13 +86,15 @@ export function chatFile(
 
 // ── The engine's notes ────────────────────────────────────────────────────────
 
-/** An engine's note in words. `detail` is a draft's title, a failed run's error, or the new account. */
+/** An engine's note in words. `detail` is a draft's title, a failed run's error, why a message is unconfirmed, or the new account. */
 export function chatNoteText(about: ChatNote, detail?: string): string {
   switch (about.kind) {
     case "draft":
       return `The chat proposed tickets as a draft${detail ? `: ${detail}` : ""}. Accept, edit or discard it.`;
     case "no_reply":
       return "The agent answered nothing. Go to its terminal to see what it did.";
+    case "unconfirmed":
+      return `It isn't known whether the last message reached the agent${detail ? ` (${detail})` : ""}. It isn't typed in again, so the agent can't get it twice: look in its terminal, or send it again.`;
     case "blocked":
       return "The agent asks something in its terminal. Go to it to answer.";
     case "ended":
@@ -120,14 +125,16 @@ export function chatKeepMs(global: Pick<GlobalConfig, "chat"> | undefined): numb
  * message from either side (the engine's notes don't count) and `quiet`,
  * since when its agent rests or is blocked or its hand-off waits.
  * `undefined` while it isn't idle: its agent works (`quiet` is undefined) or
- * a message waits.
+ * a message waits. A message from after `now` (a file edited by hand) says
+ * nothing, so it can't keep the chat open.
  */
 export function chatIdleSince(
   messages: readonly ChatMessage[],
   quiet: number | undefined,
+  now: number,
 ): number | undefined {
   if (quiet === undefined || messages.some((m) => m.queued)) return undefined;
-  const last = messages.findLast((m) => m.from !== "engine");
+  const last = messages.findLast((m) => m.from !== "engine" && Date.parse(m.at) <= now);
   return Math.max(quiet, last === undefined ? 0 : Date.parse(last.at));
 }
 

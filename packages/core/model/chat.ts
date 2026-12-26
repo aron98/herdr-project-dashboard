@@ -39,6 +39,8 @@ export const ChatNoteSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("draft"), draft: z.string().min(1) }),
   /** The agent rests without having replied to the message it was given. */
   z.strictObject({ kind: z.literal("no_reply") }),
+  /** Whether the message just typed in reached the agent isn't known; it isn't typed in again. */
+  z.strictObject({ kind: z.literal("unconfirmed") }),
   /** The agent asks something in its terminal. */
   z.strictObject({ kind: z.literal("blocked") }),
   /** The chat ended, and why. */
@@ -138,6 +140,11 @@ export interface ChatView {
    * when something else holds it back.
    */
   handoff_wait?: { until: string | null };
+  /**
+   * What is wrong with its file, for an open chat whose file is invalid
+   * (§9.3): only its runs are known then, and all it can do is end.
+   */
+  problem?: string;
 }
 
 /** What `GET /v1/chats/:id` answers: the chat and its messages after `?after=`. */

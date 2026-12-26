@@ -4,7 +4,12 @@
  * into the agent's terminal once the agent rests, keeps the agent's replies,
  * writes the engine's notes, ends chats (the person's End chat, the idle
  * timeout, a delete), deletes old ones, and removes the worktrees of ended
- * chat runs.
+ * chat runs, after any agent left in one.
+ *
+ * An open chat is known by its run, not by its files, which the person may
+ * break, replace or remove at any time (§5.6): each run that keeps a chat
+ * open can be ended, and is looked at for the idle timeout, without them. A
+ * chat whose files are gone is ended as a deleted one.
  *
  * What an agent does comes from the run tracker ({@link ChatService.observe}).
  * Work on one chat takes turns, so a message can't be typed twice, nor into a
@@ -15,6 +20,7 @@ import { randomBytes } from "node:crypto";
 import {
   type ChatAgent,
   type ChatEnd,
+  type ChatMessage,
   type ChatRunView,
   type ChatView,
   chatIdleSince,
@@ -22,6 +28,7 @@ import {
   chatKeepMs,
   chatLastMessageAt,
   chatTitle,
+  INVALID_CHAT_TITLE,
   isResting,
   isRunInProgress,
   NEW_CHAT_TITLE,
@@ -31,23 +38,27 @@ import {
   resolveProfile,
   typedMessages,
 } from "@herdr-board/core";
-import type { NodeRuntime } from "../runtime/types.ts";
-import type { StoredChat } from "../store/chats.ts";
+import { RUN_LABEL } from "../nodes/service.ts";
+import { mayHaveHappened, type NodeRuntime, RuntimeError } from "../runtime/types.ts";
+import type { ChatProblem, StoredChat } from "../store/chats.ts";
 import type { Store } from "../store/store.ts";
-import { killAgent } from "./actions.ts";
+import { killAgent, RunActionError } from "./actions.ts";
 import {
   ChatError,
   type ChatStart,
   chatRuns,
   chatWaits,
   currentChatRun,
+  invalidChat,
+  isStarting,
   openChatRun,
+  openChatRuns,
   requeued,
   unknownChat,
   withMessage,
   withNote,
 } from "./chat.ts";
-import { removePlanWorktree } from "./checkout.ts";
+import { CheckoutError, removePlanWorktree } from "./checkout.ts";
 import type { StartRunResult } from "./start.ts";
 
 /** How often idle and old chats are looked for, and failed deliveries tried again. */
@@ -95,10 +106,13 @@ export class ChatService {
   private readonly ending = new Map<string, number>();
   /** Chats with a tick queued. */
   private readonly ticking = new Set<string>();
-  /** Runs whose worktree is being removed, or couldn't be: tried once per engine start. */
+  /**
+   * Runs whose worktree is being removed, or couldn't be: tried once per
+   * engine start, unless their node couldn't be reached.
+   */
   private readonly tidied = new Set<string>();
   private readonly tidying = new Set<Promise<void>>();
-  /** The last delivery error reported of each chat. */
+  /** The last error reported of each chat, or run whose worktree stays. */
   private readonly reported = new Map<string, string>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private unsubscribe: (() => void) | undefined;
@@ -152,11 +166,15 @@ export class ChatService {
     }
   }
 
-  /** Looks at every chat: notes, messages that wait, idle and old chats, worktrees. */
+  /**
+   * Looks at every chat, and at every run that keeps one open whatever
+   * became of its files: notes, messages that wait, idle and old chats, worktrees.
+   */
   tick(): void {
     if (!this.running) return;
-    for (const { record } of this.options.store.chats.all()) {
-      const { id } = record;
+    const { store } = this.options;
+    const open = openChatRuns(store).map((run) => run.chat as string);
+    for (const id of new Set([...store.chats.ids(), ...open])) {
       if (this.ticking.has(id)) continue;
       this.ticking.add(id);
       this.background(id, async () => {
@@ -176,6 +194,7 @@ export class ChatService {
    */
   async open(project: Project, text?: string): Promise<ChatView> {
     const { store, starter } = this.options;
+    await this.endGone(project.slug);
     const at = this.now().toISOString();
     const id = this.newId();
     await starter.chat(project, {
@@ -199,6 +218,7 @@ export class ChatService {
     const chat = this.known(store.chats.get(id), id);
     const project = store.project(chat.record.project);
     if (project === undefined) throw unknownChat(id);
+    await this.endGone(project.slug);
     // What ended it is noted before the new run is its current one.
     await this.inTurn(id, () => this.check(id));
     await starter.chat(project, { reopen: id });
@@ -232,29 +252,53 @@ export class ChatService {
   }
 
   /**
-   * Ends an open chat (§9.3): its agent is killed, its run `stopped` with
-   * why. Throws a `ChatError` `chat_ended` when it isn't open, or a
+   * Ends an open chat (§9.3), also one whose files are invalid or gone: its
+   * agent is killed, its run `stopped` with why. Throws a `ChatError` `chat_ended` when it isn't open, or a
    * `RunActionError` `node_unavailable` when its agent can't be ended.
    */
   async end(id: string, why: ChatEnd = "person"): Promise<ChatView> {
     const { store } = this.options;
-    const chat = this.known(store.chats.get(id), id);
+    await store.chats.look(id);
+    if (openChatRun(store, id) === undefined) {
+      const problem = store.chats.problemOf(id);
+      if (problem !== undefined) throw invalidChat(store, id, problem);
+      this.known(store.chats.get(id), id);
+    }
     await this.whileEnding(id, async () => {
       if (!(await this.inTurn(id, () => this.endNow(id, why)))) throw chatEnded(id);
     });
-    return this.view(store.chats.get(id) ?? chat);
+    const chat = store.chats.get(id);
+    return chat !== undefined ? this.view(chat) : this.viewOfRuns(id, store.chats.problemOf(id));
   }
 
-  /** Deletes a chat with its messages, ending it first if it is open; its drafts stay. */
+  /**
+   * Deletes a chat with its messages, ending it first if it is open; its
+   * drafts stay. One whose file is invalid is refused and goes on: the file
+   * is the person's to fix or remove.
+   */
   async delete(id: string): Promise<void> {
     const { store } = this.options;
-    this.known(store.chats.get(id), id);
+    const { chat, problem } = await store.chats.look(id);
+    if (problem !== undefined) throw invalidChat(store, id, problem);
+    if (openChatRun(store, id) === undefined) this.known(chat, id);
     await this.whileEnding(id, () =>
       this.inTurn(id, async () => {
         await this.endNow(id, "deleted");
-        await store.chats.remove(id);
+        const left = await store.chats.remove(id);
+        if (left !== undefined) throw invalidChat(store, id, left);
       }),
     );
+  }
+
+  /** Ends the project's open chat if the person removed its files, so it is in no other's way. */
+  private async endGone(project: string): Promise<void> {
+    const { store } = this.options;
+    for (const run of openChatRuns(store, project)) {
+      const id = run.chat as string;
+      const { chat, problem } = await store.chats.look(id);
+      if (chat !== undefined || problem !== undefined) continue;
+      await this.whileEnding(id, () => this.inTurn(id, () => this.endNow(id, "deleted")));
+    }
   }
 
   // ── The agent's ─────────────────────────────────────────────────────────────
@@ -312,6 +356,40 @@ export class ChatService {
   }
 
   // ── As the views see it ─────────────────────────────────────────────────────
+
+  /**
+   * A project's chats, newest first: those that can be read, and an open one
+   * whose file is invalid, so it can be found and ended.
+   */
+  async list(project: string): Promise<ChatView[]> {
+    const { store } = this.options;
+    const open = openChatRuns(store, project).map((run) => run.chat as string);
+    const known = store.chats.list(project).map(({ record }) => record.id);
+    for (const id of new Set([...known, ...open])) await store.chats.look(id);
+    const invalid = open.flatMap((id) => {
+      const problem = store.chats.problemOf(id);
+      return problem === undefined ? [] : [this.viewOfRuns(id, problem)];
+    });
+    return [...invalid, ...store.chats.list(project).map((chat) => this.view(chat))];
+  }
+
+  /** What is known of a chat whose files can't be used, from its runs. */
+  private viewOfRuns(id: string, problem: ChatProblem | undefined): ChatView {
+    const runs = chatRuns(this.options.store, id);
+    const [first, last] = [runs[0], runs.at(-1)];
+    if (first === undefined || last === undefined) throw unknownChat(id);
+    const record = {
+      id,
+      project: first.project,
+      title: INVALID_CHAT_TITLE,
+      created: first.started_at,
+      updated: last.ended_at ?? last.started_at,
+    };
+    return {
+      ...this.view({ record, messages: [] }),
+      problem: problem ? `${problem.path}: ${problem.message}` : "its files are gone",
+    };
+  }
 
   view(chat: StoredChat): ChatView {
     const { store } = this.options;
@@ -401,41 +479,47 @@ export class ChatService {
     if (run === undefined || run.state !== "working" || run.terminal === null) return;
     const live = this.liveOf(run);
     if (!live.ready || live.agent !== "resting") return;
-    const chat = store.chats.get(id);
-    const waiting = chat?.messages.filter((m) => m.queued) ?? [];
-    if (chat === undefined || waiting.length === 0) return;
-    const replied = lastReply(chat);
-    const { quiet } = live;
+    if (!store.chats.get(id)?.messages.some((m) => m.queued)) return;
     const at = this.now();
+    let waiting: ChatMessage[] = [];
+    // Kept as given before they are typed in, so nothing that happens then (no
+    // answer, the engine stopping, a broken file) has them typed in twice.
+    await store.chats.update(id, (current) => {
+      waiting = current.messages.filter((m) => m.queued);
+      if (waiting.length === 0) return undefined;
+      const seqs = waiting.map((m) => m.seq);
+      return {
+        record: { ...current.record, awaiting: { seqs, at: at.toISOString() } },
+        messages: current.messages.map(({ queued, ...m }) => (queued ? { ...m, run: run.id } : m)),
+      };
+    });
+    if (waiting.length === 0) return;
+    const { quiet } = live;
     live.quiet = undefined;
     live.sentAt = at.getTime();
     this.setAgent(run, live, "working");
+    const still = (chat: StoredChat) => chat.record.awaiting?.at === at.toISOString();
     try {
       await runtime.send(run.terminal, typedMessages(waiting));
+      this.reported.delete(id);
     } catch (error) {
-      // They stay queued, and the next tick tries again.
+      this.reportOnce(id, error);
+      if (mayHaveHappened(error)) {
+        // They may be in the terminal: the person is told, unless the agent answered.
+        const why = error instanceof Error ? error.message : String(error);
+        await store.chats.update(id, (chat) =>
+          still(chat)
+            ? withNote(chat, { kind: "unconfirmed" }, run.id, this.now(), why)
+            : undefined,
+        );
+        return;
+      }
+      // They weren't typed in: they wait again, and the next tick tries again.
+      await store.chats.update(id, (chat) => (still(chat) ? requeued(chat) : undefined));
       live.quiet = quiet;
       live.sentAt = undefined;
       this.setAgent(run, live, "resting");
-      this.reportOnce(id, error);
-      return;
     }
-    this.reported.delete(id);
-    const seqs = waiting.map((m) => m.seq);
-    await store.chats.update(id, (current) => ({
-      record: {
-        ...current.record,
-        // An agent can answer before `send` returns.
-        ...(lastReply(current) === replied ? { awaiting: { seqs, at: at.toISOString() } } : {}),
-      },
-      messages: current.messages.map(({ queued, ...m }) =>
-        queued && !seqs.includes(m.seq)
-          ? { ...m, queued }
-          : seqs.includes(m.seq)
-            ? { ...m, run: run.id }
-            : m,
-      ),
-    }));
   }
 
   /** Tells in the chat how its current run ended, once. */
@@ -443,8 +527,9 @@ export class ChatService {
     const { store } = this.options;
     const chat = store.chats.get(id);
     const run = currentChatRun(store, id);
-    if (chat === undefined || run === undefined || isRunInProgress(run)) return;
+    if (run === undefined || isRunInProgress(run)) return;
     this.live.delete(run.id);
+    if (chat === undefined) return;
     if (chatWaits(store, run)) {
       if (chat.record.awaiting !== undefined) await store.chats.update(id, requeued);
       return;
@@ -466,33 +551,39 @@ export class ChatService {
   private async tend(id: string): Promise<void> {
     const { store } = this.options;
     if (!this.running) return;
+    const { chat, problem } = await store.chats.look(id);
     await this.check(id);
-    const chat = store.chats.get(id);
-    if (chat === undefined) return;
     const at = this.now().getTime();
     const run = openChatRun(store, id);
     if (run === undefined) {
+      if (chat === undefined) return;
       const last = chatLastMessageAt(chat.record, chat.messages);
       if (at - last >= chatKeepMs(store.global)) await store.chats.remove(id);
       return;
     }
+    // The person removed its files: it is deleted.
+    if (chat === undefined && problem === undefined) return this.endLater(id, "deleted");
     const live = isRunInProgress(run) ? this.liveOf(run) : undefined;
     // Nothing was seen to come of what was typed in: it rests as it did.
     if (live?.sentAt !== undefined && isResting(live.last) && at - live.sentAt >= CHAT_SETTLE_MS) {
-      await this.rests(run, live, at);
+      await this.rests(run, live, live.sentAt + CHAT_SETTLE_MS);
     }
     const quiet = live === undefined ? Date.parse(run.ended_at ?? run.started_at) : live.quiet;
-    const since = chatIdleSince(store.chats.get(id)?.messages ?? [], quiet);
+    // Without a file it can use, what is known is since when the agent rests.
+    const since = chatIdleSince(store.chats.get(id)?.messages ?? [], quiet, at);
     if (since !== undefined && at - since >= chatIdleTimeoutMs(store.global)) {
-      try {
-        await this.whileEnding(id, () => this.endNow(id, "idle"));
-      } catch (error) {
-        // Its node can't be reached: the next tick tries again.
-        this.reportOnce(id, error);
-      }
-      return;
+      return this.endLater(id, "idle");
     }
     await this.deliver(id);
+  }
+
+  /** Ends a chat for the engine, in its turn; while its node can't be reached, the next tick tries again. */
+  private async endLater(id: string, why: ChatEnd): Promise<void> {
+    try {
+      await this.whileEnding(id, () => this.endNow(id, why));
+    } catch (error) {
+      this.reportOnce(id, error);
+    }
   }
 
   /** Ends what keeps the chat open, and notes it; resolves with whether something did. */
@@ -531,23 +622,46 @@ export class ChatService {
 
   // ── Worktrees ───────────────────────────────────────────────────────────────
 
-  /** Removes the worktrees of ended chat runs, in the background; a failure is only logged. */
+  /**
+   * Removes the worktrees of ended chat runs, in the background, once no
+   * agent is left in them; a failure is only logged. While the node can't
+   * be reached, every tick tries again.
+   */
   private tidy(): void {
     const { store, runtime } = this.options;
     for (const run of store.runs()) {
       if (run.kind !== "chat" || isRunInProgress(run) || run.worktree === null) continue;
       if (run.cleaned_at !== undefined || this.tidied.has(run.id)) continue;
+      // Its agent may still come.
+      if (isStarting(store, run.id)) continue;
       this.tidied.add(run.id);
-      const work = removePlanWorktree(runtime, run.node, run.worktree)
+      const { worktree } = run;
+      const work = this.killLeft(run)
+        .then(() => removePlanWorktree(runtime, run.node, worktree))
         .then(async () => {
           const at = this.now().toISOString();
           await store.updateRun(run.id, (current) => ({ ...current, cleaned_at: at }));
         })
-        .catch((error: unknown) =>
-          this.onError(new Error(`run ${run.id}: couldn't remove its worktree: ${String(error)}`)),
-        )
+        .catch((error: unknown) => {
+          if (isUnreachable(error)) this.tidied.delete(run.id);
+          this.reportOnce(run.id, error, `run ${run.id}: couldn't remove its worktree`);
+        })
         .finally(() => this.tidying.delete(work));
       this.tidying.add(work);
+    }
+  }
+
+  /**
+   * Kills an agent an ended run still has: one whose task couldn't be
+   * delivered (§7.6), or that couldn't be killed as its start was called
+   * off. It is found by its label, since the run may not have its terminal,
+   * and an address may be another's by now.
+   */
+  private async killLeft(run: Run): Promise<void> {
+    const { runtime } = this.options;
+    for (const terminal of await runtime.list(run.node, { [RUN_LABEL]: run.id })) {
+      if (terminal.state !== "live") continue;
+      await killAgent(runtime, { ...run, terminal: terminal.address });
     }
   }
 
@@ -562,7 +676,9 @@ export class ChatService {
         agent: "working",
         worked: false,
         ready: false,
-        ...(awaiting !== undefined ? { sentAt: Date.parse(awaiting.at) } : {}),
+        ...(awaiting !== undefined
+          ? { sentAt: Math.min(Date.parse(awaiting.at), this.now().getTime()) }
+          : {}),
       };
       this.live.set(run.id, live);
     }
@@ -602,11 +718,11 @@ export class ChatService {
     }
   }
 
-  private reportOnce(id: string, error: unknown): void {
+  private reportOnce(id: string, error: unknown, what = `chat ${id}`): void {
     const message = error instanceof Error ? error.message : String(error);
     if (this.reported.get(id) === message) return;
     this.reported.set(id, message);
-    this.onError(new Error(`chat ${id}: ${message}`));
+    this.onError(new Error(`${what}: ${message}`));
   }
 
   private background(id: string, work: () => Promise<void>): void {
@@ -624,9 +740,11 @@ export class ChatService {
   }
 }
 
-/** The `seq` of the chat's last reply. */
-function lastReply(chat: StoredChat): number {
-  return chat.messages.findLast((m) => m.from === "agent")?.seq ?? 0;
+/** Whether something failed because its node couldn't be reached, so it may work later. */
+function isUnreachable(error: unknown): boolean {
+  if (error instanceof CheckoutError) return error.unreachable;
+  if (error instanceof RuntimeError) return error.kind !== "unknown_node";
+  return error instanceof RunActionError && error.code === "node_unavailable";
 }
 
 function chatEnded(id: string): ChatError {

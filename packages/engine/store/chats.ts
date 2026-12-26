@@ -3,11 +3,12 @@
  * chat) and `<id>.jsonl` (its messages, one per line), mode `0600` and never
  * in git: a chat is a conversation, not the project's state.
  *
- * An invalid file goes to the engine's status and is never written over
- * (§5.6): its chat isn't there until the person fixed or removed it, which
- * is looked at again whenever the chat is asked for.
+ * An invalid file goes to the engine's status and is never written over nor
+ * deleted (§5.6): its chat isn't there until the person fixed it. They may
+ * change, replace or remove the files at any time, so {@link Chats.look}
+ * reads those that changed again, and every write and delete looks first.
  */
-import { chmod, mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   CHAT_ID_PATTERN,
@@ -41,9 +42,22 @@ interface InvalidChat {
   problem: ChatProblem;
 }
 
+/** What {@link Chats.look} found: the chat, what is wrong with its files, or neither when they are gone. */
+export interface ChatLook {
+  chat?: StoredChat | undefined;
+  problem?: ChatProblem | undefined;
+}
+
+/** A chat's two files as last read or written: each one's identity, size and time. */
+interface Seen {
+  record: string;
+  messages: string;
+}
+
 export class Chats {
   private readonly loaded = new Map<string, StoredChat>();
   private readonly invalid = new Map<string, InvalidChat>();
+  private readonly seen = new Map<string, Seen>();
   /** Every write runs here, one at a time. */
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -68,7 +82,10 @@ export class Chats {
           return id !== name && CHAT_ID_PATTERN.test(id) ? [id] : [];
         }),
       );
-      for (const id of ids) await chats.read(project, id);
+      for (const id of ids) {
+        // A copy in another project's folder doesn't hide the chat itself.
+        if (!chats.loaded.has(id)) await chats.read(project, id);
+      }
     }
     return chats;
   }
@@ -76,6 +93,11 @@ export class Chats {
   /** The files that can't be used, and why. */
   problems(): ChatProblem[] {
     return [...this.invalid.values()].map((i) => i.problem);
+  }
+
+  /** Every chat's id, also of those that can't be read. */
+  ids(): string[] {
+    return [...this.loaded.keys(), ...this.invalid.keys()];
   }
 
   /** Every chat that could be read. */
@@ -94,18 +116,22 @@ export class Chats {
       );
   }
 
+  /** The chat as last read; {@link look} reads what changed on disk first. */
   get(id: string): StoredChat | undefined {
     return this.loaded.get(id);
   }
 
-  /** What is wrong with a chat's file, reading it again first: the person may have fixed it. */
-  async problemOf(id: string): Promise<ChatProblem | undefined> {
-    const known = this.invalid.get(id);
-    if (known === undefined) return undefined;
-    await this.serial(async () => {
-      if (this.invalid.has(id)) await this.read(known.project, id);
-    });
+  /** What is wrong with the chat's files, as last read. */
+  problemOf(id: string): ChatProblem | undefined {
     return this.invalid.get(id)?.problem;
+  }
+
+  /** The chat as its files are now: the person may have fixed, broken, replaced or removed them. */
+  look(id: string): Promise<ChatLook> {
+    return this.serial(async () => {
+      await this.refresh(id);
+      return { chat: this.loaded.get(id), problem: this.problemOf(id) };
+    });
   }
 
   /** Whether a chat has the id, also one that can't be read. */
@@ -122,13 +148,15 @@ export class Chats {
 
   /**
    * Changes a chat in one turn: `change` gets it as it is and returns what
-   * changes, or `undefined` to leave it. `undefined` when there is no such chat.
+   * changes, or `undefined` to leave it. `undefined` when there is no such
+   * chat, or its files can't be used (any more).
    */
   update(
     id: string,
     change: (chat: StoredChat) => Partial<StoredChat> | undefined,
   ): Promise<StoredChat | undefined> {
     return this.serial(async () => {
+      await this.refresh(id);
       const current = this.loaded.get(id);
       if (current === undefined) return undefined;
       const next = change(current);
@@ -137,17 +165,23 @@ export class Chats {
     });
   }
 
-  /** Deletes a chat's files; its messages first, so none stay behind without their chat. */
-  remove(id: string): Promise<void> {
+  /**
+   * Deletes a chat's files; its messages first, so none stay behind without
+   * their chat. Files that can't be used are the person's to fix or remove:
+   * they stay, both of them, and what is wrong with them is returned.
+   */
+  remove(id: string): Promise<ChatProblem | undefined> {
     return this.serial(async () => {
-      const project = this.loaded.get(id)?.record.project ?? this.invalid.get(id)?.project;
-      if (project === undefined) return;
+      await this.refresh(id);
+      const project = this.loaded.get(id)?.record.project;
+      if (project === undefined) return this.problemOf(id);
       const [record, messages] = this.paths(project, id);
       await rm(messages, { force: true });
       await rm(record, { force: true });
       this.loaded.delete(id);
-      this.invalid.delete(id);
+      this.seen.delete(id);
       this.onChange(project, id);
+      return undefined;
     });
   }
 
@@ -175,16 +209,62 @@ export class Chats {
     await writeFileAtomic(recordPath, `${JSON.stringify(record, null, 2)}\n`, CHAT_FILE_MODE);
     const stored = { record, messages };
     this.loaded.set(record.id, stored);
+    const before = this.seen.get(record.id);
+    this.seen.set(record.id, {
+      record: await identity(recordPath),
+      // Not written, so a change of it since the last look isn't missed.
+      messages: withMessages || !before ? await identity(messagesPath) : before.messages,
+    });
     this.onChange(record.project, record.id);
     return stored;
   }
 
-  /** Reads one chat's files into {@link loaded}, or notes what is wrong with them. */
+  /** Reads a chat's files again if they changed, or were invalid; finds one put (back) by hand. */
+  private async refresh(id: string): Promise<void> {
+    if (!CHAT_ID_PATTERN.test(id)) return;
+    const loaded = this.loaded.get(id);
+    const invalid = this.invalid.get(id);
+    const known = loaded?.record.project ?? invalid?.project;
+    if (known !== undefined) {
+      if (loaded !== undefined) {
+        const [record, messages] = await Promise.all(this.paths(known, id).map(identity));
+        const seen = this.seen.get(id);
+        if (seen?.record === record && seen?.messages === messages) return;
+      }
+      await this.read(known, id);
+    }
+    if (!this.has(id)) {
+      for (const project of await names(this.root)) {
+        if (!ID_PATTERN.test(project) || project === known) continue;
+        const files = await Promise.all(this.paths(project, id).map(identity));
+        if (files.every((file) => file === NO_FILE)) continue;
+        await this.read(project, id);
+        if (this.loaded.has(id)) break;
+      }
+    }
+    if (
+      this.loaded.get(id) !== loaded ||
+      this.invalid.get(id)?.problem.message !== invalid?.problem.message
+    ) {
+      const project = this.loaded.get(id)?.record.project ?? this.invalid.get(id)?.project;
+      this.onChange((known ?? project) as string, id);
+    }
+  }
+
+  /**
+   * Reads one chat's files into {@link loaded}, or notes what is wrong with
+   * them; without files there it is in neither.
+   */
   private async read(project: string, id: string): Promise<void> {
     const [recordPath, messagesPath] = this.paths(project, id);
+    // Taken before reading: a change meanwhile is read at the next look.
+    this.seen.set(id, {
+      record: await identity(recordPath),
+      messages: await identity(messagesPath),
+    });
+    this.loaded.delete(id);
     this.invalid.delete(id);
     const fail = (file: string, message: string) => {
-      this.loaded.delete(id);
       this.invalid.set(id, { project, problem: { path: `${project}/${file}`, message } });
     };
     let text: string | undefined;
@@ -252,6 +332,19 @@ function parse<T>(
   const issue = parsed.error.issues[0];
   const field = issue?.path.map(String).join(".");
   return { ok: false, message: `${field ? `${field}: ` : ""}${issue?.message ?? "not a chat"}` };
+}
+
+const NO_FILE = "none";
+
+/** What tells a file from the one that was there before: its inode, size and time; {@link NO_FILE} without one. */
+async function identity(path: string): Promise<string> {
+  try {
+    const { ino, size, mtimeNs } = await stat(path, { bigint: true });
+    return `${ino} ${size} ${mtimeNs}`;
+  } catch (error) {
+    // Anything else is told when it is read.
+    return isNotFound(error) ? NO_FILE : `? ${(error as NodeJS.ErrnoException).code}`;
+  }
 }
 
 /** A file's text, making it readable by the engine's user only; `undefined` when it is missing. */

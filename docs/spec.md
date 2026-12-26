@@ -5031,6 +5031,15 @@ sequenceDiagram
   runtime's `send` when the agent rests (`idle` or `done`, §7.8). Messages
   that arrive while the agent works wait, `queued`, and are delivered
   together, in order, when it rests next.
+- A message is **typed in at most once** in a run. When herdr-core says it
+  wasn't typed in (the node can't be reached, the agent is blocked), it
+  stays `queued` and is tried again. When no answer comes (`send` timed out,
+  or herdr-core went away meanwhile), the text may be in the terminal: it
+  counts as delivered and isn't typed again, and an engine note says that it
+  isn't known whether the message arrived, so the person looks in the
+  terminal or sends it again. The same holds for one being typed in as the
+  engine stops: if the agent does nothing about it, the note that it
+  answered nothing says so.
 - The agent answers with `board chat reply` (`POST /v1/chats/:id/replies`,
   run token), once or several times per message. Only these replies reach
   the chat: what the agent prints in its terminal doesn't. A turn that ends
@@ -5077,8 +5086,12 @@ The run's terminal has the labels `board.run`, `board.project` and
 empty and `BOARD_CHAT` holds the chat's id. The task is the `chat` template
 (§12.3), delivered as the profile says (§7.6); the person's messages always
 come by `send`, so a chat's harness must take typed input, as every
-interactive agent does. The worktree is removed when the run ends (a failure
-is only logged).
+interactive agent does. A task that can't be delivered (`task = "send"`)
+fails the run, which the chat says with why. The worktree is removed when
+the run ends (a failure is only logged), after the engine has killed any
+agent the run still has there: one that never got its task, or that couldn't
+be killed when its start was called off. While the node can't be reached,
+the engine keeps trying both.
 
 **One chat at a time.** A project has at most one **open** chat, one that
 hasn't ended (below): its run is unfinished, or its hand-off waits for an
@@ -5109,8 +5122,20 @@ The engine then kills the agent; the run becomes `stopped` and records why
 still starting, without a terminal yet, starts no agent: the run is
 `cancelled`, with `ended` too. When the agent can't be killed because its
 node can't be reached, End chat is refused (503 `node_unavailable`) and the
-chat stays open; the idle timeout tries again. Its token is revoked, as for any
-ended run. A chat run raises no `agent_stopped` item, since resting is its
+chat stays open; the idle timeout tries again. An open chat is known by its
+run, so all this holds **whatever happened to its files** (History, below),
+also after an engine restart:
+- With an **invalid** file, End chat ends it, and so does the idle timeout,
+  counted from when its agent came to rest, since the messages can't be read.
+  Neither writes nor deletes the file. The project's list of chats has the
+  chat while it is open, with what is wrong (`problem`), so it can be found
+  and ended. Deleting it, and everything else, is refused (409
+  `invalid_file`) and changes nothing.
+- When its files are **gone** (the person removed them), the chat is deleted:
+  the engine ends its run (`ended: deleted`) within seconds, or at once when
+  a chat of the project is opened or reopened.
+
+The ended run's token is revoked, as for any run. A chat run raises no `agent_stopped` item, since resting is its
 normal state: a resting chat run stays `working`, no stop grace applies
 and a draft doesn't make it `submitted` (§7.8). A chat run whose terminal exits
 by itself, or that can't start, is `failed` with its `error`, shown in the
@@ -5129,17 +5154,22 @@ has ended), and its **messages**, each with a
 `engine`), the `text`, the run it was sent to or by, `queued` until a
 person's message is delivered (and again when its run failed or reached a
 usage limit before the agent replied, below), and for the engine's notes what they are
-about (a draft the chat submitted, the agent resting without a reply, the
-run blocked, ended, failed or handed off).
+about (a draft the chat submitted, the agent resting without a reply, a
+message that may not have arrived, the run blocked, ended, failed or handed
+off).
 - Chats are kept in `runtime/chats/<project>/<id>.json` (the chat) and
   `<id>.jsonl` (its messages, one per line), written with mode `0600`, **not
   in the data folder's git**: a chat is a conversation, not the project's
   state, and what the person types into one (a pasted log, a token by
   mistake) shouldn't stay in a history that can't forget. What a chat
   produces that matters, its drafts and the tickets accepted from them, is
-  committed as any draft and ticket is (§5.6). An invalid chat file is
-  reported and never written over (§5.6); its chat can't be opened until
-  the person fixes or removes it.
+  committed as any draft and ticket is (§5.6). The person may
+  change, replace or remove these files at any time: the engine reads one
+  that changed again before it writes or deletes it. An invalid chat file is
+  reported and never written over or deleted (§5.6), nor is the other file
+  of its chat; the chat can't be opened until the person fixes the file, and
+  removing both files deletes it. Without its `.jsonl` a chat has no
+  messages.
 - An ended chat is kept for `[chat] keep` (default 30 days, §12.1) after
   its last message, then deleted. The person can delete a chat sooner
   (`DELETE /v1/chats/:id`), which ends it first if it is open. Drafts it

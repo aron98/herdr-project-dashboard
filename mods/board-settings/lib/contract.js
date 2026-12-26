@@ -215,7 +215,7 @@
  */
 
 /**
- * @typedef {{ kind: "draft"; draft: string } | { kind: "no_reply" } | { kind: "blocked" } | { kind: "ended"; ended: ChatEnd } | { kind: "failed" } | { kind: "handed_off"; from: string }} ChatNote
+ * @typedef {{ kind: "draft"; draft: string } | { kind: "no_reply" } | { kind: "unconfirmed" } | { kind: "blocked" } | { kind: "ended"; ended: ChatEnd } | { kind: "failed" } | { kind: "handed_off"; from: string }} ChatNote
  */
 
 /**
@@ -1908,6 +1908,7 @@ export const INTEGRATE_MODES = deepFreeze([
   "merge",
   "none"
 ]);
+export const INVALID_CHAT_TITLE = "Unreadable chat";
 export const KEY_PREFIX_PATTERN = /^[A-Z][A-Z0-9]*$/;
 export const LIMIT_READ_LINES = 50;
 export const LIMIT_REASONS = deepFreeze([

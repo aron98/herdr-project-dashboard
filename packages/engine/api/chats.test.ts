@@ -4,7 +4,7 @@
  * wired as the engine does, and a clock the tests move.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   type ChatDetail,
@@ -412,14 +412,61 @@ describe("messages", () => {
   test("one that can't be typed in stays queued and is tried again", async () => {
     await open();
     const c = await openChat("Hi");
-    runtime.failNext("send", new RuntimeError("timeout", "no answer"));
+    runtime.failNext("send", new RuntimeError("unavailable", "no route"));
     c.agent.status("idle");
     await settle();
     expect(await said(c.id)).toEqual(["person: Hi …"]);
-    expect(errors.join()).toContain("no answer");
+    expect((await detail(c.id)).chat.agent).toBe("resting");
+    expect(errors.join()).toContain("no route");
     chats.tick();
     await settle();
     expect(await said(c.id)).toEqual(["person: Hi"]);
+  });
+
+  test.each([
+    ["a timeout", new RuntimeError("timeout", "no answer")],
+    ["herdr-core going away", new RuntimeError("unavailable", "no answer", undefined, true)],
+  ])("after %s it isn't typed in twice, also after a restart: a note says so", async (_, error) => {
+    await open();
+    const c = await openChat("Hi");
+    // It was typed in, but the answer never came.
+    const send = runtime.send.bind(runtime);
+    runtime.send = async (...args) => {
+      await send(...args);
+      throw error;
+    };
+    c.agent.status("idle");
+    await settle();
+    runtime.send = send;
+    expect(await said(c.id)).toEqual(["person: Hi", "(unconfirmed)"]);
+    expect((await detail(c.id)).messages.at(-1)?.text).toContain("(no answer)");
+    chats.tick();
+    await settle();
+    const global = store.global as GlobalConfig;
+    await close();
+    await engine(global, runtime);
+    await settle();
+    later(31_000);
+    chats.tick();
+    await settle();
+    expect(c.agent.sent).toEqual(["Message 1 from the person:\nHi"]);
+    expect(await said(c.id)).toEqual(["person: Hi", "(unconfirmed)", "(no_reply)"]);
+    // The next one is typed in, alone.
+    await ok("POST", `/v1/chats/${c.id}/messages`, { text: "Again" });
+    await settle();
+    expect(c.agent.sent.slice(1)).toEqual(["Message 4 from the person:\nAgain"]);
+  });
+
+  test("a send without an answer that the agent replied to needs no note", async () => {
+    await open();
+    const c = await openChat("Hi");
+    runtime.send = async () => {
+      await reply(c, "Hello");
+      throw new RuntimeError("timeout", "no answer");
+    };
+    c.agent.status("idle");
+    await settle();
+    expect(await said(c.id)).toEqual(["person: Hi", "agent: Hello"]);
   });
 
   test("a blocked agent gets none, is noted once and shows in the inbox", async () => {
@@ -574,6 +621,279 @@ describe("ending", () => {
       ]);
     }
     expect(c.agent.live).toBe(true);
+  });
+});
+
+describe("a chat whose files the person changed", () => {
+  type Files = Record<"json" | "jsonl", string | null>;
+  const LATER = "2099-01-01T00:00:00.000Z";
+  const line = (at: string) =>
+    `${JSON.stringify({ seq: 7, at, from: "person", text: "By hand", run: null })}\n`;
+  const byHand = (id: string, more: object = {}) =>
+    JSON.stringify({
+      id,
+      project: "dash",
+      title: "By hand",
+      created: LATER,
+      updated: LATER,
+      ...more,
+    });
+  /** What becomes of the two files (`null`: removed; left out: as it was), and what the chat is then. */
+  const CASES: Record<string, [(id: string) => Partial<Files>, "usable" | "invalid" | "gone"]> = {
+    "record invalid": [() => ({ json: "{" }), "invalid"],
+    "messages invalid": [() => ({ jsonl: "not json\n" }), "invalid"],
+    "both invalid": [() => ({ json: "", jsonl: "{}\n" }), "invalid"],
+    "record removed": [() => ({ json: null }), "invalid"],
+    "record removed, messages invalid": [() => ({ json: null, jsonl: "x" }), "invalid"],
+    "messages removed, record invalid": [() => ({ json: "[]", jsonl: null }), "invalid"],
+    "messages removed": [() => ({ jsonl: null }), "usable"],
+    "both removed": [() => ({ json: null, jsonl: null }), "gone"],
+    "record replaced": [(id) => ({ json: byHand(id) }), "usable"],
+    "record replaced by another chat's": [() => ({ json: byHand("c_ffffffffffff") }), "invalid"],
+    "record replaced by another project's": [
+      (id) => ({ json: byHand(id, { project: "other" }) }),
+      "invalid",
+    ],
+    "messages replaced": [() => ({ jsonl: line(LATER) }), "usable"],
+    "both replaced": [
+      (id) => ({
+        json: byHand(id, { awaiting: { seqs: [7], at: LATER }, closed: "r_other" }),
+        jsonl: line(LATER),
+      }),
+      "usable",
+    ],
+  };
+  const rows = Object.keys(CASES).flatMap((what) =>
+    [false, true].map((restarted) => [what, restarted ? "after a restart" : "at once"] as const),
+  );
+
+  const folder = () => join(dir, "runtime/chats/dash");
+  const files = async (): Promise<Record<string, string>> => {
+    const names = (await readdir(folder())).sort();
+    return Object.fromEntries(
+      await Promise.all(names.map(async (n) => [n, await readFile(join(folder(), n), "utf8")])),
+    );
+  };
+
+  /** An open chat whose agent rests, then its files changed, and maybe the engine restarted. */
+  async function changed(what: string, when: string) {
+    await open({ chat: { idle_timeout: "10m" } });
+    const c = await openChat("Hi");
+    c.agent.status("idle");
+    await settle();
+    await turn(c.agent, () => reply(c, "Hello"));
+    const [change, is] = CASES[what] as (typeof CASES)[string];
+    for (const [ext, text] of Object.entries(change(c.id))) {
+      const path = join(folder(), `${c.id}.${ext}`);
+      if (text === null) await rm(path);
+      else await writeFile(path, text as string);
+    }
+    const before = await files();
+    if (when === "after a restart") {
+      const global = store.global as GlobalConfig;
+      await close();
+      await engine(global, runtime);
+      await settle();
+    }
+    return { ...c, is, before };
+  }
+  type Changed = Awaited<ReturnType<typeof changed>>;
+
+  /** The agent is gone, the run has ended and the project takes a new chat; the person's file stays. */
+  async function over(c: Changed, ended: Run["ended"], filesKept = c.is === "invalid") {
+    await settle();
+    expect(c.agent.live).toBe(false);
+    expect(store.run(c.run.id)).toMatchObject({ state: "stopped", ended: ended as string });
+    expect(store.runOfToken(c.token)).toBeUndefined();
+    if (filesKept) expect(await files()).toEqual(c.before);
+    expect((await request("POST", "/v1/projects/dash/chats", {})).status).toBe(201);
+  }
+  const end = (c: Changed) => request("POST", `/v1/chats/${c.id}/end`);
+  /** A chat the person removed is ended by the engine, which may come first. */
+  const mayBeGone = (c: Changed, status: number) => {
+    if (c.is === "gone") expect([200, 404]).toContain(status);
+    else expect(status).toBe(200);
+  };
+  const endedAs = (c: Changed, why: Run["ended"]) =>
+    c.is === "gone" ? (store.run(c.run.id)?.ended ?? "deleted") : why;
+
+  test.each(rows)("%s, %s: End chat ends it", async (what, when) => {
+    const c = await changed(what, when);
+    mayBeGone(c, (await end(c)).status);
+    await over(c, endedAs(c, "person"));
+  });
+
+  test.each(rows)(
+    "%s, %s: delete deletes it, or is refused and changes nothing",
+    async (what, when) => {
+      const c = await changed(what, when);
+      const { status, code } = await request("DELETE", `/v1/chats/${c.id}`);
+      if (c.is !== "invalid") {
+        mayBeGone(c, status);
+        expect(await files()).toEqual({});
+        return over(c, "deleted");
+      }
+      expect([status, code]).toEqual([409, "invalid_file"]);
+      expect(await files()).toEqual(c.before);
+      expect(c.agent.live).toBe(true);
+      expect((await end(c)).status).toBe(200);
+      await over(c, "person");
+    },
+  );
+
+  test.each(rows)("%s, %s: another chat opens, or is told which to end", async (what, when) => {
+    const c = await changed(what, when);
+    const another = await request("POST", "/v1/projects/dash/chats", {});
+    if (c.is === "gone") {
+      expect(another.status).toBe(201);
+      await settle();
+      expect(c.agent.live).toBe(false);
+      expect(store.run(c.run.id)).toMatchObject({ state: "stopped", ended: "deleted" });
+      return;
+    }
+    expect([another.code, another.json.error?.details?.chat]).toEqual(["chat_open", c.id]);
+    // The person finds it in the list, and ends it.
+    const { chats: listed } = await ok<{ chats: ChatView[] }>("GET", "/v1/projects/dash/chats");
+    expect(listed).toMatchObject([{ id: c.id, open: true }]);
+    expect(listed[0]?.problem !== undefined).toBe(c.is === "invalid");
+    expect((await end(c)).status).toBe(200);
+    await over(c, "person");
+  });
+
+  test.each(rows)(
+    "%s, %s: cancelling its run is refused, and End chat still works",
+    async (what, when) => {
+      const c = await changed(what, when);
+      expect((await request("POST", `/v1/runs/${c.run.id}/cancel`)).code).toBe("chat_run");
+      mayBeGone(c, (await end(c)).status);
+      await over(c, endedAs(c, "person"));
+    },
+  );
+
+  test.each(rows)("%s, %s: the idle timeout ends it", async (what, when) => {
+    const c = await changed(what, when);
+    later(9 * MINUTE);
+    chats.tick();
+    await settle();
+    expect(c.agent.live).toBe(c.is !== "gone");
+    later(2 * MINUTE);
+    chats.tick();
+    await settle();
+    await over(c, c.is === "gone" ? "deleted" : "idle");
+  });
+
+  test("one whose hand-off waits ends too", async () => {
+    for (const [text, ended] of [
+      ["{", "idle"],
+      [null, "deleted"],
+    ] as const) {
+      await open({ chat: { idle_timeout: "10m" } });
+      const c = await openChat("Hi");
+      const resets = new Date(clock.getTime() + 60 * MINUTE).toISOString();
+      await store.updateRun(c.run.id, (run) => ({
+        ...run,
+        state: "stopped",
+        ended_at: clock.toISOString(),
+        limit: { account: "company", reason: "session" as const, until: resets },
+      }));
+      await settle();
+      expect((await detail(c.id)).chat.open).toBe(true);
+      if (text === null) {
+        await rm(join(folder(), `${c.id}.json`));
+        await rm(join(folder(), `${c.id}.jsonl`));
+      } else await writeFile(join(folder(), `${c.id}.json`), text);
+      later(11 * MINUTE);
+      chats.tick();
+      await settle();
+      expect(store.run(c.run.id)).toMatchObject({ state: "stopped", ended });
+      expect((await request("POST", "/v1/projects/dash/chats", {})).status).toBe(201);
+      await close();
+      await removeDir(dir);
+      dir = "";
+    }
+  });
+
+  test("a fixed file tells how the chat ended, and has nothing typed in twice", async () => {
+    const c = await changed("messages invalid", "at once");
+    expect((await end(c)).status).toBe(200);
+    await writeFile(join(folder(), `${c.id}.jsonl`), line(START.toISOString()));
+    chats.tick();
+    await settle();
+    expect(await said(c.id)).toEqual(["person: By hand", "(ended)"]);
+    expect(c.agent.sent).toHaveLength(1);
+  });
+});
+
+describe("an agent an ended run still has", () => {
+  const TYPED = { agents: { chat: { argv: ["fake-chat"], task: "send" as const } } };
+  /** The kills and the removals of the run's worktree, in order. */
+  const cleaning = (run: Run) =>
+    runtime.calls.flatMap((call) =>
+      call.op === "kill"
+        ? ["kill"]
+        : call.op === "exec" && call.argv.at(-1) === run.worktree
+          ? ["remove"]
+          : [],
+    );
+
+  test("a task that can't be typed in: it is killed before its worktree goes, and the chat says why", async () => {
+    await open(TYPED);
+    const c = await openChat("Hi");
+    runtime.failNext("send", new RuntimeError("timeout", "no answer"));
+    c.agent.status("idle");
+    await settle();
+    expect(c.agent.live).toBe(false);
+    expect(cleaning(store.run(c.run.id) as Run)).toEqual(["kill", "remove"]);
+    expect(store.run(c.run.id)).toMatchObject({ state: "failed" });
+    expect(await said(c.id)).toEqual(["person: Hi …", "(failed)"]);
+    expect((await detail(c.id)).messages.at(-1)?.text).toContain(
+      "the task wasn't delivered: no answer",
+    );
+    expect((await detail(c.id)).chat.open).toBe(false);
+  });
+
+  test("while its node can't be reached, the worktree stays and it is tried again", async () => {
+    await open(TYPED);
+    const c = await openChat();
+    runtime.failNext("send", new RuntimeError("unavailable", "no route"));
+    const kill = runtime.kill.bind(runtime);
+    let tries = 0;
+    runtime.kill = async () => {
+      tries++;
+      throw new RuntimeError("unavailable", "no route");
+    };
+    c.agent.status("idle");
+    await settle();
+    expect(store.run(c.run.id)).toMatchObject({ state: "failed" });
+    expect(tries).toBeGreaterThan(0);
+    expect(cleaning(store.run(c.run.id) as Run)).toEqual([]);
+    expect(c.agent.live).toBe(true);
+    runtime.kill = kill;
+    chats.tick();
+    await settle();
+    expect(c.agent.live).toBe(false);
+    expect(cleaning(store.run(c.run.id) as Run)).toEqual(["kill", "remove"]);
+    expect(store.run(c.run.id)?.cleaned_at).toBeDefined();
+  });
+
+  test("ended as its terminal starts, and not killed then: it is later", async () => {
+    await open();
+    const start = runtime.start.bind(runtime);
+    runtime.start = async (...args) => {
+      const terminal = await start(...args);
+      await ok("POST", `/v1/chats/${store.chats.all()[0]?.record.id}/end`);
+      // The worktree isn't removed while the start is under way.
+      await chats.idle();
+      expect(cleaning(store.runs()[0] as Run)).toEqual([]);
+      return terminal;
+    };
+    runtime.failNext("kill", new RuntimeError("unavailable", "no route"));
+    const { chat } = await ok<{ chat: ChatView }>("POST", "/v1/projects/dash/chats");
+    chats.tick();
+    await settle();
+    expect(chat.open).toBe(false);
+    expect(runtime.allTerminals().map((t) => t.live)).toEqual([false]);
+    expect(cleaning(store.runs()[0] as Run)).toEqual(["kill", "kill", "remove"]);
   });
 });
 

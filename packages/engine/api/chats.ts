@@ -9,7 +9,6 @@
  *   is the agent's answer (`board chat reply`).
  */
 
-import { relative } from "node:path";
 import {
   CHAT_MESSAGE_MAX,
   CHAT_REPLY_MAX,
@@ -17,7 +16,7 @@ import {
   ChatTitleSchema,
 } from "@herdr-board/core";
 import { RunActionError } from "../dispatch/actions.ts";
-import { ChatError } from "../dispatch/chat.ts";
+import { ChatError, invalidChat } from "../dispatch/chat.ts";
 import type { ChatService } from "../dispatch/chats.ts";
 import { PlanError } from "../dispatch/plan.ts";
 import type { StoredChat } from "../store/chats.ts";
@@ -28,6 +27,7 @@ import type { ApiContext } from "./server.ts";
 const CHAT_STATUS: Record<ChatError["code"] | PlanError["code"], number> = {
   chat_open: 409,
   chat_ended: 409,
+  invalid_file: 409,
   unknown_chat: 404,
   node_unavailable: 503,
   at_capacity: 409,
@@ -44,17 +44,14 @@ export function chatRoutes(router: Router, context: ApiContext): void {
 
   /** The chat; one whose file is invalid is a 409 `invalid_file` that says what is wrong (§5.6). */
   const chatOr404 = async (id: string | undefined): Promise<StoredChat> => {
-    const problem = id === undefined ? undefined : await store.chats.problemOf(id);
-    if (problem !== undefined) {
-      const path = `${relative(store.dataDir, store.folder.chats)}/${problem.path}`;
-      throw new ApiError(409, "invalid_file", `${path}: ${problem.message}; fix or remove it`, {
-        path,
-      });
-    }
-    const chat = id === undefined ? undefined : store.chats.get(id);
+    const { chat, problem } = id === undefined ? {} : await store.chats.look(id);
+    if (id !== undefined && problem !== undefined) throw refused(invalidChat(store, id, problem));
     if (!chat) throw notFound(`unknown chat: ${id}`, { chat: id });
     return chat;
   };
+
+  const refused = (error: ChatError | PlanError) =>
+    new ApiError(CHAT_STATUS[error.code], error.code, error.message, error.details);
 
   /** The person's action on chats, once the runs left from before are reconciled (§7.8). */
   const acting = async <T>(action: () => Promise<T>): Promise<T> => {
@@ -63,7 +60,7 @@ export function chatRoutes(router: Router, context: ApiContext): void {
       return await action();
     } catch (error) {
       if (error instanceof ChatError || error instanceof PlanError) {
-        throw new ApiError(CHAT_STATUS[error.code], error.code, error.message, error.details);
+        throw refused(error);
       }
       if (error instanceof RunActionError) {
         const status = error.code === "node_unavailable" ? 503 : 409;
@@ -73,11 +70,10 @@ export function chatRoutes(router: Router, context: ApiContext): void {
     }
   };
 
-  router.get("/v1/projects/:slug/chats", ({ params }) => {
+  router.get("/v1/projects/:slug/chats", async ({ params }) => {
     const project = store.project(params.slug as string);
     if (!project) throw notFound(`unknown project: ${params.slug}`, { project: params.slug });
-    const chats = service();
-    return json({ chats: store.chats.list(project.slug).map((chat) => chats.view(chat)) });
+    return json({ chats: await service().list(project.slug) });
   });
 
   router.post("/v1/projects/:slug/chats", async ({ params, request, keepOpen }) => {
@@ -118,10 +114,10 @@ export function chatRoutes(router: Router, context: ApiContext): void {
   });
 
   router.delete("/v1/chats/:id", async ({ params }) => {
-    const { record } = await chatOr404(params.id);
+    const id = params.id as string;
     const chats = service();
-    await acting(() => chats.delete(record.id));
-    return json({ id: record.id, deleted: true });
+    await acting(() => chats.delete(id));
+    return json({ id, deleted: true });
   });
 
   router.post("/v1/chats/:id/messages", async ({ params, request }) => {
@@ -133,10 +129,10 @@ export function chatRoutes(router: Router, context: ApiContext): void {
     return json({ chat: chats.view(chat), message: chat.messages.at(-1) }, 201);
   });
 
+  // Also for a chat whose files are invalid or gone: its run is what ends.
   router.post("/v1/chats/:id/end", async ({ params }) => {
-    const { record } = await chatOr404(params.id);
     const chats = service();
-    return json({ chat: await acting(() => chats.end(record.id)) });
+    return json({ chat: await acting(() => chats.end(params.id as string)) });
   });
 
   router.post("/v1/chats/:id/reopen", async ({ params, keepOpen }) => {

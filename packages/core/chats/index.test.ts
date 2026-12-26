@@ -84,6 +84,7 @@ test("the engine's notes say what to do", () => {
   expect(chatNoteText({ kind: "ended", ended: "idle" })).toContain("nobody wrote");
   expect(chatNoteText({ kind: "ended", ended: "person" })).toContain("was ended");
   expect(chatNoteText({ kind: "failed" }, "no clone")).toContain("failed: no clone.");
+  expect(chatNoteText({ kind: "unconfirmed" }, "no answer")).toContain("(no answer). It isn't");
   expect(chatNoteText({ kind: "handed_off", from: "r_1" }, "spare")).toContain("account spare");
 });
 
@@ -102,11 +103,14 @@ describe("times", () => {
       about: { kind: "no_reply" },
       at: "2026-12-01T13:00:00Z",
     });
-    expect(chatIdleSince([message(1, "Hi"), note], at - 1)).toBe(at);
-    expect(chatIdleSince([message(1, "Hi")], at + 5)).toBe(at + 5);
-    expect(chatIdleSince([], at)).toBe(at);
-    expect(chatIdleSince([message(1, "Hi")], undefined)).toBeUndefined();
-    expect(chatIdleSince([message(1, "Hi", { queued: true })], at)).toBeUndefined();
+    expect(chatIdleSince([message(1, "Hi"), note], at - 1, at + 10)).toBe(at);
+    expect(chatIdleSince([message(1, "Hi")], at + 5, at + 10)).toBe(at + 5);
+    expect(chatIdleSince([], at, at + 10)).toBe(at);
+    // One dated in the future, by hand, doesn't keep it open.
+    const future = message(2, "Hi", { at: "2099-01-01T00:00:00Z" });
+    expect(chatIdleSince([message(1, "Hi"), future], at - 1, at + 10)).toBe(at);
+    expect(chatIdleSince([message(1, "Hi")], undefined, at + 10)).toBeUndefined();
+    expect(chatIdleSince([message(1, "Hi", { queued: true })], at, at + 10)).toBeUndefined();
   });
 
   test("kept from its last message, or since it was created", () => {

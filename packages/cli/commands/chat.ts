@@ -52,7 +52,7 @@ async function chatList(argv: readonly string[], context: CliContext): Promise<n
     c.id,
     c.open ? (c.agent ?? "waits") : "ended",
     c.updated,
-    plain(c.title),
+    plain(c.problem === undefined ? c.title : `${c.title} (${c.problem})`),
   ]);
   print(
     context,
