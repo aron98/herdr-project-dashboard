@@ -1965,7 +1965,7 @@ function pageTitle(page, projects) {
 
 /** @param {string} name */
 function isBuiltinName(name) {
-  return ["implementer", "reviewer", "planner"].includes(name);
+  return ["implementer", "reviewer", "planner", "chat"].includes(name);
 }
 
 /** A field's label: its path without the node's, profile's, account's or permission set's part. */

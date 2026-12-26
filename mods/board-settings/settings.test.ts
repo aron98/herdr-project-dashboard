@@ -391,7 +391,13 @@ describe("where a value comes from", () => {
   test("profiles: built-in, global or the project's own; override and remove the override", () => {
     const global = { agents: { coder: { argv: ["codex"], sandbox: "omac" } } };
     let editor = createEditor("project", view({}));
-    expect(profileNames(editor, global)).toEqual(["implementer", "reviewer", "planner", "coder"]);
+    expect(profileNames(editor, global)).toEqual([
+      "implementer",
+      "reviewer",
+      "planner",
+      "chat",
+      "coder",
+    ]);
     expect(profileOf(editor, "coder", global)).toEqual({
       profile: { argv: ["codex"], sandbox: "omac" },
       source: "global",

@@ -686,7 +686,7 @@ describe("an elevation item's keys (§7.12)", () => {
   test("a set that refused a restart is approved with a; r then restarts with it, once", async () => {
     const omac = { argv: ["claude"], sandbox: "omac" as const };
     store.setGlobal({
-      agents: { implementer: omac, reviewer: omac, planner: omac },
+      agents: { implementer: omac, reviewer: omac, planner: omac, chat: omac },
       permissions: { mail: { skills: ["mail"] } },
     });
     await store.updateRun("r_11", (r) => ({

@@ -17,7 +17,12 @@ import {
 describe("the forms from the schema", () => {
   test("the global settings by section, profiles and nodes apart", () => {
     const groups = fieldGroups(SETTINGS, "global");
-    expect(groups.map((g) => g.title)).toEqual(["Engine", "Review", "Inbox weights"]);
+    expect(groups.map((g) => g.title)).toEqual([
+      "Engine",
+      "Project chat",
+      "Review",
+      "Inbox weights",
+    ]);
     const engine = groups[0]?.fields.map((f) => f.setting) ?? [];
     expect(engine).toContain("max_agents");
     expect(engine).toContain("bind");

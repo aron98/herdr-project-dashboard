@@ -154,7 +154,7 @@ export function updateDetails(item) {
  * (§3.1): the earliest reset, and what waits, each ticket to open and a
  * planning run to cancel. Null for any other item.
  *
- * @param {{ kind: InboxKind; until?: string | undefined; waiting?: InboxItem["waiting"] | undefined }} item
+ * @param {{ kind: InboxKind; until?: string | undefined; waiting?: Parameters<typeof waitLines>[0]["waiting"] }} item
  * @param {Date} now
  */
 export function accountWaits(item, now) {
@@ -187,7 +187,7 @@ export function tone(kind) {
  * The line's "why it is here": the engine's reason, else the kind's; the
  * pool's item gives its reset in local time (§7.11).
  *
- * @param {{ kind: InboxKind; reason?: string | undefined; until?: string | undefined; waiting?: InboxItem["waiting"] | undefined }} item
+ * @param {{ kind: InboxKind; reason?: string | undefined; until?: string | undefined; waiting?: Parameters<typeof waitLines>[0]["waiting"] }} item
  * @param {Date} [now]
  */
 export function why(item, now = new Date()) {
@@ -354,7 +354,7 @@ export function elevationKey(/** @type {ElevationAction} */ action) {
  * The run action a key asks for on an item, if the item offers it
  * (`inboxRunActions`), else null.
  *
- * @param {{ kind: InboxKind; ticket: string | null; run?: string | null | undefined; run_kind?: "implement" | "review" | "plan" | null | undefined; state_category?: StateCategory | null | undefined }} item
+ * @param {{ kind: InboxKind; ticket: string | null; run?: string | null | undefined; run_kind?: "implement" | "review" | "plan" | "chat" | null | undefined; state_category?: StateCategory | null | undefined }} item
  * @param {string} key
  * @returns {RunAction | null}
  */

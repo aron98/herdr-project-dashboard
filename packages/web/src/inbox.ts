@@ -147,14 +147,15 @@ export const ENGINE_SUBJECT = "board-engine";
 export const ACCOUNTS_SUBJECT = "accounts";
 
 /**
- * What an item is about: the ticket's key, else the project's draft or
- * planning run, else the engine (its update items).
+ * What an item is about: the ticket's key, else the project's draft,
+ * planning run or chat, else the engine (its update items).
  */
 export function subject(item: InboxItem): string {
   if (item.ticket !== null) return item.ticket;
   if (item.kind === "accounts_exhausted") return ACCOUNTS_SUBJECT;
   if (item.project === null) return ENGINE_SUBJECT;
   if (item.draft != null) return `${item.project} draft`;
+  if (item.chat != null) return `${item.project} chat`;
   if (item.run != null) return `${item.project} planning`;
   return item.project;
 }
