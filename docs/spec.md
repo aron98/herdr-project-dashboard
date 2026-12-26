@@ -232,6 +232,8 @@ Actions per item:
   so). It doesn't ask first; a line beside it says that agents may read and
   run the ticket from then on. In the inbox mod it and a `sync_conflict`
   item's buttons show under the selected item, Accept with the key `a`.
+  The selection stays on its item when others come or go; when the selected
+  item itself went, the first `a` only names the ticket it would accept.
 - **Restart**, **Take over** and **Cancel run** act on the item's run
   (§7.8): all three for an implementation run's `agent_stopped`, Take over
   and Cancel run for its `agent_blocked`, and only Cancel run for the item

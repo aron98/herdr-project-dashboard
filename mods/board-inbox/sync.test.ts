@@ -1,5 +1,5 @@
 /** The issue sync's items in the inbox (§3.1, §14), clicked through in the fake app. */
-import { beforeEach, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import {
   argsOf,
   click,
@@ -114,4 +114,83 @@ test("a failed sync opens the project's settings on its Issue sync", async () =>
       },
     },
   ]);
+});
+
+describe("what changes between the line and the answer", () => {
+  const LATER = { ...OUTSIDE, id: "triage:dash:DASH-4", ticket: "DASH-4" };
+  const accept = (key: string) => ({
+    method: "POST",
+    path: `/v1/tickets/${key}/accept`,
+    body: undefined,
+  });
+  /** The inbox with these items by now. */
+  const become = async (view: View, items: unknown[]) => {
+    engine.answers["/v1/inbox"] = { items };
+    await view.inbox.reload();
+  };
+  /** An inbox with the line of `item` selected. */
+  const on = async (items: { id: string }[], item: { id: string }) => {
+    engine.answers["/v1/inbox"] = { items };
+    const view = await open();
+    draw(view);
+    view.selected = items.indexOf(item);
+    draw(view);
+    return view;
+  };
+
+  test.each([
+    ["a line comes above it", [CONFLICT, LATER, OUTSIDE]],
+    ["a line above it goes", [OUTSIDE, LATER]],
+  ])("Accept by a, when %s, is the selected ticket's", async (_what, items) => {
+    const view = await on([CONFLICT, OUTSIDE, LATER], OUTSIDE);
+    await become(view, items);
+    press(view, "a");
+    await cx.settle();
+    expect(engine.sent).toEqual([accept("DASH-2")]);
+  });
+
+  test("Accept by a, when its line goes, doesn't accept the next ticket unasked", async () => {
+    const view = await on([OUTSIDE, LATER], OUTSIDE);
+    await become(view, [LATER]);
+    press(view, "a");
+    await cx.settle();
+    expect(engine.sent).toEqual([]);
+    expect(texts(draw(view)).join("\n")).toContain("press a again to accept DASH-4");
+    press(view, "a");
+    await cx.settle();
+    expect(engine.sent).toEqual([accept("DASH-4")]);
+  });
+
+  test.each(["take-board-priority", "take-github-priority"])(
+    "%s settles the ticket it was drawn for, with the values shown by now",
+    async (button) => {
+      const view = await on([CONFLICT, OUTSIDE], CONFLICT);
+      const conflicts = [{ field: "priority", board: 1, github: 3 }];
+      await become(view, [OUTSIDE, { ...CONFLICT, conflicts }]);
+      expect(texts(draw(view)).join("\n")).toContain("GitHub: 3");
+      click(draw(view), button, cx);
+      await cx.settle();
+      expect(engine.sent).toEqual([
+        {
+          method: "POST",
+          path: "/v1/tickets/DASH-1/sync/resolve",
+          body: { field: "priority", take: button.split("-")[1] },
+        },
+      ]);
+    },
+  );
+
+  test("one at a time: while one is under way, the other lines offer nothing", async () => {
+    const view = await on([OUTSIDE, CONFLICT], OUTSIDE);
+    const { promise, resolve } = Promise.withResolvers<unknown>();
+    engine.onWrite = () => promise;
+    click(draw(view), "accept", cx);
+    view.selected = 1;
+    const other = having(draw(view), "id", "take-board-priority")[0];
+    expect(argsOf(other as never, "on_click")).toBeUndefined();
+    resolve({});
+    await cx.settle();
+    expect(texts(draw(view)).join("\n")).toContain("Accepted DASH-2");
+    expect(engine.sent).toHaveLength(1);
+  });
 });

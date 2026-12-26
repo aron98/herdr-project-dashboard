@@ -67,6 +67,7 @@ import {
   GLYPHS,
   inboxPath,
   isDismissible,
+  keptSelection,
   openProps,
   pendingQuestion,
   RUN_ACTION_KEYS,
@@ -197,6 +198,10 @@ export default class BoardInbox extends View {
       this.configPath !== null ? { configPath: this.configPath } : {},
     );
     this.selected = 0;
+    /** @type {string[]} The items drawn last, which `selected` counts. */
+    this.drawn = [];
+    /** @type {string | null} The item the selection fell on when the selected one went. */
+    this.fellOn = null;
     /** @type {string | null} Why the last action failed, or a hint. */
     this.message = null;
     /** @type {string | null} What the last run action did. */
@@ -498,10 +503,20 @@ export default class BoardInbox extends View {
     });
   }
 
+  /** Keeps the selection on its item when the items change. @param {InboxEntry[]} items */
+  keepSelection(items) {
+    const kept = keptSelection(this.selected, this.drawn, items);
+    this.selected = kept.selected;
+    this.drawn = items.map((item) => item.id);
+    const id = this.drawn[kept.selected] ?? null;
+    if (kept.fell) this.fellOn = id;
+    else if (this.fellOn !== id) this.fellOn = null;
+  }
+
   render() {
     const t = theme();
     const items = this.items();
-    this.selected = Math.max(0, Math.min(this.selected, items.length - 1));
+    this.keepSelection(items);
     this.confirming = pendingQuestion(this.confirming, items, this.selected);
     this.signing = pendingQuestion(this.signing, items, this.selected);
     const loaded = this.inbox?.data !== undefined;
@@ -542,7 +557,7 @@ export default class BoardInbox extends View {
           const item = /** @type {InboxEntry} */ (items[this.selected]);
           this.askSignOff(item, /** @type {ElevationAction} */ (elevationForKey(item, k)));
         } else if (k === "a" && offersAccept(items[this.selected] ?? {})) {
-          this.acceptTicket(/** @type {InboxEntry} */ (items[this.selected]), cx);
+          this.acceptSelected(/** @type {InboxEntry} */ (items[this.selected]), cx);
         } else if (k === "delete" || k === "backspace" || k === "x") {
           const item = items[this.selected];
           if (item) this.dismiss(item, cx);
@@ -805,7 +820,7 @@ export default class BoardInbox extends View {
       conflictRows(t, conflictViews(item.conflicts), {
         labels: TAKE_LABELS,
         legend: DIFF_LEGEND,
-        busy: this.acting === item.id,
+        busy: this.acting !== null,
         resolve: (field, take, cx) =>
           this.settle(
             item,
@@ -829,10 +844,24 @@ export default class BoardInbox extends View {
       acceptRow(t, {
         label: `${ACCEPT_LABEL} (a)`,
         note: ACCEPT_NOTE,
-        busy: this.acting === item.id,
+        busy: this.acting !== null,
         accept: (cx) => this.acceptTicket(item, cx),
       }),
     );
+  }
+
+  /**
+   * Accept by its key. Accept doesn't ask first, so on a line the person
+   * didn't pick, because theirs just went, the key only says whose it is.
+   *
+   * @param {InboxEntry} item
+   * @param {any} cx
+   */
+  acceptSelected(item, cx) {
+    if (this.fellOn !== item.id) return this.acceptTicket(item, cx);
+    this.fellOn = null;
+    this.message = `The line selected before is gone: press a again to accept ${item.ticket}`;
+    cx.notify();
   }
 
   /** @param {InboxEntry} item @param {any} cx */

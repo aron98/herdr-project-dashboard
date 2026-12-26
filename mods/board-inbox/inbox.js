@@ -344,6 +344,22 @@ export function pendingQuestion(confirming, items, selected) {
   return confirming;
 }
 
+/**
+ * Which line is selected in `items`: the item that was, wherever it is by
+ * now; when it is gone, the line in its place, and `fell` says so.
+ *
+ * @param {number} selected The selected line of the items drawn last.
+ * @param {readonly string[]} drawn Their ids.
+ * @param {readonly { id: string }[]} items
+ */
+export function keptSelection(selected, drawn, items) {
+  const id = drawn[selected];
+  const at = items.findIndex((item) => item.id === id);
+  if (at >= 0) return { selected: at, fell: false };
+  const near = Math.max(0, Math.min(selected, items.length - 1));
+  return { selected: near, fell: id !== undefined && items.length > 0 };
+}
+
 /** The keys of the run actions on the selected line (§7.8). */
 export const RUN_ACTION_KEYS = Object.freeze(
   /** @type {Record<string, RunAction>} */ ({ r: "restart", t: "take-over", c: "cancel" }),
