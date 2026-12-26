@@ -2938,7 +2938,10 @@ Profiles can point to their own template (§12.3).
 | terminal exited without a submission | `failed` | `agent_stopped` |
 
 - A run whose agent stopped at its account's usage limit is handed off to
-  another account at once, without the stop grace (§7.11).
+  another account at once, without the stop grace (§7.11). For a chat run,
+  the engine looks for the limit as soon as the status says that the agent
+  rests, before the `turn` event: that rest ends the agent's turn in the
+  chat (§9.3).
 - **Chat runs (§9.3)** map differently, since a chat agent rests between
   messages and that is its normal state:
 
@@ -5020,7 +5023,10 @@ sequenceDiagram
   the chat: what the agent prints in its terminal doesn't. A turn that ends
   (the agent rests) with no reply since the message it was given adds a
   note from the engine to the chat that the agent answered nothing, with
-  **Go to agent** (§7.10).
+  **Go to agent** (§7.10). The rest an agent reported before a message was
+  typed in doesn't end that message's turn: only one after the agent was
+  seen at work does, or one that still lasts 30 seconds later (the agent
+  never picked the message up).
 - The views follow the change feed (`kind: "chat"`, §13.1) and read the
   messages they don't have yet (`GET /v1/chats/:id?after=<seq>`). Answers
   arrive a reply at a time, not as they are typed; while the agent works,
@@ -5086,7 +5092,11 @@ planning run does. An idle chat gives its place back when it ends.
 - the person deletes it (below).
 
 The engine then kills the agent; the run becomes `stopped` and records why
-(`ended`: `person`, `idle` or `deleted`). Its token is revoked, as for any
+(`ended`: `person`, `idle` or `deleted`). A chat ended while its run is
+still starting, without a terminal yet, starts no agent: the run is
+`cancelled`, with `ended` too. When the agent can't be killed because its
+node can't be reached, End chat is refused (503 `node_unavailable`) and the
+chat stays open; the idle timeout tries again. Its token is revoked, as for any
 ended run. A chat run raises no `agent_stopped` item, since resting is its
 normal state: a resting chat run stays `working`, no stop grace applies
 and a draft doesn't make it `submitted` (§7.8). A chat run whose terminal exits
@@ -5104,7 +5114,8 @@ doing (`agent`: `working`, `resting` or `blocked`, §7.8; `null` once it
 has ended), and its **messages**, each with a
 `seq` (counted within the chat), the time, `from` (`person`, `agent` or
 `engine`), the `text`, the run it was sent to or by, `queued` until a
-person's message is delivered, and for the engine's notes what they are
+person's message is delivered (and again when its run failed or reached a
+usage limit before the agent replied, below), and for the engine's notes what they are
 about (a draft the chat submitted, the agent resting without a reply, the
 run blocked, ended, failed or handed off).
 - Chats are kept in `runtime/chats/<project>/<id>.json` (the chat) and
@@ -5134,6 +5145,16 @@ run blocked, ended, failed or handed off).
   once the agent rests: reconciliation reads the agent's status, and an
   agent already resting gets it at once, without waiting for a `turn`
   event.
+- **Unanswered messages** aren't lost with their run: when a run fails, or
+  stops at a usage limit, before the agent replied to the messages it was
+  last given, they are `queued` again, and the next run (the hand-off's, or
+  the reopened chat's) gets them typed in as requests instead of finding
+  them in its history, which it takes as data.
+- The API gives with each chat, besides its fields and runs, whether it is
+  `open`, the `seq` of its last message (`last_seq`), the `seq`s of the
+  messages that wait (`queued`), so a view that reads only new messages
+  knows when an older one was delivered, and, while its hand-off waits,
+  `handoff_wait: { until }` (`null` when no account is what it waits for).
 
 **Messages.** A person's message holds at most 8,000 characters and a reply
 at most 32,000; longer ones are refused (400 `message_too_long`). A message
