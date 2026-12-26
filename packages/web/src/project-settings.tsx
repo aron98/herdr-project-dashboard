@@ -1,16 +1,19 @@
 /**
  * Project settings (§3.4, §12.5): a project's `project.toml`, its
  * `[integrate]`, `[review]`, `[cleanup]` and `[placement]`, its clones and
- * its own agent profiles. Each field says where its effective value comes
- * from (built-in, `config.toml` or `project.toml`) and can set or clear the
- * project's own value. The `slug` and `key_prefix` stay as they are.
+ * its own agent profiles, and its issue sync (`sync.tsx`). Each field says
+ * where its effective value comes from (built-in, `config.toml` or
+ * `project.toml`) and can set or clear the project's own value. The `slug` and `key_prefix` stay as they are.
  */
 import type { SettingInfo } from "@herdr-board/core";
 import { isSettingsTable } from "@herdr-board/core/settings-editor";
+import { useState } from "preact/hooks";
 import { useResource } from "./resource.ts";
+import { SYNC_SECTION } from "./routes.ts";
 import { Field, RestartNotices, SaveBar, Section, useSettingsEditor } from "./settings-editor.tsx";
 import { fieldGroups, nodeFields, profileFields, type SettingsAnswer } from "./settings-form.ts";
 import { Clones, NamedTables } from "./settings-sections.tsx";
+import { SyncSection } from "./sync.tsx";
 
 export function ProjectSettingsPage({
   project,
@@ -21,6 +24,8 @@ export function ProjectSettingsPage({
   revision: number;
   onSessionEnded: () => void;
 }) {
+  // Whether the link form holds edits (§14.6).
+  const [linking, setLinking] = useState(false);
   const editor = useSettingsEditor({
     file: "project",
     path: `/v1/projects/${encodeURIComponent(project)}`,
@@ -57,10 +62,12 @@ export function ProjectSettingsPage({
             from <code>config.toml</code> or the built-in default.
           </p>
           <RestartNotices pending={data.restart_pending} />
-          {fieldGroups(fields, "project").map((group) => (
-            <Section key={group.id} id={group.id} title={group.title}>
+          {fieldGroups(fields, "project").map((group) => {
+            // A linked project's repository doesn't change (§14.1): its status names it.
+            const shown = group.fields.filter((info) => info.setting !== "sync.repo");
+            const rows = (
               <div class="fields">
-                {group.fields.map((info) => (
+                {shown.map((info) => (
                   <Field
                     key={info.setting}
                     editor={editor}
@@ -71,8 +78,23 @@ export function ProjectSettingsPage({
                   />
                 ))}
               </div>
-            </Section>
-          ))}
+            );
+            return group.id === SYNC_SECTION ? (
+              <SyncSection
+                key={group.id}
+                project={project}
+                revision={revision}
+                onSessionEnded={onSessionEnded}
+                onDirty={setLinking}
+              >
+                {rows}
+              </SyncSection>
+            ) : (
+              <Section key={group.id} id={group.id} title={group.title}>
+                {rows}
+              </Section>
+            );
+          })}
           {clone && (
             <Section id="clones" title="Clones">
               <p class="muted">Where the repository is cloned on each node; empty for none.</p>
@@ -93,7 +115,7 @@ export function ProjectSettingsPage({
           </Section>
         </>
       )}
-      <SaveBar editor={editor} />
+      <SaveBar editor={editor} unsaved={linking ? `linking ${project}` : null} />
     </div>
   );
 }

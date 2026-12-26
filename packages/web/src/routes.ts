@@ -55,6 +55,14 @@ export const SETTINGS_PATH = "/settings";
 /** The Settings page at its Accounts section (§3.1, §3.4). */
 export const ACCOUNTS_SECTION_PATH = `${SETTINGS_PATH}#accounts`;
 
+/** The Issue sync section's place on a project's settings page. */
+export const SYNC_SECTION = "sync";
+
+/** A project's settings at its Issue sync section, where a `sync_failed` item opens (§3.1). */
+export function syncSectionPath(project: string): string {
+  return `${projectSettingsPath(project)}#${SYNC_SECTION}`;
+}
+
 export function projectSettingsPath(project: string): string {
   return `/projects/${encodeURIComponent(project)}/settings`;
 }

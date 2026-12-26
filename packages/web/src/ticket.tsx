@@ -65,6 +65,7 @@ import {
   type TicketPermissionsView,
   ticketPath as ticketApiPath,
 } from "@herdr-board/core/ticket-dialog";
+import { localLabelsNote, type TicketSyncView } from "@herdr-board/core/view-actions";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { type ApiFailure, send } from "./api.ts";
 import { useCrumbFacts } from "./breadcrumb.tsx";
@@ -76,6 +77,7 @@ import { Markdown } from "./markdown-view.tsx";
 import { useResource } from "./resource.ts";
 import { agentPath, parseRoute, type TicketTab, ticketPath } from "./routes.ts";
 import { type RunActionMessage, RunActionNote, RunActions } from "./run-actions.tsx";
+import { IssueField } from "./sync.tsx";
 import type { WorkflowAnswer } from "./workflow.ts";
 import "./ticket.css";
 
@@ -106,6 +108,8 @@ export interface TicketDetail {
   pr?: TicketPr | null;
   /** The fix requests from its pull request (§8.5), oldest first. */
   fixes?: FixRequest[];
+  /** Its issue, in a linked project (§14). */
+  sync?: TicketSyncView;
 }
 
 type Edits = Partial<Record<Field, string>>;
@@ -222,7 +226,14 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
         ))}
       </nav>
       <section class="tab-body">
-        {shown === "details" && <DetailsTab detail={data} form={form} />}
+        {shown === "details" && (
+          <DetailsTab
+            detail={data}
+            form={form}
+            reload={detail.reload}
+            onSessionEnded={onSessionEnded}
+          />
+        )}
         {shown === "dependencies" && <DependenciesTab detail={data} form={form} />}
         {shown === "review" && (
           <ReviewTab
@@ -243,7 +254,7 @@ export function TicketPage({ ticketKey, tab, revision, onSessionEnded }: TicketP
         )}
         {shown === "runs" && (
           <RunsTab
-            ticketKey={ticketKey}
+            ticket={data.ticket}
             active={workflow.data === null ? null : category === "active"}
             workflowProblem={workflow.data === null ? (workflow.error?.message ?? null) : null}
             permissions={data.permissions}
@@ -427,10 +438,12 @@ export function TextField({
   form,
   field,
   placeholder,
+  note = null,
 }: {
   form: FieldForm;
   field: Field;
   placeholder?: string;
+  note?: string | null;
 }) {
   return (
     <FieldRow form={form} field={field}>
@@ -442,6 +455,7 @@ export function TextField({
         spellcheck={field === "title"}
         onInput={(event) => form.edit(field, event.currentTarget.value)}
       />
+      {note !== null && <span class="hint">{note}</span>}
     </FieldRow>
   );
 }
@@ -469,9 +483,19 @@ function ChoiceField({ form, field }: { form: FieldForm; field: (typeof CHOICE_F
 
 // ── Details ──────────────────────────────────────────────────────────────────
 
-function DetailsTab({ detail, form }: { detail: TicketDetail; form: Form }) {
+function DetailsTab({
+  detail,
+  form,
+  reload,
+  onSessionEnded,
+}: {
+  detail: TicketDetail;
+  form: Form;
+  reload: () => Promise<void>;
+  onSessionEnded: () => void;
+}) {
   return (
-    <TicketFields form={form} sets={detail.permissions}>
+    <TicketFields form={form} sets={detail.permissions} labelsNote={localLabelsNote(detail)}>
       <div class="field">
         <span class="label">Status</span>
         <div class="field-input">
@@ -480,6 +504,7 @@ function DetailsTab({ detail, form }: { detail: TicketDetail; form: Form }) {
         </div>
       </div>
       <PullRequestField detail={detail} />
+      <IssueField detail={detail} reload={reload} onSessionEnded={onSessionEnded} />
     </TicketFields>
   );
 }
@@ -489,12 +514,15 @@ export function TicketFields({
   form,
   sets,
   startEditing = false,
+  labelsNote = null,
   children,
 }: {
   form: FieldForm;
   sets: TicketPermissionsView | undefined;
   /** Whether the body starts as text to edit rather than drawn. */
   startEditing?: boolean;
+  /** Which of its labels the issue sync keeps on the board (§14.3). */
+  labelsNote?: string | null;
   children?: preact.ComponentChildren;
 }) {
   const [editingBody, setEditingBody] = useState(startEditing);
@@ -507,7 +535,7 @@ export function TicketFields({
         <ChoiceField form={form} field="type" />
         {children}
         <TextField form={form} field="parent" placeholder="a key, such as DASH-3" />
-        <TextField form={form} field="labels" placeholder="comma-separated" />
+        <TextField form={form} field="labels" placeholder="comma-separated" note={labelsNote} />
         <ChoiceField form={form} field="priority" />
         <ChoiceField form={form} field="risk" />
         <ChoiceField form={form} field="agent" />
@@ -983,7 +1011,7 @@ function reachable(run: Run): boolean {
 }
 
 function RunsTab({
-  ticketKey,
+  ticket,
   active,
   workflowProblem,
   permissions,
@@ -992,7 +1020,7 @@ function RunsTab({
   reload,
   onSessionEnded,
 }: {
-  ticketKey: string;
+  ticket: Ticket;
   /** Whether the ticket is in an `active` state; null until the workflow is loaded. */
   active: boolean | null;
   /** Why the workflow couldn't be loaded, if it couldn't. */
@@ -1024,7 +1052,7 @@ function RunsTab({
       <ul class="runs" data-testid="runs">
         {runs.map((run) => {
           const line = runText(run, runs);
-          const offer = runTabOffer(run, latest, active, workflowProblem);
+          const offer = runTabOffer(run, latest, active, workflowProblem, ticket);
           const sets = runSetsText(run);
           return (
             <li key={run.id} class={`run state-${run.state}`}>
@@ -1063,7 +1091,7 @@ function RunsTab({
               {offer.actions.length > 0 && (
                 <RunActions
                   run={run.id}
-                  subject={ticketKey}
+                  subject={ticket.key}
                   hasTicket
                   actions={offer.actions}
                   restartSets={restartedSets(run, permissions?.requests ?? [])}

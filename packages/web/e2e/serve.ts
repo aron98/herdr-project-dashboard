@@ -18,6 +18,9 @@
  * seed through another test-only server, two ports up (`seed.ts`),
  * which writes them into the store as the engine would.
  *
+ * The issue sync (§14) runs against a fake GitHub (`test/fake-github`), on
+ * whose issues the seed endpoint acts too.
+ *
  * Three ports up, an HTTPS proxy with a throwaway certificate stands in for
  * `tailscale serve`; its address is the engine's `web_url` (§13.2).
  *
@@ -27,16 +30,19 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseGlobalConfig } from "@herdr-board/core";
+import { appKeyPair, FakeGitHub } from "../../../test/fake-github/github.ts";
 import { FakeRuntime, type FakeTerminal } from "../../../test/fake-runtime/runtime.ts";
 // By path: the engine depends on this package, so this package can't depend
 // on the engine without a cycle in the workspace's node_modules.
 import { httpsProxy } from "../../engine/api/https-proxy.test-helpers.ts";
 import { selfSignedCertificate } from "../../engine/api/tls.test-helpers.ts";
+import { GitHubAppService } from "../../engine/forge/github/credentials.ts";
 import { NodesService, Store, startServer, Topology } from "../../engine/index.ts";
 import { GlobalSettings } from "../../engine/settings/global.ts";
+import { SyncService } from "../../engine/sync/service.ts";
 import { buildWebBundle } from "../bundle.ts";
 import { type FixtureRun, type FixtureTerminal, fixturePort, proxyPort } from "./fixture.ts";
-import { seedHandler } from "./seed.ts";
+import { SYNC_OWNER, seedHandler } from "./seed.ts";
 import { E2E_TOKEN, seedPort } from "./token.ts";
 
 const port = Number(process.argv[2] ?? "7399");
@@ -80,7 +86,33 @@ const settings = await GlobalSettings.open({
   running: global,
   onError: () => {},
 });
+const keys = appKeyPair();
+const keyFile = join(configDir, "github-app.pem");
+await writeFile(keyFile, keys.privateKey, { mode: 0o600 });
+const github = new FakeGitHub({ appId: 42, publicKey: keys.publicKey });
+github.install({
+  id: 7,
+  account: SYNC_OWNER,
+  permissions: { issues: "write", metadata: "read" },
+});
+/** The repositories GitHub fails for (`POST /sync-down`). */
+const down = new Set<string>();
+const app = new GitHubAppService({
+  config: () => ({ app_id: 42, private_key_file: keyFile }),
+  home: configDir,
+  apiUrl: github.url,
+  fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+    const request = input instanceof Request ? input : new Request(String(input), init);
+    const asked = `${new URL(request.url).pathname} ${await request.clone().text()}`;
+    if ([...down].some((name) => asked.includes(name))) return new Response("{}", { status: 502 });
+    return github.fetch(request);
+  }) as typeof fetch,
+});
+const sync = new SyncService({ store, github: app, createIntervalMs: 0, settleMs: 100 });
+await sync.start();
 const server = startServer({
+  github: app,
+  sync,
   settings,
   store,
   nodes,
@@ -98,7 +130,7 @@ const proxy = await httpsProxy(
 const seeder = Bun.serve({
   hostname: "127.0.0.1",
   port: seedPort(port),
-  fetch: seedHandler(store),
+  fetch: seedHandler(store, { github, sync, down }),
 });
 console.log(`web board e2e server on ${server.url.href}`);
 
@@ -169,6 +201,7 @@ const fixture = Bun.serve({
 
 async function shutdown(): Promise<void> {
   nodes.stop();
+  await sync.stop();
   await settings.close();
   fixture.stop(true);
   proxy.stop();
