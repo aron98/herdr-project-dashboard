@@ -269,6 +269,25 @@ describe("global config", () => {
     );
   });
 
+  test("[bitbucket.*] names an https address and the token's file on a node, never a token (§8.6)", () => {
+    const company = {
+      url: "https://bitbucket.example.com/git",
+      ssh_host: "git.example.com",
+      token_file: "~/.config/herdr-board/bitbucket-token",
+    };
+    expect(messages(GlobalConfigSchema, { bitbucket: { company } })).toEqual([]);
+    for (const wrong of [
+      { url: "http://bitbucket.example.com" },
+      { url: "https://me:pw@bitbucket.example.com" },
+      { url: "https://bitbucket.example.com/?a=b" },
+      { token_file: "bitbucket-token" },
+      { token: "secret" },
+    ]) {
+      const bitbucket = { company: { ...company, ...wrong } };
+      expect(GlobalConfigSchema.safeParse({ bitbucket }).success).toBe(false);
+    }
+  });
+
   test("TLS certificate and key come together", () => {
     expect(messages(GlobalConfigSchema, { tls_cert: "/c.pem" })).toEqual([
       "tls_cert and tls_key are set together",
