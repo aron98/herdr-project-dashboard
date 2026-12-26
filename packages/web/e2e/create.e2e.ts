@@ -5,6 +5,7 @@
  */
 import { expect, type Page, test } from "@playwright/test";
 import {
+  browserDialogs,
   createProject,
   crumb,
   expectNoSidewaysScroll,
@@ -129,4 +130,41 @@ test("New from prompt starts a planning run, and shows a refusal", async ({ page
   await expect(sheet).toBeHidden();
   await expect(page.getByTestId("toasts")).toContainText("Planning run r_plan started");
   expect(sent).toEqual({ prompt: "Break the drawer down" });
+});
+
+test("a typed prompt is asked about before Back, signing out or a reload", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const dialogs = browserDialogs(page);
+  await quietInbox(page);
+  await signIn(page);
+  await page.getByRole("link", { name: "New project" }).click();
+  await crumb(page).getByRole("link", { name: "Home" }).click();
+  await page.locator(`a[href="/projects/${slug}"]`).first().click();
+  await page.getByRole("button", { name: "New from prompt" }).click();
+  const prompt = page.getByLabel("What should be done?");
+  const question = page.getByRole("alertdialog", { name: "Unsaved edits" });
+  await prompt.fill("Break the drawer down");
+
+  await page.goBack();
+  await expect(question).toContainText("Leave without sending the prompt?");
+  await question.getByRole("button", { name: "Stay" }).click();
+  await expect(prompt).toHaveValue("Break the drawer down");
+
+  // The sheet covers the header; the keyboard still reaches it.
+  await page.getByRole("button", { name: "Sign out" }).press("Enter");
+  await question.getByRole("button", { name: "Stay" }).click();
+  await expect(prompt).toHaveValue("Break the drawer down");
+
+  expect(dialogs).toEqual([]);
+  await page.reload();
+  expect(dialogs).toEqual(["beforeunload"]);
+
+  await page.getByRole("button", { name: "New from prompt" }).click();
+  await prompt.fill("Another");
+  await page.goBack();
+  await question.getByRole("button", { name: "Leave" }).click();
+  await expect(page).toHaveURL(/\/$/);
 });

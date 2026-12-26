@@ -2,6 +2,7 @@
 import { planOutcome, planPath } from "@herdr-board/core/view-actions";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ApiFailure, post } from "./api.ts";
+import { LeaveConfirm, useLeaveGuard } from "./leave.tsx";
 
 export function PlanSheet({
   project,
@@ -19,6 +20,8 @@ export function PlanSheet({
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false);
+  const typed = prompt.trim() !== "";
+  const leaving = useLeaveGuard(typed, () => false);
   const field = useRef<HTMLTextAreaElement>(null);
   const keep = useRef<HTMLButtonElement>(null);
   useEffect(() => field.current?.focus(), []);
@@ -27,7 +30,7 @@ export function PlanSheet({
   }, [asking]);
 
   const start = async () => {
-    if (busy || prompt.trim() === "") return;
+    if (busy || !typed) return;
     setBusy(true);
     setProblem(null);
     try {
@@ -43,13 +46,14 @@ export function PlanSheet({
   };
   // A typed prompt isn't thrown away by one key or click.
   const close = () => {
-    if (prompt.trim() === "") onClose();
-    else setAsking(true);
+    if (typed) setAsking(true);
+    else onClose();
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
       event.preventDefault();
-      if (asking) setAsking(false);
+      if (leaving.asking) leaving.stay();
+      else if (asking) setAsking(false);
       else close();
     } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
@@ -87,7 +91,9 @@ export function PlanSheet({
           </p>
         )}
         <div class="actions">
-          {asking ? (
+          {leaving.asking ? (
+            <LeaveConfirm leaving={leaving} edits="sending the prompt" />
+          ) : asking ? (
             <span class="confirm" role="alertdialog" aria-label="Unsent prompt">
               <span>Close without sending the prompt?</span>
               <button type="button" ref={keep} onClick={() => setAsking(false)}>
@@ -102,12 +108,7 @@ export function PlanSheet({
               <button type="button" onClick={close}>
                 Cancel
               </button>
-              <button
-                type="button"
-                class="primary"
-                disabled={busy || prompt.trim() === ""}
-                onClick={start}
-              >
+              <button type="button" class="primary" disabled={busy || !typed} onClick={start}>
                 {busy ? "Starting…" : "Start planning"}
               </button>
             </>

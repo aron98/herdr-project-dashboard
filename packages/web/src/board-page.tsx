@@ -70,7 +70,10 @@ export function BoardPage({ project, revision, now, toast, onSessionEnded }: Boa
   const [planning, setPlanning] = useState(false);
   const [collapsedLanes, setCollapsedLanes] = useCollapsedLanes(project);
   const [columnToggles, setColumnToggles] = useState<ReadonlySet<string>>(new Set());
-  useEffect(() => setColumnToggles(new Set()), [project]);
+  useEffect(() => {
+    setColumnToggles(new Set());
+    setPlanning(false);
+  }, [project]);
 
   const view = useMemo(
     () =>
