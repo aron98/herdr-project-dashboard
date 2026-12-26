@@ -151,6 +151,11 @@ export interface SyncServiceOptions {
   createsPerHour?: number;
   /** How long a change on the board waits for more; tests shorten it. */
   settleMs?: number;
+  /**
+   * Runs a planned pass in `ms`; answers how to call that off. `setTimeout`
+   * by default: tests run the passes themselves, whatever the machine's speed.
+   */
+  schedule?: (run: () => void, ms: number) => () => void;
   /** For the moves GitHub's states make (§14.3): into a state that integrates, say. */
   moves?: Omit<MoveContext, "store" | "github">;
   /** The first wait before a failed step is tried again; tests shorten it. */
@@ -171,9 +176,10 @@ interface Job {
   /** The passes, one at a time. */
   passes: Promise<void>;
   memory: PassMemory;
-  /** When the next pass is planned, and its timer. */
+  /** When the next pass is planned. */
   passAt?: number;
-  passTimer?: ReturnType<typeof setTimeout>;
+  /** Calls off the planned pass. */
+  passTimer?: () => void;
   lastPoll?: Date;
   /** When the next pass polls; now, after a start or a failure. */
   nextPoll?: Date;
@@ -322,7 +328,7 @@ export class SyncService {
     for (const job of this.jobs.values()) {
       job.cancelled = true;
       if (job.timer) clearTimeout(job.timer);
-      if (job.passTimer) clearTimeout(job.passTimer);
+      job.passTimer?.();
     }
     await Promise.all(
       [...this.jobs.values()].flatMap((j) => [j.running?.catch(() => {}), j.passes]),
@@ -674,7 +680,7 @@ export class SyncService {
     if (job) {
       job.cancelled = true;
       if (job.timer) clearTimeout(job.timer);
-      if (job.passTimer) clearTimeout(job.passTimer);
+      job.passTimer?.();
       await job.running?.catch(() => {});
       await job.passes;
       this.jobs.delete(slug);
@@ -725,7 +731,7 @@ export class SyncService {
         // A hand edit of repo (§12.5): the sync waits until it is set back.
         const waiting = this.jobFor(slug);
         waiting.state = "failing";
-        if (waiting.passTimer) clearTimeout(waiting.passTimer);
+        waiting.passTimer?.();
         delete waiting.passAt;
         waiting.error = `[sync] repo changed to ${repo} while linked to ${known.repo} (sync_relink): set it back, or remove [sync] and link the other repository`;
       } else if (job?.error?.includes("sync_relink")) {
@@ -910,9 +916,15 @@ export class SyncService {
     // A failing or waiting sync isn't hurried by changes on the board.
     const at = Math.max(now + ms, job.retryAt?.getTime() ?? 0);
     if (job.passAt !== undefined && job.passAt <= at) return;
-    if (job.passTimer) clearTimeout(job.passTimer);
+    job.passTimer?.();
     job.passAt = at;
-    job.passTimer = setTimeout(() => {
+    const schedule =
+      this.options.schedule ??
+      ((run, wait) => {
+        const timer = setTimeout(run, wait);
+        return () => clearTimeout(timer);
+      });
+    job.passTimer = schedule(() => {
       delete job.passTimer;
       delete job.passAt;
       void this.pass(slug);

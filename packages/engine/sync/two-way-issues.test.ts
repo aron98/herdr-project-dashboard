@@ -676,14 +676,34 @@ describe("the rate limits and failures (§14.6)", () => {
   });
 
   test("a change on the board goes out by itself, a burst as one update", async () => {
-    await h.setUp(ONE, { settleMs: 60 });
+    // The planned pass, run by the test: a burst is what comes before it.
+    let planned: { run: () => void; ms: number }[] = [];
+    await h.setUp(ONE, {
+      settleMs: 5000,
+      schedule: (run, ms) => {
+        const pass = { run, ms };
+        planned.push(pass);
+        return () => {
+          planned = planned.filter((p) => p !== pass);
+        };
+      },
+    });
     await h.sync.start();
     await h.link();
+    // The passes the start and the link planned.
+    while (planned.some((p) => p.ms <= 5000)) {
+      for (const p of planned.splice(0)) p.run();
+      await h.sync.pass("dash");
+    }
+    planned = [];
     const from = h.github.requests.length;
     await h.patch("DASH-1", { title: "A" });
     await h.patch("DASH-1", { title: "B" });
     await h.move("DASH-1", "refined");
-    for (let i = 0; i < 400 && h.issue("DASH-1").title !== "B"; i++) await Bun.sleep(5);
+    expect(h.writes(from)).toEqual([]);
+    expect(planned.map((p) => p.ms)).toEqual([5000]);
+    planned[0]?.run();
+    // Waits for the pass just begun; it has nothing left to do itself.
     await h.sync.pass("dash");
     expect(h.issue("DASH-1").labels).toContain("status:refined");
     const path = "/repos/octo/dash/issues/1";
