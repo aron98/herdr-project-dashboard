@@ -517,7 +517,14 @@ own (`cron`, `timezone`, `spawn_into` from the workflow's states, `enabled`,
 `skip_if_open`), with the next run times the engine computes. **Save**
 sends it; the engine's problems (`invalid_schedule`) show under the fields.
 **Delete** asks first, and says the tickets it created stay. Unsaved edits
-behave as in the ticket dialog.
+behave as in the ticket dialog, and are asked about before another schedule
+or a new one opens.
+
+Every write names the version it is based on (§13.3). A change made
+elsewhere to a field nobody is editing is followed; one to an edited field
+is shown with both values, and Save waits for **Keep mine** or **Take
+theirs**. Opened from the palette ("Board: schedules"), without a project,
+the view asks for the project first.
 
 #### Settings view
 
@@ -665,7 +672,8 @@ large screen; the web shows the same graph to look at.
   - Home › Settings
 
   The addresses of the new pages are `/projects/<slug>/schedules` (with
-  `?id=<id>` for a schedule open in the editor, `?id=new` for a new one),
+  `?id=<id>` for a schedule open in the editor, `?id=~new` for a new one,
+  which no schedule's id can be),
   `/projects/<slug>/settings`, `/projects/<slug>/tickets/new`,
   `/projects/<slug>/chat` (the open chat, else the newest, as the board
   mod's Chat shows; with `?id=<id>` for one chat, which gives it the chat
@@ -678,9 +686,9 @@ large screen; the web shows the same graph to look at.
   page has loaded it, and stays while the page reloads. The project part
   also opens a quick switcher: a filter (Enter opens the first project
   matching what the filter says, Esc closes it) and every project, each
-  opening the same page of that project (its board, workflow or filtered
-  inbox), or its board from a ticket, draft or agent. It replaces the
-  board's project menu. On phones the breadcrumb shows its last two parts,
+  opening the same page of that project (its board, workflow, settings,
+  Schedules page or filtered inbox), or its board from a ticket, draft or
+  agent. It replaces the board's project menu. On phones the breadcrumb shows its last two parts,
   with the rest in an overflow menu (…) of plain links, and the page
   doesn't scroll sideways. So on a ticket's tab and on the Agent page,
   where the project part is in the overflow, a phone has no switcher on
@@ -698,7 +706,8 @@ large screen; the web shows the same graph to look at.
   it. The first message of
   every later connection reloads the page too. One part doesn't
   follow the feed: the Settings page's Nodes section loads on open and on
-  **Check again**, since each `GET /v1/nodes` asks herdr-core afresh for
+  **Check now**, which checks every node (`POST /v1/nodes/check`) and reads
+  the list again, since each `GET /v1/nodes` asks herdr-core afresh for
   reachability (§13.3) and the feed carries no reachability changes.
 - **Moving cards:** by dragging on large screens. On phones, the card's menu
   offers **Move to…** with only the allowed target states
@@ -718,8 +727,9 @@ large screen; the web shows the same graph to look at.
   diff and confirmations are full-screen sheets.
 - **Unsaved edits:** the Ticket, New ticket, Draft, Settings, Project
   settings, New project and Schedules pages keep edits until Save, Create or
-  Accept, as the dialog and the draft view do. Leaving the page with edits
-  (a link within the board, Back or Forward) asks on the page first, as Esc
+  Accept, as the dialog and the draft view do; so does the board's New from
+  prompt sheet with a typed prompt, until it is sent. Leaving the page with
+  edits (a link within the board, Back or Forward) asks on the page first, as Esc
   does in the dialog (§3.1); another tab of the same ticket keeps them. A
   comment typed for a review decision counts as an edit while the ticket can
   take a decision. Signing out asks too. While the page asks about Back or
@@ -6282,12 +6292,17 @@ with the author `human`:
   changing endpoint (403 `run_token_refused`).
 - Schedules (§5.5): `GET /v1/projects/:slug/schedules` answers
   `{ schedules }` and `GET /v1/projects/:slug/schedules/:id` answers
-  `{ schedule }`, each with the file's fields, its `body` and `next_run`
-  (the next cron time, `null` while disabled). `POST
+  `{ schedule }`, each with the file's fields, its `body`, `next_run`
+  (the next cron time, `null` while disabled) and `version`, which changes
+  with the file's fields and body. `POST
   /v1/projects/:slug/schedules` takes the fields and the template's `body`
   and answers `201 { schedule }`; `PATCH /v1/projects/:slug/schedules/:id`
   takes a JSON merge patch and answers `{ schedule }`; the `id` can't
-  change. A schedule that breaks §5.5 (a field, a template that sets `key`,
+  change. `PATCH` and `DELETE` take `?version=`, the version the change is
+  based on: when the schedule has another by now, nothing is written, and
+  the answer is a 409 `schedule_conflict` with `details` `{ schedule,
+  version }`, the version it has. The views always send it; without it (the
+  CLI) the write applies to the schedule as it is. A schedule that breaks §5.5 (a field, a template that sets `key`,
   `status`, `created`, `updated`, `schedule` or `discovered_from`, a `cron`
   the engine can't parse in its time zone, a `spawn_into` that isn't a state
   of the project's workflow) is a 400 `invalid_schedule` with
@@ -6731,6 +6746,8 @@ them as exceptions:
 |---|---|
 | `board init`, `board engine start`, `board engine install`, `board engine move` | They make, start or move the engine; the views need a running engine to talk to, and these work on machines over SSH. |
 | `board nodes setup`, `board nodes connect` | They work over SSH on a worker, or on the client's own SSH configuration; the views reach only the engine. A node's problems in the views name the command to run (§4.3). |
+| `board setup`, `board nodes add`, `board nodes check` | The guided setup (§4.7) of the machines themselves: over SSH, or on the machine the command runs on. The views' **Add node** writes only the node's settings, and **Check now** shows what a node lacks. |
+| `board engine update` | It installs a new engine in place of the one the views talk to. The inbox's `update_available` item names the command (§4.6). |
 | `board token rotate` | A web session can't rotate the token (§13.2), and a mod would have to write the client's token file. |
 | `board mods install`, `board mods uninstall` | They change the Herdr app's own files on the client's machine. |
 | `board workflow validate --file` | It checks a local file that the engine hasn't seen. |

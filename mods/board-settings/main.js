@@ -9,9 +9,10 @@
  *   and **Remove**), **Agent profiles** (add, edit, remove), **Accounts**
  *   (§7.11: the pool in order, each account's usage-limit mark with
  *   **Clear**, the accounts, `[pool]` and `[tiers.*]`), **Permissions**
- *   (the permission sets: add, edit, remove) and one page per
+ *   (the permission sets: add, edit, remove), one page per
  *   project (its settings, clones and profiles, with **Override for this
- *   project** and **Remove override**).
+ *   project** and **Remove override**) and **New project**
+ *   (`new-project-panel.js`).
  * - The fields come from the engine's schema (`GET /v1/settings/schema`).
  *   Each shows its value and where it comes from (built-in, global or
  *   project); an empty field takes the setting out of the file. Settings
@@ -26,7 +27,7 @@
  * - Unsaved edits are kept while the tab is open (across pages); Close asks
  *   inside the tab before dropping them.
  *
- * Props: `{ "project"?: "<slug>", "page"?: "nodes" | "profiles" | "accounts" | "permissions", "client_toml"?: "/path/client.toml" }`.
+ * Props: `{ "project"?: "<slug>", "page"?: "nodes" | "profiles" | "accounts" | "permissions" | "new-project", "client_toml"?: "/path/client.toml" }`.
  */
 
 import { h_flex, Input, InputState, v_flex } from "gpui-base";
@@ -34,6 +35,7 @@ import { div, View } from "gpui-kit";
 import { checking, focused, notify, panes, props, readTextFile, run, theme } from "herdr";
 import { createBoardClient, startBoardClient } from "./lib/board-io.js";
 import { CONFIG_DEFAULTS, SETTINGS } from "./lib/contract.js";
+import { NewProjectPanel } from "./new-project-panel.js";
 import {
   ACCOUNTS_PATH,
   accountNames,
@@ -130,6 +132,9 @@ import {
  * @property {number} seq Bumped by each dry run, so an older answer is dropped.
  */
 
+/** The board's mod (`mods/board-view`), which a new project opens in. */
+const BOARD_MOD = "board-view";
+
 const TEXT = 13;
 const SMALL = 11.5;
 const TOOLBAR_H = 40;
@@ -212,6 +217,11 @@ export default class SettingsViewMod extends View {
     this.input.on("blur", (_e, cx) => this.commitEdit(cx));
     this.nameInput = InputState.new({ placeholder: "name (an id: a-z, 0-9, - and _)" });
     this.nameInput.on("submit", (_e, cx) => this.finishAdding(cx));
+    /** The New project page's form; kept while the tab is open, like the edits. */
+    this.newProject = new NewProjectPanel(this.client, {
+      handle: this.handle,
+      created: (slug, cx) => this.projectCreated(slug, cx),
+    });
 
     if (checking()) {
       this.preview();
@@ -241,6 +251,7 @@ export default class SettingsViewMod extends View {
     this.wake?.();
     this.input.release();
     this.nameInput.release();
+    this.newProject.release();
     await this.client.stop();
   }
 
@@ -332,6 +343,9 @@ export default class SettingsViewMod extends View {
     state.reviewing = true;
     this.editing = { key: "global", path: "stop_grace", type: "duration" };
     this.adding = "node";
+    this.newProject.setNodes(["self", "gpu-box"]);
+    this.newProject.problems = new Map([["slug", ["Check"]]]);
+    this.newProject.message = { text: "Check", error: true };
     this.asking = true;
     this.notice = { text: "Check", error: false };
   }
@@ -376,6 +390,7 @@ export default class SettingsViewMod extends View {
   sync() {
     if (this.settings.data !== undefined) {
       this.editors.global = followFile(this.editors.global, "global", this.settings.data);
+      this.newProject.setNodes(Object.keys(this.settings.data.effective?.nodes ?? { self: {} }));
     }
     const page = this.page;
     if (page.kind === "project" && this.project.data?.version !== undefined) {
@@ -417,6 +432,26 @@ export default class SettingsViewMod extends View {
       });
     }
     cx.notify();
+  }
+
+  /** The new project's board opens, and its settings are shown here (§3.1). */
+  projectCreated(slug, cx) {
+    this.notice = { text: `Created ${slug}`, error: false };
+    if (this.page.kind === "new-project") this.open({ kind: "project", slug }, cx);
+    if (checking()) return;
+    run("tab.new", {
+      name: `Board · ${slug}`,
+      mod: BOARD_MOD,
+      props: {
+        project: slug,
+        ...(this.configPath !== null && { client_toml: this.configPath }),
+      },
+    });
+  }
+
+  /** Whether closing the tab would lose something. */
+  unsaved() {
+    return this.dirtyKeys().length > 0 || this.newProject.dirty();
   }
 
   /** @param {Page} page */
@@ -827,7 +862,7 @@ export default class SettingsViewMod extends View {
   // ── Closing ────────────────────────────────────────────────────────────────
 
   requestClose(cx) {
-    switch (closeAction({ dirty: this.dirtyKeys().length > 0, asking: this.asking })) {
+    switch (closeAction({ dirty: this.unsaved(), asking: this.asking })) {
       case "ask":
         this.asking = true;
         break;
@@ -846,6 +881,7 @@ export default class SettingsViewMod extends View {
       const editor = this.editors[key];
       if (editor !== undefined) this.editors[key] = revertEditor(editor);
     }
+    this.newProject.clear();
     this.asking = false;
     cx.notify();
     this.closeTab();
@@ -862,6 +898,7 @@ export default class SettingsViewMod extends View {
     const command = e.modifiers.platform || e.modifiers.control;
     if (e.key === "s" && command) {
       cx.stop_propagation();
+      if (this.page.kind === "new-project") return this.newProject.create(cx);
       const state = this.fileState(editorKey(this.page));
       if (state.reviewing) this.save(cx);
       else this.review(cx);
@@ -916,17 +953,19 @@ export default class SettingsViewMod extends View {
         el.child(this.conflictPanel(t, key, /** @type {SettingsEditor} */ (editor))),
       )
       .when(state.reviewing, (el) => el.child(this.reviewPanel(t, key)))
-      .when(this.asking && this.dirtyKeys().length > 0, (el) => el.child(this.askBar(t)));
+      .when(this.asking && this.unsaved(), (el) => el.child(this.askBar(t)));
   }
 
   /** `herdr-app check` goes through every page. */
   everyPage(t) {
     return [
       ...GLOBAL_PAGES.map((p) => this.pageContent(t, /** @type {Page} */ ({ kind: p.kind }))),
+      this.pageContent(t, { kind: "new-project" }),
       this.pageContent(t, { kind: "project", slug: "check" }),
     ];
   }
 
+  /** Revert and Review… are for the settings files: the New project page has its own Create. */
   toolbar(t) {
     const status = this.client.state.status;
     const key = editorKey(this.page);
@@ -947,7 +986,7 @@ export default class SettingsViewMod extends View {
           .font_semibold()
           .child(`Settings · ${pageTitle(this.page, this.projects.data)}`),
       )
-      .when(this.dirtyKeys().length > 0, (el) =>
+      .when(this.unsaved(), (el) =>
         el.child(div().text_color(t.muted).text_size(SMALL).child("• unsaved")),
       )
       .when(this.notice !== null, (el) =>
@@ -968,17 +1007,20 @@ export default class SettingsViewMod extends View {
             .child(STATUS_TEXT[status] ?? status),
         ),
       )
-      .child(
-        button(t, "revert", "Revert", (_e, cx) => this.revert(cx), {
-          disabled: !dirty || state.saving,
-        }),
-      )
-      .child(
-        button(t, "review", "Review…", (_e, cx) => this.review(cx), {
-          primary: true,
-          disabled: !dirty || state.saving,
-          tooltip: "Review the changes before saving (⌘S)",
-        }),
+      .when(this.page.kind !== "new-project", (el) =>
+        el
+          .child(
+            button(t, "revert", "Revert", (_e, cx) => this.revert(cx), {
+              disabled: !dirty || state.saving,
+            }),
+          )
+          .child(
+            button(t, "review", "Review…", (_e, cx) => this.review(cx), {
+              primary: true,
+              disabled: !dirty || state.saving,
+              tooltip: "Review the changes before saving (⌘S)",
+            }),
+          ),
       )
       .child(button(t, "close", "Close", (_e, cx) => this.requestClose(cx)));
   }
@@ -989,7 +1031,10 @@ export default class SettingsViewMod extends View {
     const item = (page, title) => {
       const on = pageKey(page) === current;
       const editor = this.editorOf(page);
-      const dirty = page.kind === "project" && editor !== undefined && isDirty(editor);
+      const dirty =
+        page.kind === "new-project"
+          ? this.newProject.dirty()
+          : page.kind === "project" && editor !== undefined && isDirty(editor);
       return div()
         .id(`page-${pageKey(page)}`)
         .px(10)
@@ -1025,11 +1070,13 @@ export default class SettingsViewMod extends View {
             .text_color(t.dim)
             .child(this.projects.error?.message ?? "None"),
         ),
-      );
+      )
+      .child(item({ kind: "new-project" }, "New project"));
   }
 
   /** @param {Page} page */
   pageContent(t, page) {
+    if (page.kind === "new-project") return this.newProject.render(t);
     const editor = this.editorOf(page);
     if (editor === undefined) return this.placeholder(t, page);
     const key = editorKey(page);
@@ -1911,6 +1958,7 @@ export default class SettingsViewMod extends View {
 
 /** @param {Page} page @param {any} projects */
 function pageTitle(page, projects) {
+  if (page.kind === "new-project") return "New project";
   if (page.kind !== "project") return GLOBAL_PAGES.find((p) => p.kind === page.kind)?.title ?? "";
   return projects?.projects?.find((p) => p.slug === page.slug)?.name ?? page.slug;
 }

@@ -50,7 +50,7 @@ export const projectPath = (slug) => `/v1/projects/${encodeURIComponent(slug)}`;
 // ── Pages ─────────────────────────────────────────────────────────────────────
 
 /**
- * @typedef {{ kind: "engine" } | { kind: "nodes" } | { kind: "profiles" } | { kind: "accounts" } | { kind: "permissions" } | { kind: "project"; slug: string }} Page
+ * @typedef {{ kind: "engine" } | { kind: "nodes" } | { kind: "profiles" } | { kind: "accounts" } | { kind: "permissions" } | { kind: "new-project" } | { kind: "project"; slug: string }} Page
  */
 
 /** The pages in the side list before the projects. */
@@ -76,7 +76,13 @@ export function pageFromProps(p) {
     return { kind: "project", slug: project.trim() };
   }
   const page = props?.page;
-  if (page === "nodes" || page === "profiles" || page === "accounts" || page === "permissions") {
+  if (
+    page === "nodes" ||
+    page === "profiles" ||
+    page === "accounts" ||
+    page === "permissions" ||
+    page === "new-project"
+  ) {
     return { kind: page };
   }
   return { kind: "engine" };

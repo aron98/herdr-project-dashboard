@@ -11,6 +11,12 @@ schema (`GET /v1/settings/schema`); `settings.js` holds its rules (the
 draft and its merge patch, where a value comes from, the engine's answers,
 conflicts) and runs under `bun test`.
 
+`board-view` with `props: {project, view: "schedules"}` is the schedules
+view (`schedules-panel.js`); `board-ticket` with `{new: true, project?}` is
+New ticket and with `{plan: true, project?}` New from prompt
+(`plan-panel.js`); `board-settings` with `{page: "new-project"}` is New
+project (`new-project-panel.js`).
+
 ## Shared code
 
 Mods can't import from outside their folder at run time, so every mod folder
@@ -25,6 +31,9 @@ Mods can't import from outside their folder at run time, so every mod folder
 - `lib/board-io.js`: wires the client to the app (`createBoardClient`,
   `startBoardClient`, `followInboxToasts`, `takeAgentRoute`,
   `nameRunSpaces`).
+- `lib/board-form.js`: what the forms are drawn from (New ticket, New from
+  prompt, New project, Schedules): fields with their input states, rows with
+  the engine's problems, chips, buttons and the bar under a form.
 - `lib/board-agent.js`: "Go to agent" (§7.10): whether the app shows a
   run's terminal (found by its `board.run` label) and so focuses it
   natively, or opens a pane with `board attach <KEY>`; and the renames that
@@ -44,6 +53,11 @@ Mods can't import from outside their folder at run time, so every mod folder
   `board-settings`): how the account pool (§7.11) reads, from
   `packages/core/accounts/views.ts`: the pulse's Accounts row, the Accounts
   page's lines and what an `accounts_exhausted` item lists.
+- `lib/view-actions.js` (`board-ticket`, `board-view` and `board-settings`):
+  the rules of the forms that start something, from
+  `packages/core/view-actions`: a new ticket, a plan, a new project and the
+  schedule editor (what each sends, how a refusal reads, and what happens
+  when a schedule changed elsewhere). The web board's pages share them.
 - `lib/ticket-dialog.js` (only `board-ticket`): the ticket dialog's and the
   draft view's rules from `packages/core/ticket-dialog` (the form and the
   change an edit makes, the engine's problems, the dependency graph, review
@@ -90,6 +104,13 @@ is under the pointer, as `board-view` does for cards and their badges.
 `virtual-lists.test.ts` draws the rows with a stand-in for the app
 (`fake-app.ts`) and fails on such a handler; a mod that starts to use a
 lazy list needs its drawings there.
+
+## Tests that click
+
+`fake-engine.ts` opens a mod's view in the fake app with canned answers, so
+a test can type (`typeInto`), click (`click`), wait for the view's tasks
+(`LiveCx`) and read what is drawn and what was sent. `herdr-app check`
+draws the same views from the sample data of their `preview()`.
 
 ## Installing
 

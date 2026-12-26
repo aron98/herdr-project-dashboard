@@ -83,21 +83,59 @@ function rangeList(kind: string, count: number, render: Rows): FakeElement {
 }
 
 /** A constructor of retained state, allowed only outside `render` and layout. */
-function state(kind: string, methods: () => object) {
+function state(kind: string, methods: (options?: { placeholder?: string }) => object) {
   return {
-    new: () => {
+    new: (options?: { placeholder?: string }) => {
       if (phase !== "event") throw new Error(`${kind}.new() is not allowed while drawing`);
-      return methods();
+      return methods(options);
     },
   };
 }
 
-const inputState = () => ({
-  on: () => true,
-  value: () => "",
-  set_value: () => {},
-  release: () => true,
-});
+/** The input states made since {@link installFakeApp}, by placeholder: {@link typeInto} finds them. */
+const inputs = new Map<string, FakeInput>();
+
+class FakeInput {
+  private text = "";
+  private readonly handlers = new Map<string, (event: unknown, cx: FakeCx) => void>();
+  on(event: string, handler: (event: unknown, cx: FakeCx) => void) {
+    this.handlers.set(event, handler);
+    return true;
+  }
+  value = () => this.text;
+  set_value(text: string) {
+    this.text = text;
+  }
+  focus() {}
+  release = () => true;
+  type(text: string, cx: FakeCx) {
+    this.text = text;
+    this.handlers.get("change")?.({}, cx);
+  }
+}
+
+/** A state of an `Input` or `Textarea`; the newest one with a placeholder is the one typed into. */
+function fakeInput(options?: { placeholder?: string }): FakeInput {
+  const input = new FakeInput();
+  inputs.set(options?.placeholder ?? "", input);
+  return input;
+}
+
+function inputWith(placeholder: string): FakeInput {
+  const input = inputs.get(placeholder);
+  if (input === undefined) throw new Error(`no field with the placeholder "${placeholder}"`);
+  return input;
+}
+
+/** Types into the field with a placeholder, as the person does (its `change` handler runs). */
+export function typeInto(placeholder: string, text: string, cx: FakeCx): void {
+  inputWith(placeholder).type(text, cx);
+}
+
+/** What the field with a placeholder shows. */
+export function textIn(placeholder: string): string {
+  return inputWith(placeholder).value();
+}
 
 /** How far every virtual list is scrolled, in written px; tests set it. */
 export const scroll = { y: 0 };
@@ -107,6 +145,10 @@ const component = (kind: string) => ({ new: () => element(kind) });
 const kit = {
   div: () => element("div"),
   View: class {},
+  PathBuilder: {
+    fill: () => element("PathBuilder"),
+    stroke: () => element("PathBuilder"),
+  },
   list: (_id: string, count: number, _key: unknown, render: (i: number, cx: FakeCx) => unknown) =>
     rangeList("list", count, (range, cx) =>
       Array.from({ length: range.end }, (_, i) => render(i, cx)),
@@ -125,7 +167,10 @@ const base = {
   Input: component("Input"),
   Popover: component("Popover"),
   Scrollbar: { vertical: () => element("Scrollbar"), horizontal: () => element("Scrollbar") },
-  InputState: state("InputState", inputState),
+  InputState: state("InputState", fakeInput),
+  Textarea: component("Textarea"),
+  TextareaState: state("TextareaState", fakeInput),
+  TextView: { markdown: () => element("TextView") },
   VirtualListScrollHandle: state("VirtualListScrollHandle", () => ({
     offset: () => ({ x: 0, y: scroll.y }),
     scroll_to_item: () => {},
@@ -136,20 +181,30 @@ const base = {
 /** The overlays the mod opened (`openOverlay`), oldest first. */
 export const overlays: { mod: string; props: Record<string, unknown> }[] = [];
 
+/** The app commands the mod ran (`run`), oldest first. */
+export const commands: { name: string; args: Record<string, unknown> }[] = [];
+
+/** The overlays the mod closed (`closeOverlay`), oldest first. */
+export const closedOverlays: string[] = [];
+
+/** What `props()` gives the next view: a test sets it before `init`. */
+export const given: { props: Record<string, unknown> } = { props: {} };
+
 const COLOURS = new Proxy({}, { get: (_target, name) => `#${String(name)}` });
 
 const herdr = {
   agents: () => [],
   checking: () => false,
-  closeOverlay: () => {},
+  closeOverlay: (id: string) => closedOverlays.push(id),
   home: () => "/home/person",
   nextCommand: async () => "",
   notify: () => {},
   openOverlay: (overlay: (typeof overlays)[number]) => overlays.push(overlay),
   panes: () => [],
-  props: () => ({}),
+  props: () => given.props,
   readTextFile: async () => "",
-  run: () => {},
+  run: (name: string, args: Record<string, unknown>) => commands.push({ name, args }),
+  focused: () => null,
   setShared: () => {},
   settings: () => ({ zoom: 1 }),
   shared: () => undefined,
@@ -183,6 +238,40 @@ export class FakeCx {
   notify() {
     if (phase === "rows") throw new Error("cx.notify() is refused inside a list's item renderer");
   }
+}
+
+/**
+ * A `cx` whose tasks run, against a client that `init` didn't start: a test
+ * gives the view's client its `request` and `get`, then waits with
+ * {@link settle}.
+ */
+export class LiveCx extends FakeCx {
+  private tasks: Promise<unknown>[] = [];
+  override spawn(task?: (cx: LiveCx) => Promise<unknown>) {
+    if (task) this.tasks.push(task(this));
+  }
+  /** Waits for the tasks, and for those they start. */
+  async settle() {
+    while (this.tasks.length > 0) await Promise.all(this.tasks.splice(0));
+  }
+}
+
+/** A click on the element with an id; throws when it isn't drawn or takes no click. */
+export function click(root: FakeElement, id: string, cx: FakeCx): void {
+  const el = having(root, "id", id).at(-1);
+  const handler = el && argsOf(el, "on_click")?.[0];
+  if (typeof handler !== "function") throw new Error(`nothing to click with the id "${id}"`);
+  handler({ click_count: 1 }, cx);
+}
+
+/** Every text drawn under `root`, in order. */
+export function texts(root: FakeElement): string[] {
+  return descendants(root).flatMap((el) =>
+    el.calls
+      .filter((call) => call.name === "child" || call.name === "children")
+      .flatMap((call) => call.args.flat())
+      .filter((arg): arg is string => typeof arg === "string"),
+  );
 }
 
 /** Everything drawn under `root`, itself and the rows of lists included. */

@@ -10,6 +10,7 @@
     "./run-actions": "./run-actions/index.ts",
     "./settings-editor": "./settings/edit.ts",
     "./ticket-dialog": "./ticket-dialog/index.ts",
+    "./view-actions": "./view-actions/index.ts",
     "./version": "./model/version.ts",
     "./workflow-editor": "./workflow/for-mods.ts",
     "./workflow-graph": "./workflow/for-web.ts"
