@@ -16,6 +16,7 @@ import {
   permissionRequests,
   type Ticket,
   type Workflow,
+  workflowFileProblems,
 } from "@herdr-board/core";
 import type { InboxEntry } from "@herdr-board/engine";
 import { loadGlobalConfig } from "@herdr-board/engine/main";
@@ -502,15 +503,7 @@ async function workflowValidate(args: ParsedArgs, context: CliContext): Promise<
   } else {
     const client = await EngineClient.connect(context);
     const health = await client.get<Health>("/v1/health");
-    const dir = `projects/${slug}`;
-    for (const f of health.problems.invalid_files) {
-      const ours =
-        f.path === dir ||
-        f.path === `${dir}/project.toml` ||
-        f.path === `${dir}/workflow.toml` ||
-        (!f.path.startsWith("projects/") && f.path.endsWith("workflow.toml"));
-      if (ours) problems.push(`${f.path}${f.field ? ` ${f.field}` : ""}: ${f.message}`);
-    }
+    problems.push(...workflowFileProblems(slug as string, health.problems.invalid_files));
     if (problems.length === 0) {
       // A project that isn't loaded and has no problem doesn't exist: a 404.
       await client.get(`/v1/projects/${encodeURIComponent(slug as string)}/workflow`);

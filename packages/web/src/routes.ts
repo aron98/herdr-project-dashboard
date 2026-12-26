@@ -18,6 +18,10 @@ export type Route =
   | { page: "workflow"; project: string }
   | { page: "settings" }
   | { page: "project-settings"; project: string }
+  /** `id`: the schedule open in the editor, `NEW_SCHEDULE` for a new one. */
+  | { page: "schedules"; project: string; id: string | null }
+  | { page: "new-ticket"; project: string }
+  | { page: "new-project" }
   | { page: "unknown"; path: string };
 
 /** Home, its inbox filtered to a project when one is given. */
@@ -55,6 +59,18 @@ export function projectSettingsPath(project: string): string {
   return `/projects/${encodeURIComponent(project)}/settings`;
 }
 
+/** The Schedules page, with a schedule (or `NEW_SCHEDULE`) open in the editor when one is given. */
+export function schedulesPagePath(project: string, id: string | null = null): string {
+  const path = `/projects/${encodeURIComponent(project)}/schedules`;
+  return id === null ? path : `${path}?id=${encodeURIComponent(id)}`;
+}
+
+export function newTicketPagePath(project: string): string {
+  return `/projects/${encodeURIComponent(project)}/tickets/new`;
+}
+
+export const NEW_PROJECT_PATH = "/new-project";
+
 /** The page an address shows. */
 export function parseRoute(pathname: string, search: string): Route {
   const query = new URLSearchParams(search);
@@ -62,13 +78,19 @@ export function parseRoute(pathname: string, search: string): Route {
     .split("/")
     .filter((part) => part !== "")
     .map(decode);
-  const [first, second, third] = parts;
+  const [first, second, third, fourth] = parts;
   if (parts.length === 0) return { page: "home", project: query.get("project") || null };
   if (first === "projects" && second !== undefined) {
     if (parts.length === 2) return { page: "board", project: second };
     if (parts.length === 3 && third === "workflow") return { page: "workflow", project: second };
     if (parts.length === 3 && third === "settings") {
       return { page: "project-settings", project: second };
+    }
+    if (parts.length === 3 && third === "schedules") {
+      return { page: "schedules", project: second, id: query.get("id") || null };
+    }
+    if (parts.length === 4 && third === "tickets" && fourth === "new") {
+      return { page: "new-ticket", project: second };
     }
   }
   if (first === "tickets" && second !== undefined && parts.length === 2) {
@@ -81,6 +103,7 @@ export function parseRoute(pathname: string, search: string): Route {
   if (first === "runs" && second !== undefined && parts.length === 3 && third === "agent") {
     return { page: "agent", run: second };
   }
+  if (first === "new-project" && parts.length === 1) return { page: "new-project" };
   if (first === "settings" && parts.length === 1) return { page: "settings" };
   return { page: "unknown", path: pathname };
 }

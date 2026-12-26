@@ -6,14 +6,18 @@
  * browser (`breadcrumb.tsx` draws it).
  */
 import { TAB_NAMES } from "@herdr-board/core/ticket-dialog";
+import { NEW_SCHEDULE } from "@herdr-board/core/view-actions";
 import {
   agentPath,
   boardPath,
   draftPath,
   homePath,
+  NEW_PROJECT_PATH,
+  newTicketPagePath,
   projectSettingsPath,
   type Route,
   SETTINGS_PATH,
+  schedulesPagePath,
   ticketPath,
   workflowPath,
 } from "./routes.ts";
@@ -120,6 +124,29 @@ export function crumbsFor(route: Route, facts: CrumbFacts = {}): Crumb[] {
         { label: "Settings", href: projectSettingsPath(route.project) },
       ];
       break;
+    case "schedules":
+      trail = [
+        home,
+        project(route.project),
+        { label: "Schedules", href: schedulesPagePath(route.project) },
+      ];
+      if (route.id !== null) {
+        trail.push({
+          label: route.id === NEW_SCHEDULE ? "New schedule" : route.id,
+          href: schedulesPagePath(route.project, route.id),
+        });
+      }
+      break;
+    case "new-ticket":
+      trail = [
+        home,
+        project(route.project),
+        { label: "New ticket", href: newTicketPagePath(route.project) },
+      ];
+      break;
+    case "new-project":
+      trail = [home, { label: "New project", href: NEW_PROJECT_PATH }];
+      break;
     case "settings":
       trail = [home, { label: "Settings", href: SETTINGS_PATH }];
       break;
@@ -139,13 +166,14 @@ export function crumbTitle(crumbs: readonly Crumb[]): string {
 
 /**
  * Where the project switcher goes for `project`: the same page of the other
- * project where there is one (its board, workflow, settings or filtered inbox), its
+ * project where there is one (its board, workflow, settings, schedules or filtered inbox), its
  * board otherwise.
  */
 export function switchTo(route: Route, project: string): string {
   if (route.page === "home") return homePath(project);
   if (route.page === "workflow") return workflowPath(project);
   if (route.page === "project-settings") return projectSettingsPath(project);
+  if (route.page === "schedules") return schedulesPagePath(project);
   return boardPath(project);
 }
 

@@ -118,7 +118,11 @@ describe("schedule endpoints", () => {
       DAILY,
       201,
     );
-    expect(schedule as unknown).toEqual({ ...DAILY, next_run: "2026-12-02T06:00:00.000Z" });
+    expect(schedule as unknown).toEqual({
+      ...DAILY,
+      next_run: "2026-12-02T06:00:00.000Z",
+      version: expect.any(String),
+    });
     const text = await readFile(join(dir, "projects/dash/schedules/daily-report.md"), "utf8");
     expect(text).toContain("id: daily-report");
     expect(text).toContain("Write the report.");
@@ -264,6 +268,34 @@ describe("schedule endpoints", () => {
     );
     expect(error.error.code).toBe("invalid_file");
     expect(s.problems().map((p) => p.path)).toContain("projects/dash/schedules/weekly-deps.md");
+  });
+
+  test("a change or deletion based on an old version is refused", async () => {
+    const s = await start();
+    const path = "/v1/projects/dash/schedules/weekly-deps";
+    const read = async () => (await call<{ schedule: ScheduleView }>("GET", path)).schedule;
+    const old = (await read()).version;
+    await call("PATCH", `${path}?version=${old}`, { cron: "0 7 * * 1" });
+    const { version } = await read();
+    expect(version).not.toBe(old);
+
+    for (const [method, body] of [["PATCH", { enabled: false }], ["DELETE"]] as const) {
+      const refused = await call<ErrorBody>(method, `${path}?version=${old}`, body, 409);
+      expect(refused.error).toMatchObject({
+        code: "schedule_conflict",
+        details: { schedule: "weekly-deps", version },
+      });
+    }
+    expect(await read()).toMatchObject({ enabled: true, cron: "0 7 * * 1", version });
+
+    // The same schedule read from its file again has the same version.
+    await s.commit();
+    await server?.stop();
+    await scheduler?.stop();
+    await s.close();
+    await start();
+    expect((await read()).version).toBe(version);
+    await call("DELETE", `${path}?version=${version}`);
   });
 
   test("DELETE removes a schedule; its tickets stay", async () => {

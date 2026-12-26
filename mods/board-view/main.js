@@ -23,7 +23,9 @@
  *   dimmed; a rejected move springs back and a toast says why. The board
  *   changes only when it is read again after the engine made the move.
  * - Toolbar: project switcher, filter (`text label:<name> type:<type>`, and
- *   type chips), "Workflow", which opens the project's workflow editor
+ *   type chips), "New ticket" and "New from prompt", which open the ticket
+ *   mod's dialogs, "Schedules", which opens this view with
+ *   `view: "schedules"` as a tab (`schedules-panel.js`), "Workflow", which opens the project's workflow editor
  *   (`board-workflow`) as a tab, and "Settings", which opens the settings
  *   view (`board-settings`) on the project's page.
  *
@@ -33,8 +35,9 @@
  * down to a card's pull request badge: a click on it opens the pull request
  * in the browser, and a press on it never starts a drag.
  *
- * Props: `{ "project": "<slug>", "client_toml": "/path/client.toml" }`, both
- * optional: without a project, the view lists the projects to pick from.
+ * Props: `{ "project": "<slug>", "view": "schedules", "client_toml":
+ * "/path/client.toml" }`, all optional: without a project, the view lists
+ * the projects to pick from, with New project (`board-settings`).
  *
  * Sizes from `on_size_change` and event positions are window px; they are
  * divided by the app's zoom before they meet the written px of the elements.
@@ -91,6 +94,7 @@ import {
   projectFromProps,
   SIZES,
   toWritten,
+  viewFromProps,
   WORKING_FRAMES,
   zoomOf,
 } from "./board.js";
@@ -111,7 +115,10 @@ import {
 import { findRun, goToAgent, runsPath, SpaceNamer } from "./lib/board-agent.js";
 import { createBoardClient, nameRunSpaces, takeAgentRoute } from "./lib/board-io.js";
 import { TICKET_MOD } from "./lib/board-toasts.js";
+import { SchedulesPanel } from "./schedules-panel.js";
 
+/** This mod, for the Schedules tab. */
+const BOARD_MOD = "board-view";
 /** The workflow editor's mod (`mods/board-workflow`). */
 const WORKFLOW_MOD = "board-workflow";
 /** The settings view's mod (`mods/board-settings`). */
@@ -153,16 +160,23 @@ export default class BoardView extends View {
     this.client = createBoardClient(typeof configPath === "string" ? { configPath } : {});
     /** @type {string | null} */
     this.slug = projectFromProps(p);
+    /** @type {SchedulesPanel | null} The schedules, when the props ask for them. */
+    this.schedules =
+      viewFromProps(p) === "schedules" || checking()
+        ? new SchedulesPanel(this.slug, this.client, cx.focus_handle())
+        : null;
+    // The schedules view shows no board, so it reads none.
+    const boardSlug = this.schedules === null ? this.slug : null;
     this.projects = this.client.resource("/v1/projects", {
       affects: (change) => change.kind === "project",
     });
     /** @type {import("./lib/board-client.js").Resource<Board>} */
-    this.board = this.client.resource(this.slug === null ? null : boardPath(this.slug), {
+    this.board = this.client.resource(boardSlug === null ? null : boardPath(boardSlug), {
       affects: (change) => affectsBoard(change, this.slug),
     });
     // The inbox's "node unreachable" notices warn on cards (§7.3): the board
     // reloads when the project's notices change, not on every inbox change.
-    this.notices = this.client.resource(this.slug === null ? null : inboxPath(this.slug), {
+    this.notices = this.client.resource(boardSlug === null ? null : inboxPath(boardSlug), {
       affects: affectsNotices,
     });
     this.cardNotices = new CardNotices();
@@ -221,6 +235,7 @@ export default class BoardView extends View {
       await this.client.run({
         sleep: (ms) => cx.sleep(ms),
         notify: () => {
+          this.schedules?.sync();
           if (this.cardNotices.changed(this.notices.data)) {
             void this.board.reload().then(() => cx.notify());
           }
@@ -231,6 +246,7 @@ export default class BoardView extends View {
   }
 
   async close() {
+    this.schedules?.release();
     this.filter.release();
     this.list.release();
     await this.client.stop();
@@ -242,6 +258,7 @@ export default class BoardView extends View {
   switchTo(slug, cx) {
     if (slug === this.slug) return;
     this.slug = slug;
+    if (this.schedules !== null) return this.schedules.moveTo(slug, cx);
     // A reload of the old project still on its way is dropped when it answers.
     this.board.moveTo(boardPath(slug));
     this.notices.moveTo(inboxPath(slug));
@@ -342,6 +359,54 @@ export default class BoardView extends View {
       props: {
         ticket: key,
         tab: "details",
+        ...(this.configPath !== null && { client_toml: this.configPath }),
+      },
+    });
+  }
+
+  /**
+   * New ticket or New from prompt (§3.1): the ticket mod's dialog.
+   *
+   * @param {{ new: true } | { plan: true }} what
+   */
+  openNew(what) {
+    if (this.slug === null || checking()) return;
+    openOverlay({
+      mod: TICKET_MOD,
+      kind: "dialog",
+      modal: true,
+      width: "plan" in what ? 620 : 760,
+      height: "plan" in what ? 0.5 : 0.85,
+      props: {
+        ...what,
+        project: this.slug,
+        ...(this.configPath !== null && { client_toml: this.configPath }),
+      },
+    });
+  }
+
+  /** The project's schedules (§3.1), as a tab of this mod. */
+  openSchedules() {
+    if (this.slug === null || checking()) return;
+    run("tab.new", {
+      name: `Schedules · ${this.slug}`,
+      mod: BOARD_MOD,
+      props: {
+        project: this.slug,
+        view: "schedules",
+        ...(this.configPath !== null && { client_toml: this.configPath }),
+      },
+    });
+  }
+
+  /** New project (§3.1), a page of the settings view, as a tab. */
+  openNewProject() {
+    if (checking()) return;
+    run("tab.new", {
+      name: "New project",
+      mod: SETTINGS_MOD,
+      props: {
+        page: "new-project",
         ...(this.configPath !== null && { client_toml: this.configPath }),
       },
     });
@@ -576,6 +641,26 @@ export default class BoardView extends View {
     const t = theme();
     this.loadCollapsed();
     nameRunSpaces(this.namer, this.projects.data);
+    if (this.schedules !== null && !checking()) {
+      if (this.slug !== null) return this.schedules.render(t);
+      return div()
+        .size_full()
+        .bg(t.canvas)
+        .text_color(t.foreground)
+        .text_size(TEXT)
+        .child(this.picker(t));
+    }
+    // `herdr-app check` goes through both views.
+    if (checking()) {
+      return v_flex()
+        .size_full()
+        .child(this.boardView(t))
+        .children([this.schedules?.render(t)]);
+    }
+    return this.boardView(t);
+  }
+
+  boardView(t) {
     const board = this.board.data;
     const model = board === undefined ? null : this.model(board);
     return v_flex()
@@ -650,41 +735,28 @@ export default class BoardView extends View {
           ),
       )
       .child(div().flex_1())
-      .when(this.slug !== null, (el) =>
-        el.child(
-          div()
-            .id("open-workflow")
-            .px(8)
-            .py(2)
-            .rounded(4)
-            .border(1)
-            .border_color(t.border)
-            .text_size(SMALL)
-            .text_color(t.muted)
-            .cursor_pointer()
-            .hover((s) => s.bg(t.hover))
-            .tooltip("Open the project's workflow editor")
-            .on_click(() => this.openWorkflow())
-            .child("Workflow"),
-        ),
-      )
-      .when(this.slug !== null, (el) =>
-        el.child(
-          div()
-            .id("open-settings")
-            .px(8)
-            .py(2)
-            .rounded(4)
-            .border(1)
-            .border_color(t.border)
-            .text_size(SMALL)
-            .text_color(t.muted)
-            .cursor_pointer()
-            .hover((s) => s.bg(t.hover))
-            .tooltip("Open the project's settings")
-            .on_click(() => this.openSettings())
-            .child("Settings"),
-        ),
+      .when(this.slug !== null || checking(), (el) =>
+        el.children([
+          toolButton(t, "new-ticket", "New ticket", "Create a ticket in this project", () =>
+            this.openNew({ new: true }),
+          ),
+          toolButton(
+            t,
+            "new-from-prompt",
+            "New from prompt",
+            "Have a planning agent draft tickets",
+            () => this.openNew({ plan: true }),
+          ),
+          toolButton(t, "open-schedules", "Schedules", "Open the project's schedules", () =>
+            this.openSchedules(),
+          ),
+          toolButton(t, "open-workflow", "Workflow", "Open the project's workflow editor", () =>
+            this.openWorkflow(),
+          ),
+          toolButton(t, "open-settings", "Settings", "Open the project's settings", () =>
+            this.openSettings(),
+          ),
+        ]),
       )
       .when(model !== null, (el) =>
         el.child(
@@ -831,11 +903,8 @@ export default class BoardView extends View {
   /** Without a project in props: the projects to pick from. */
   picker(t) {
     const projects = this.projects.data?.projects;
-    if (projects === undefined || projects.length === 0) {
-      const text =
-        projects === undefined
-          ? (this.projects.error?.message ?? this.connectionText() ?? "Loading…")
-          : "No projects yet: board project add";
+    if (projects === undefined) {
+      const text = this.projects.error?.message ?? this.connectionText() ?? "Loading…";
       return div().size_full().flex().items_center().justify_center().text_color(t.dim).child(text);
     }
     return v_flex()
@@ -845,7 +914,11 @@ export default class BoardView extends View {
       .pt(40)
       .gap(8)
       .overflow_y_scrollbar()
-      .child(div().text_color(t.muted).child("Pick a project"))
+      .child(
+        div()
+          .text_color(t.muted)
+          .child(projects.length === 0 ? "No projects yet" : "Pick a project"),
+      )
       .children(
         projects.map((p) =>
           h_flex()
@@ -869,6 +942,11 @@ export default class BoardView extends View {
                 .child(p.name ?? p.slug),
             )
             .child(div().text_color(t.dim).child(p.slug)),
+        ),
+      )
+      .child(
+        toolButton(t, "new-project", "New project", "Add a repository to the board", () =>
+          this.openNewProject(),
         ),
       );
   }
@@ -1284,6 +1362,25 @@ function ghost(t, drag) {
     .child(glyphElement(t, c.state))
     .child(div().flex_none().text_color(t.muted).text_size(SMALL).child(c.key))
     .child(div().flex_1().truncate().child(c.title));
+}
+
+/** A button of the toolbar. */
+function toolButton(t, id, label, tooltip, onClick) {
+  return div()
+    .id(id)
+    .flex_none()
+    .px(8)
+    .py(2)
+    .rounded(4)
+    .border(1)
+    .border_color(t.border)
+    .text_size(SMALL)
+    .text_color(t.muted)
+    .cursor_pointer()
+    .hover((s) => s.bg(t.hover))
+    .tooltip(tooltip)
+    .on_click(() => onClick())
+    .child(label);
 }
 
 function progressBar(t, fill) {

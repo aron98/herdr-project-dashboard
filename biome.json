@@ -15,6 +15,7 @@
       "!mods/**/lib/account-views.*",
       "!mods/**/lib/run-actions.*",
       "!mods/**/lib/ticket-dialog.*",
+      "!mods/**/lib/view-actions.*",
       "!mods/**/lib/workflow-editor.*"
     ]
   },

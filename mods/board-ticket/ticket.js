@@ -13,6 +13,7 @@
  */
 
 import { TABS } from "./lib/ticket-dialog.js";
+import { createProblems, EMPTY_TICKET, newTicketBody, newTicketSets } from "./lib/view-actions.js";
 
 export {
   askedBy,
@@ -70,6 +71,7 @@ export {
   TEXT_FIELDS,
   ticketPath,
 } from "./lib/ticket-dialog.js";
+export { createProblems, EMPTY_TICKET, newTicketBody };
 
 /** @typedef {import("./lib/ticket-dialog.js").TabId} TabId */
 /** @typedef {import("./lib/ticket-dialog.js").Field} Field */
@@ -96,6 +98,54 @@ export function tabFromProps(props) {
   return typeof tab === "string" && /** @type {readonly string[]} */ (TABS).includes(tab)
     ? /** @type {TabId} */ (tab)
     : "details";
+}
+
+/**
+ * What the props start instead of showing a ticket (§3.1): a new ticket
+ * (`{ "new": true }`) or New from prompt (`{ "plan": true }`), for `project`
+ * or for one picked in the view. Null with neither.
+ *
+ * @param {unknown} props
+ * @returns {{ kind: "new" | "plan"; project: string | null } | null}
+ */
+export function startFromProps(props) {
+  const p = /** @type {{ new?: unknown; plan?: unknown; project?: unknown } | null | undefined} */ (
+    props
+  );
+  const kind = p?.new === true ? "new" : p?.plan === true ? "plan" : null;
+  if (kind === null) return null;
+  const project = typeof p?.project === "string" && p.project !== "" ? p.project : null;
+  return { kind, project };
+}
+
+/** The tabs of a new ticket: it has no review, runs or history yet. */
+export const NEW_TICKET_TABS = /** @type {const} */ (["details", "dependencies"]);
+
+/**
+ * The dialog's answer for a ticket that isn't there yet: an empty one, with
+ * the permission sets it can ask for.
+ *
+ * @param {string | null} project
+ * @param {{ sets: { name: string; description: string }[] } | undefined} permissions `GET /v1/permissions`.
+ */
+export function newTicketDetail(project, permissions) {
+  return {
+    ticket: EMPTY_TICKET,
+    project,
+    children: [],
+    permissions: newTicketSets(permissions?.sets),
+  };
+}
+
+/**
+ * Why Create can't be sent yet, or null.
+ *
+ * @param {string | null} project
+ * @param {Partial<Record<import("./lib/ticket-dialog.js").Field, string>>} edits
+ */
+export function createBlocker(project, edits) {
+  if (project === null) return "Pick the project first";
+  return (edits.title ?? "").trim() === "" ? "A new ticket needs a title" : null;
 }
 
 /**

@@ -30,7 +30,13 @@ import {
 import { askForNotifications, notificationPermission } from "./notify.ts";
 import { rowView, STATE_LABELS } from "./pulse.ts";
 import { useResource } from "./resource.ts";
-import { ACCOUNTS_SECTION_PATH, boardPath, homePath, ticketPath } from "./routes.ts";
+import {
+  ACCOUNTS_SECTION_PATH,
+  boardPath,
+  homePath,
+  NEW_PROJECT_PATH,
+  ticketPath,
+} from "./routes.ts";
 import { type RunActionMessage, RunActionNote, RunActions } from "./run-actions.tsx";
 
 export interface HomeProps {
@@ -102,11 +108,7 @@ function PulseRows({
         </a>
       )}
       {pulse === null && <p class="muted">Loading…</p>}
-      {pulse !== null && pulse.rows.length === 0 && (
-        <p class="muted">
-          No projects yet. Add one with <code>board project add</code>.
-        </p>
-      )}
+      {pulse !== null && pulse.rows.length === 0 && <p class="muted">No projects yet.</p>}
       {pulse !== null && pulse.rows.length > 0 && (
         <ul class="pulse-rows" data-testid="pulse">
           {pulse.rows.map((row) => {
@@ -155,6 +157,9 @@ function PulseRows({
           })}
         </ul>
       )}
+      <p>
+        <a href={NEW_PROJECT_PATH}>New project</a>
+      </p>
     </section>
   );
 }

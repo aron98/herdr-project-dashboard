@@ -1,11 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { NEW_SCHEDULE } from "@herdr-board/core/view-actions";
 import {
   agentPath,
   boardPath,
   draftPath,
   homePath,
+  NEW_PROJECT_PATH,
+  newTicketPagePath,
   parseRoute,
   SETTINGS_PATH,
+  schedulesPagePath,
   ticketPath,
   workflowPath,
 } from "./routes.ts";
@@ -35,6 +39,15 @@ describe("parseRoute", () => {
     expect(route(draftPath("d1"))).toEqual({ page: "draft", id: "d1" });
     expect(route(agentPath("r/1"))).toEqual({ page: "agent", run: "r/1" });
     expect(route(SETTINGS_PATH)).toEqual({ page: "settings" });
+    expect(route(NEW_PROJECT_PATH)).toEqual({ page: "new-project" });
+    expect(route(newTicketPagePath("dash"))).toEqual({ page: "new-ticket", project: "dash" });
+    const schedules = { page: "schedules", project: "dash" } as const;
+    expect(route(schedulesPagePath("dash"))).toEqual({ ...schedules, id: null });
+    // A schedule may be called "new"; the marker for an unsaved one is no id.
+    for (const id of ["new", NEW_SCHEDULE]) {
+      expect(route(schedulesPagePath("dash", id))).toEqual({ ...schedules, id });
+    }
+    expect(route(schedulesPagePath("dash", "a&b"))).toEqual({ ...schedules, id: "a&b" });
   });
 
   test("details is the default tab; unknown tabs are ignored", () => {
