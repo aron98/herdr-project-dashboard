@@ -87,7 +87,7 @@ export async function read<T>(request: APIRequestContext, path: string): Promise
 /** Calls the e2e server's seed endpoint (`seed.ts`). */
 export async function seed(
   request: APIRequestContext,
-  what: "review" | "draft" | "run" | "pr",
+  what: "review" | "draft" | "run" | "pr" | "repo" | "issue" | "sync-pass",
   body: Record<string, unknown>,
 ): Promise<unknown> {
   const base = new URL(test.info().project.use.baseURL ?? "http://127.0.0.1:7399");

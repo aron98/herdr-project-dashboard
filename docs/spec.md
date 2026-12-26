@@ -227,6 +227,13 @@ Actions per item:
   sandboxed profile the item says the set can't be granted and offers only
   Refuse. In the inbox mod they show under the selected item, with the keys
   `a` and `x`.
+- **Accept**, for the `triage` item of a ticket that waits for the person
+  to accept an outsider's text (§14.7; the item's `awaits_acceptance` says
+  so). It doesn't ask first; a line beside it says that agents may read and
+  run the ticket from then on. In the inbox mod it and a `sync_conflict`
+  item's buttons show under the selected item, Accept with the key `a`.
+  The selection stays on its item when others come or go; when the selected
+  item itself went, the first `a` only names the ticket it would accept.
 - **Restart**, **Take over** and **Cancel run** act on the item's run
   (§7.8): all three for an implementation run's `agent_stopped`, Take over
   and Cancel run for its `agent_blocked`, and only Cancel run for the item
@@ -236,7 +243,8 @@ Actions per item:
   chat (End chat, §9.3). Restart and Take over need the ticket in an `active` state, so an
   implementation run's item whose ticket is in another state, such as
   `review`, offers only Cancel run too (the item's `state_category` says
-  which). Take over and
+  which). While the ticket waits for the person to accept an outsider's text
+  (§14.7) no run of it can start, so Restart isn't offered. Take over and
   Cancel run ask first (Enter and Esc keep the run). The engine's refusal is
   shown with its reason (`not_restartable`, `cannot_take_over`,
   `at_capacity`, `not_latest`, `accounts_exhausted`, …); after an action, a line says what it did,
@@ -287,7 +295,9 @@ No parent     │ ...
   Clicking the badge opens the pull request in the browser; dropping a card
   on it doesn't. In a project
   linked to GitHub's issues (§14), an issue badge, `#<number>`, marked
-  while a field waits on a conflict, opens the issue. Blocked cards are
+  while a field waits on a conflict, opens the issue; on a column of the mod
+  too narrow for both badges the pull request's stays, and the hover line
+  names the issue. Blocked cards are
   dimmed.
 
 | Glyph | Card state |
@@ -387,7 +397,8 @@ Tabs:
    engine's refusals are shown with their reason. Until the project's
    workflow has loaded, which says whether the ticket's state is `active`,
    the actions wait with a line saying so; if it can't be loaded, the line
-   says why and only Cancel run is offered.
+   says why and only Cancel run is offered. While the ticket waits to be
+   accepted (§14.7), Restart isn't offered and a line says so.
 5. **History**: status changes, with who made them and when
    (`GET /v1/tickets/:key/history`). A time git can only bound (commits are
    batched, §5.6) reads as `≤ time`: the change was made at or before it.
@@ -549,7 +560,15 @@ Its pages, in a side list:
   override**), its **Issue sync** (§14: the linked repository, direction
   and other `[sync]` settings, the status, progress, last poll and last
   error, the waiting conflicts, **Link** with a dry run first, **Sync
-  now** and **Unlink**), and **New project**.
+  now** and **Unlink**), and **New project**. Link is offered only after a
+  dry run of exactly what the form says; it asks what the engine wants
+  confirmed, and Unlink asks first. A confirmation sends the very link that
+  was asked about, and a question goes once the form, or the linked
+  repository, is another one. A sync's start, progress and end aren't
+  in the change feed, so both views ask for the status again every 3 s
+  while it links or syncs and every 30 s otherwise. A `sync_failed` item
+  opens the page at the section: `/projects/<slug>/settings#sync` on the
+  web, `props: {project, section: "sync"}` in the mod.
 
 Every page follows §12.5: fields validated by the engine as they are
 edited (`dry_run`), the settings that stay in files shown read-only with
@@ -6390,8 +6409,9 @@ with the author `human`:
   what is missing; no `people` for a repository an organization owns a
   400 `invalid_settings`; without `confirm`, a 409
   `confirmation_required` (§12.5) naming `sync.people` (the logins whose
-  changes the board takes) and, for a public repository, `sync.repo`
-  (`confirm: true` confirms both; a dry run needs none); an `into` that isn't a `todo` state a
+  changes the board takes) and, for a public repository, `sync.repo`, with
+  the `repo` and `people` it asks about, which a view sends with the
+  confirmation (`confirm: true` confirms both; a dry run needs none); an `into` that isn't a `todo` state a
   400 `invalid_settings`. `POST /v1/projects/:slug/sync/unlink` removes
   `[sync]` and answers `{ sync }`. `POST /v1/projects/:slug/sync/now`
   takes an optional `{ export: [keys] }`, to export again tickets whose
@@ -6576,7 +6596,9 @@ Read responses (D45), all JSON objects:
   whether `not_before` is still ahead (`deferred`) and `due` has passed
   (`overdue`), decided by the engine in its host's time zone (D39), so the
   views don't read a date alone in their own; and its pull request's badge
-  (§3.1) as `pr: { number, url, state, checks, merge }`, or `null`.
+  (§3.1) as `pr: { number, url, state, checks, merge }`, or `null`, and its
+  issue's as `issue: { number, url, conflict }` in a linked project
+  (`conflict`: a field waits, §14.5), or `null`.
 - `/v1/projects/:slug/tickets`: `{ tickets }` in key order, front matter
   without the body. `status` and `type` take one or more values (commas or
   repeated); `q` matches words in the key, title, labels and body, ignoring

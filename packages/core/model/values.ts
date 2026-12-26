@@ -15,3 +15,6 @@ export const DEFAULT_PRIORITY: number = 3;
 export const AGENT_POLICIES = ["auto", "never"] as const;
 
 export const SEVERITIES = ["blocker", "major", "minor", "nit"] as const;
+
+/** The label prefix reserved for choosing a node (§7.3). */
+export const NODE_LABEL_PREFIX = "node:";

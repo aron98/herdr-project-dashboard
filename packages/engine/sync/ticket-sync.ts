@@ -63,14 +63,8 @@ import {
   type Written,
   writeIssue,
 } from "./issue-writer.ts";
-import {
-  boardBase,
-  type FullSyncConfig,
-  githubAuthor,
-  type LinkTarget,
-  sameRepoName,
-  snapshotFor,
-} from "./link.ts";
+import { boardBase, githubAuthor, type LinkTarget, snapshotFor } from "./link.ts";
+import { type FullSyncConfig, sameRepoName } from "./linked.ts";
 import { overwritten, type Seen, seenIn, seenOf, since } from "./seen.ts";
 
 /** The fields that wait or are compared: the synced ones and the parent. */

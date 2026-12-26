@@ -582,13 +582,17 @@ describe("linking (§14.1)", () => {
     let error = (await r.json()) as { error: { code: string; details: unknown } };
     expect(error.error).toMatchObject({
       code: "confirmation_required",
-      details: { settings: ["sync.people"] },
+      details: { settings: ["sync.people"], repo: "octo/dash", people: ["octo"] },
     });
     github.knownRepo("octo/dash").private = false;
     r = await link();
     expect(r.status).toBe(409);
     error = (await r.json()) as { error: { code: string; details: unknown } };
-    expect(error.error.details).toEqual({ settings: ["sync.repo"] });
+    expect(error.error.details).toEqual({
+      settings: ["sync.repo"],
+      repo: "octo/dash",
+      people: ["octo"],
+    });
     github.knownRepo("octo/dash").private = true;
     expect(store.project("dash")?.sync).toBeUndefined();
 
@@ -930,6 +934,8 @@ describe("every way of linking goes through the same checks (§14.1, §12.5)", (
     expect(r.status).toBe(409);
     expect(((await r.json()) as { error: { details: unknown } }).error.details).toEqual({
       settings: ["sync.repo"],
+      repo: "octo/dash",
+      people: ["octo"],
     });
   });
 });

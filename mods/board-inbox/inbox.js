@@ -18,13 +18,15 @@ import { elevationActions, inboxRunActions } from "./lib/run-actions.js";
 /** @typedef {import("./lib/run-actions.js").ElevationAction} ElevationAction */
 /** @typedef {import("./lib/run-actions.js").ElevationView} ElevationView */
 /**
- * An item with its permission sets (§7.12), as `GET /v1/inbox` sends it: an
+ * An item with its permission sets (§7.12) and whether its ticket waits for
+ * the person's Accept (§14.7), as `GET /v1/inbox` sends it: an
  * `elevation` item's to sign off, and those a restart of an `agent_stopped`
  * item's run approves again.
  *
  * @typedef {import("./lib/board-toasts.js").InboxEntry & {
  *   elevation?: ElevationView;
  *   restart_sets?: string[];
+ *   awaits_acceptance?: true;
  * }} InboxEntry
  */
 
@@ -141,6 +143,29 @@ export function openProps(item) {
   if (item.ticket !== null) return { ticket: item.ticket, tab: ticketTab(item.kind) };
   if (typeof item.draft === "string" && item.draft !== "") return { draft: item.draft };
   return null;
+}
+
+/**
+ * Where a `sync_failed` item opens (§3.1): the project's settings on its
+ * issue sync, as a tab. Null for any other item.
+ *
+ * @param {{ kind: InboxKind; project: string | null }} item
+ * @param {string | null} configPath The `client.toml` this view reads, if not the usual one.
+ */
+export function syncSettingsCommand(item, configPath) {
+  if (item.kind !== "sync_failed" || item.project === null) return null;
+  return {
+    name: "tab.new",
+    args: {
+      name: `Settings · ${item.project}`,
+      mod: "board-settings",
+      props: {
+        project: item.project,
+        section: "sync",
+        ...(configPath !== null && { client_toml: configPath }),
+      },
+    },
+  };
 }
 
 /**
@@ -319,6 +344,22 @@ export function pendingQuestion(confirming, items, selected) {
   return confirming;
 }
 
+/**
+ * Which line is selected in `items`: the item that was, wherever it is by
+ * now; when it is gone, the line in its place, and `fell` says so.
+ *
+ * @param {number} selected The selected line of the items drawn last.
+ * @param {readonly string[]} drawn Their ids.
+ * @param {readonly { id: string }[]} items
+ */
+export function keptSelection(selected, drawn, items) {
+  const id = drawn[selected];
+  const at = items.findIndex((item) => item.id === id);
+  if (at >= 0) return { selected: at, fell: false };
+  const near = Math.max(0, Math.min(selected, items.length - 1));
+  return { selected: near, fell: id !== undefined && items.length > 0 };
+}
+
 /** The keys of the run actions on the selected line (§7.8). */
 export const RUN_ACTION_KEYS = Object.freeze(
   /** @type {Record<string, RunAction>} */ ({ r: "restart", t: "take-over", c: "cancel" }),
@@ -363,7 +404,7 @@ export function elevationKey(/** @type {ElevationAction} */ action) {
  * The run action a key asks for on an item, if the item offers it
  * (`inboxRunActions`), else null.
  *
- * @param {{ kind: InboxKind; ticket: string | null; run?: string | null | undefined; run_kind?: "implement" | "review" | "plan" | null | undefined; state_category?: StateCategory | null | undefined }} item
+ * @param {{ kind: InboxKind; ticket: string | null; run?: string | null | undefined; run_kind?: "implement" | "review" | "plan" | null | undefined; state_category?: StateCategory | null | undefined; awaits_acceptance?: boolean | undefined }} item
  * @param {string} key
  * @returns {RunAction | null}
  */

@@ -589,18 +589,24 @@ function Changes({ changes }: { changes: SettingsWriteAnswer["changes"] }) {
 export function SaveBar({
   editor,
   approvedBy = () => [],
+  unsaved = null,
 }: {
   editor: SettingsEditor;
+  /** What leaving would lose besides the settings, such as `linking dash`. */
+  unsaved?: string | null;
   /** The projects that pre-approve a permission set, for its confirmation. */
   approvedBy?: (set: string) => readonly string[];
 }) {
   const count = editor.edited.length;
-  const leaving = useLeaveGuard(count > 0, (target) => target.pathname === location.pathname);
+  const leaving = useLeaveGuard(
+    count > 0 || unsaved !== null,
+    (target) => target.pathname === location.pathname,
+  );
   return (
     <>
       <SavedNotice editor={editor} />
       {editor.conflicts.length > 0 && <ConflictView editor={editor} />}
-      {(count > 0 || editor.message) && (
+      {(count > 0 || editor.message || leaving.asking) && (
         <div class="save-bar settings-save" data-testid="save-bar">
           {editor.message && (
             <span role="alert" class="problem">
@@ -620,7 +626,10 @@ export function SaveBar({
           )}
           <span class="spacer" />
           {leaving.asking ? (
-            <LeaveConfirm leaving={leaving} edits="saving your settings" />
+            <LeaveConfirm
+              leaving={leaving}
+              edits={count > 0 ? "saving your settings" : (unsaved ?? "")}
+            />
           ) : (
             count > 0 && (
               <>

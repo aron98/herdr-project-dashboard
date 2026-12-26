@@ -58,6 +58,20 @@ describe("the web board and the board mod agree", () => {
     }
   });
 
+  test("on the issue badge", () => {
+    const url = "https://github.com/example/dash/issues/12";
+    for (const c of [
+      card(),
+      card({ issue: { number: 12, url, conflict: false } }),
+      card({ issue: { number: 12, url, conflict: true } }),
+    ]) {
+      const mine = web.cardIssueBadge(c);
+      expect(
+        mine === null ? null : { text: mine.text, colour: mine.tone, tip: mine.tip, url: mine.url },
+      ).toEqual(mod.cardIssueBadge(c));
+    }
+  });
+
   test("on the filter", () => {
     for (const text of ["", "pulse", "label:ui", "type:bug DASH", "LABEL:Api type:task", "x y"]) {
       const filter = web.parseFilter(text);

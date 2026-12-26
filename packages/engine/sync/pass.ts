@@ -64,18 +64,16 @@ import {
   exportable,
   exportTicket,
   externalOf,
-  type FullSyncConfig,
   githubAuthor,
   ifThere,
   importState,
   type LinkTarget,
-  linkedNumber,
   matchedBase,
   relationshipBase,
-  sameRepoName,
   setExternal,
   snapshotFor,
 } from "./link.ts";
+import { type FullSyncConfig, linkedNumber, sameRepoName } from "./linked.ts";
 import {
   type Choice,
   definedSides,

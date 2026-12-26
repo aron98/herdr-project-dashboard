@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { withoutCommentsSection } from "../discovery/index.ts";
 import { DEFAULT_WORKFLOW } from "../workflow/default.ts";
+import { isSyncedLabel } from "./labels.ts";
 import {
   bodyFromOutside,
   hiddenLine,
   hiddenLineTrusted,
   type IssueSnapshot,
-  isSyncedLabel,
   issueBodyText,
   issueValues,
   issueValuesOf,

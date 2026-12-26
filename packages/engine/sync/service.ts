@@ -48,7 +48,7 @@ import {
 import type { GitHubAppService } from "../forge/github/credentials.ts";
 import { GitHubIssues, IssueChanged, type OrgProject, stateField } from "../forge/github/issues.ts";
 import { LOW_BUDGET, WritePacer } from "../forge/github/limits.ts";
-import { projectGitHubRepo, repoName } from "../forge/github/remote.ts";
+import { repoName } from "../forge/github/remote.ts";
 import {
   DEFAULT_POLL_INTERVAL_MS,
   type ForgeWait,
@@ -56,18 +56,24 @@ import {
 } from "../forge/pull-requests.ts";
 import type { Store } from "../store/store.ts";
 import {
-  type FullSyncConfig,
   heldFromExport,
   LinkCancelled,
   type LinkProgress,
   type LinkSettings,
   type LinkTarget,
   type LinkWould,
-  linkedNumber,
   planLink,
   runLink,
   wouldOf,
 } from "./link.ts";
+import {
+  defaultRepo,
+  type FullSyncConfig,
+  fullSync,
+  issueUrl,
+  linkedNumber,
+  withDefaults,
+} from "./linked.ts";
 import { dropSyncFailed, raiseSyncNotice } from "./notices.ts";
 import { PassMemory, type PassRequest, SyncPass, SyncWaits } from "./pass.ts";
 import { InvalidSyncRecordError, SyncRecords } from "./records.ts";
@@ -389,10 +395,13 @@ export class SyncService {
     const job = this.jobs.get(slug);
     const linked = project.sync !== undefined;
     const tickets = record ? Object.values(record.tickets) : [];
+    const state = job?.state ?? "idle";
+    // `[sync]` is written, and told on the feed, before the link's job starts.
+    const starting = state === "idle" && record?.link.done !== true;
     return {
       linked,
       settings: linked ? fullSync(project) : null,
-      state: !linked ? "off" : (job?.state ?? "idle"),
+      state: !linked ? "off" : starting ? "linking" : state,
       ...(linked && job?.error ? { error: job.error } : {}),
       ...(linked && job?.retryAt ? { retry_at: job.retryAt.toISOString() } : {}),
       progress: linked ? (job?.progress ?? null) : null,
@@ -441,10 +450,7 @@ export class SyncService {
     const held = number === undefined && heldFromExport(ticket, project);
     const github = (base?.github ?? {}) as Record<string, unknown>;
     return {
-      issue:
-        number === undefined
-          ? null
-          : { number, url: `https://github.com/${repo}/issues/${number}` },
+      issue: number === undefined ? null : { number, url: issueUrl(repo, number) },
       last_synced: base?.synced_at ?? null,
       conflicts: base ? conflictsOf(ticket, base) : [],
       outside: base?.outside ?? [],
@@ -522,7 +528,7 @@ export class SyncService {
         409,
         "confirmation_required",
         `confirm linking ${repo}: ${why.join("; ")}. Send ${unconfirmed.join(" and ")} in confirm`,
-        { settings: unconfirmed },
+        { settings: unconfirmed, repo, people },
       );
     }
     await this.options.store.writeProjectSettings(
@@ -1236,25 +1242,6 @@ export class SyncService {
   }
 }
 
-/** A project's `[sync]` with its defaults (§12.2). */
-export function fullSync(project: Project): FullSyncConfig {
-  const sync = project.sync ?? {};
-  return withDefaults(sync, sync.repo ?? defaultRepo(project) ?? "", sync.people ?? []);
-}
-
-function withDefaults(sync: SyncConfig, repo: string, people: string[]): FullSyncConfig {
-  return {
-    forge: sync.forge ?? SYNC_DEFAULTS.forge,
-    repo,
-    direction: sync.direction ?? SYNC_DEFAULTS.direction,
-    status: sync.status ?? SYNC_DEFAULTS.status,
-    ...(sync.project !== undefined ? { project: sync.project } : {}),
-    people,
-    comments: sync.comments ?? SYNC_DEFAULTS.comments,
-    export_closed: sync.export_closed ?? SYNC_DEFAULTS.export_closed,
-  };
-}
-
 /**
  * Refuses a change of the linked repository (§14.1): 409 `sync_relink`;
  * unlink, then link the other one.
@@ -1270,12 +1257,6 @@ export function checkRelink(current: ProjectConfig, next: ProjectConfig): void {
     `the project is linked to ${was}: unlink it, then link ${is ?? "the other repository"}`,
     { repo: was },
   );
-}
-
-/** The project's `repo` when it is on github.com (§14.1). */
-function defaultRepo(project: Pick<Project, "repo">): string | undefined {
-  const repo = projectGitHubRepo(project);
-  return repo ? repoName(repo) : undefined;
 }
 
 /** Reads a link request's body (§13.3). */

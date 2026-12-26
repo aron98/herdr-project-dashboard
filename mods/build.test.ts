@@ -16,6 +16,7 @@ describe("the committed mods", () => {
       "board-client.js",
       "board-form.js",
       "board-io.js",
+      "board-sync.js",
       "board-toasts.js",
       "contract.js",
     ]);

@@ -34,6 +34,8 @@ Mods can't import from outside their folder at run time, so every mod folder
 - `lib/board-form.js`: what the forms are drawn from (New ticket, New from
   prompt, New project, Schedules): fields with their input states, rows with
   the engine's problems, chips, buttons and the bar under a form.
+- `lib/board-sync.js`: how a ticket's waiting conflicts and its Accept are
+  drawn (§14.5, §14.7), in the inbox and the ticket dialog.
 - `lib/board-agent.js`: "Go to agent" (§7.10): whether the app shows a
   run's terminal (found by its `board.run` label) and so focuses it
   natively, or opens a pane with `board attach <KEY>`; and the renames that
@@ -53,9 +55,11 @@ Mods can't import from outside their folder at run time, so every mod folder
   `board-settings`): how the account pool (§7.11) reads, from
   `packages/core/accounts/views.ts`: the pulse's Accounts row, the Accounts
   page's lines and what an `accounts_exhausted` item lists.
-- `lib/view-actions.js` (`board-ticket`, `board-view` and `board-settings`):
-  the rules of the forms that start something, from
-  `packages/core/view-actions`: a new ticket, a plan, a new project and the
+- `lib/view-actions.js` (`board-inbox`, `board-ticket`, `board-view` and
+  `board-settings`), from `packages/core/view-actions`: the rules of the
+  issue sync's views (§14: its status, the form that links, the Issue line,
+  conflicts, Accept and the issue badge), and those of the forms that start
+  something: a new ticket, a plan, a new project and the
   schedule editor (what each sends, how a refusal reads, and what happens
   when a schedule changed elsewhere). The web board's pages share them.
 - `lib/ticket-dialog.js` (only `board-ticket`): the ticket dialog's and the

@@ -5,6 +5,7 @@
  * one, the endpoint, and what the engine's answer or refusal says. Pure, so
  * the mods (bundled into their `lib/`), the web board and the CLI share it.
  */
+import { awaitsAcceptance } from "../discovery/acceptance.ts";
 import type { InboxKind } from "../model/inbox.ts";
 import type { ListedRun, Run, RunKind } from "../model/run.ts";
 import type { StateCategory } from "../model/workflow.ts";
@@ -87,7 +88,9 @@ export function runActionQuestion(
  * An item that doesn't say its run's kind is treated the same way. Restart
  * and take over need the ticket in an `active` state (§7.8): an
  * implementation run's item whose ticket is in another state, such as
- * `review`, or doesn't say its state's category, offers cancel only.
+ * `review`, or doesn't say its state's category, offers cancel only. A
+ * ticket made of an outsider's issue isn't restarted until the person
+ * accepts it (§14.7): its item offers take over and cancel.
  */
 export function inboxRunActions(item: {
   kind: InboxKind;
@@ -95,12 +98,13 @@ export function inboxRunActions(item: {
   run?: string | null | undefined;
   run_kind?: RunKind | null | undefined;
   state_category?: StateCategory | null | undefined;
+  awaits_acceptance?: boolean | undefined;
 }): RunAction[] {
   if (typeof item.run !== "string" || item.run === "") return [];
   if (item.kind !== "agent_stopped" && item.kind !== "agent_blocked") return [];
   if (item.ticket === null || item.run_kind !== "implement") return ["cancel"];
   if (item.state_category !== "active") return ["cancel"];
-  return item.kind === "agent_stopped"
+  return item.kind === "agent_stopped" && item.awaits_acceptance !== true
     ? ["restart", "take-over", "cancel"]
     : ["take-over", "cancel"];
 }
@@ -153,6 +157,8 @@ export interface RunTabOffer {
  *
  * @param ticketActive Whether the ticket's state is `active`; null until the workflow is loaded.
  * @param workflowProblem Why the workflow couldn't be loaded, if it couldn't.
+ * @param ticket The run's ticket: one that waits for the person's acceptance
+ *   isn't restarted (§14.7), and a line says so.
  */
 export function runTabOffer(
   run: Pick<ListedRun, "id" | "state" | "terminal"> &
@@ -160,12 +166,21 @@ export function runTabOffer(
   latest: Pick<Run, "id"> | undefined,
   ticketActive: boolean | null,
   workflowProblem: string | null = null,
+  ticket: { from_outside?: unknown } = {},
 ): RunTabOffer {
   if (run.kind === "review" && run.handoff_wait !== undefined) {
     return { actions: ["cancel"], note: null, error: false };
   }
   if (ticketActive !== null) {
-    return { actions: runTabActions(run, latest, ticketActive), note: null, error: false };
+    const actions = runTabActions(run, latest, ticketActive);
+    if (!actions.includes("restart") || !awaitsAcceptance(ticket)) {
+      return { actions, note: null, error: false };
+    }
+    return {
+      actions: actions.filter((action) => action !== "restart"),
+      note: "Restart shows once you accept the ticket: someone outside the sync's people wrote it on GitHub.",
+      error: false,
+    };
   }
   if (runTabActions(run, latest, true).length === 0)
     return { actions: [], note: null, error: false };

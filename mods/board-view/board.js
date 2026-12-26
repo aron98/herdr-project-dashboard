@@ -3,7 +3,7 @@
  * The board view's logic (§3.1 Level 2), without the app: what the rows,
  * cells and cards show, the filter, the geometry and the hit test that turns a
  * pointer position into a card or a lane. `main.js` draws it. It imports
- * nothing, so it runs under `bun test`.
+ * only the bundled rules in `lib/`, so it runs under `bun test`.
  *
  * The board is drawn as one virtual list of equal-height rows (plan M4:
  * "virtual lists for large columns"). A lane is several rows: row `i` shows
@@ -13,6 +13,8 @@
  * can't have handlers of their own, so hovering and clicking are worked out
  * here from the pointer's position and the fixed sizes below.
  */
+
+import { issueBadge } from "./lib/view-actions.js";
 
 /** @typedef {import("./lib/contract.js").Board} Board */
 /** @typedef {import("./lib/contract.js").Card} Card */
@@ -415,6 +417,8 @@ export const SIZES = /** @type {const} */ ({
   prBadge: 18,
   /** Space inside the pull request badge, left and right. */
   prBadgePadding: 4,
+  /** Space between a card's text and each badge that opens something. */
+  badgeGap: 6,
   /** The least a card keeps for its glyph and key beside the badge. */
   cardStart: 76,
 });
@@ -565,9 +569,16 @@ const badgeTextWidth = (text) => Math.ceil(text.length * BADGE_TEXT * 0.64);
  * @param {ColumnBox} box The card's column.
  */
 export function prBadgeWidth(text, box) {
+  return Math.max(0, Math.min(badgeTextWidth(text) + BADGE_ROOM, badgeSpace(box)));
+}
+
+/** What a badge is wider than its text, padding and lines included. */
+const BADGE_ROOM = 16;
+
+/** The room for badges in a card of a column, beside its glyph and key. @param {ColumnBox} box */
+function badgeSpace(box) {
   const inner = box.width - SIZES.line - 2 * SIZES.gap - 2 * SIZES.line - 2 * SIZES.cardPadding;
-  const wanted = badgeTextWidth(text) + 16;
-  return Math.max(0, Math.min(wanted, inner - SIZES.cardStart));
+  return inner - SIZES.cardStart;
 }
 
 /**
@@ -597,30 +608,83 @@ export function prBadgeIn(card, box) {
 }
 
 /**
- * The card whose pull request badge is at `x`, `y` in the list's content
- * (scroll offsets added), with the address it opens; null anywhere else.
- * The badge is at the card's right end, in the middle of its height.
+ * A card's issue badge in a linked project (§3.1 Level 2), marked while a
+ * field waits on a conflict (§14.5). Clicking it opens the issue.
+ *
+ * @param {Card} card
+ * @returns {(Badge & { url: string }) | null}
+ */
+export function cardIssueBadge(card) {
+  const badge = issueBadge(card.issue);
+  if (badge === null) return null;
+  const { text, tip, url, conflict } = badge;
+  return { text, tip, url, colour: conflict ? "blocked" : "muted" };
+}
+
+/**
+ * @typedef {Badge & { url: string; width: number; kind: "pr" | "issue" }} LinkBadge
+ */
+
+/**
+ * The badges at a card's right end that open something, as they are drawn in
+ * its column, from the left: the issue's, then the pull request's. On a
+ * column too narrow for both beside the card's key, the pull request's text
+ * gets shorter first (`prBadgeIn`); an issue badge that still has no room is
+ * left out, and the hover line has it.
+ *
+ * @param {Card} card
+ * @param {ColumnBox} box The card's column.
+ * @returns {LinkBadge[]}
+ */
+export function linkBadges(card, box) {
+  const issue = cardIssueBadge(card);
+  const wanted = issue === null ? 0 : badgeTextWidth(issue.text) + BADGE_ROOM;
+  if (issue === null || wanted > badgeSpace(box)) {
+    const pr = prBadgeIn(card, box);
+    return pr === null ? [] : [{ ...pr, kind: "pr" }];
+  }
+  /** @type {LinkBadge} */
+  const first = { ...issue, width: wanted, kind: "issue" };
+  const left = box.width - wanted - SIZES.badgeGap;
+  const pr = prBadgeIn(card, { ...box, width: left });
+  if (pr === null) return [first];
+  // Not even its shortest text fits beside the issue: the issue gives way.
+  const least = Math.min(badgeTextWidth(pr.text) + BADGE_ROOM, prBadgeWidth(pr.text, box));
+  return pr.width < least
+    ? linkBadges({ ...card, issue: null }, box)
+    : [first, { ...pr, kind: "pr" }];
+}
+
+/**
+ * The card whose pull request or issue badge is at `x`, `y` in the list's
+ * content (scroll offsets added), with the address it opens; null anywhere
+ * else. The badges are at the card's right end, in the middle of its height.
  *
  * @param {Row[]} rows
  * @param {Geometry} geo
  * @param {number} x
  * @param {number} y
- * @returns {{ key: string; url: string } | null}
+ * @returns {{ key: string; url: string; kind: "pr" | "issue" } | null}
  */
-export function prBadgeAt(rows, geo, x, y) {
+export function linkBadgeAt(rows, geo, x, y) {
   const hit = hitTest(rows, geo, x, y);
   if (hit?.kind !== "card") return null;
   const box = geo.columns.find((b) => x >= b.x && x < b.x + b.width);
-  const pr = box === undefined ? null : prBadgeIn(hit.card, box);
-  if (pr === null || box === undefined) return null;
-  // The cell's right line, then the card's margin, line and padding.
-  const right = box.x + box.width - SIZES.line - SIZES.gap - SIZES.line - SIZES.cardPadding;
+  if (box === undefined) return null;
   // A lane's first row has a line on top, which its card gives up in height.
   const above = hit.row.line === 0 ? SIZES.line : 0;
   const top = above + (SIZES.row - above - SIZES.prBadge) / 2;
   const inRow = y % SIZES.row;
-  const on = x >= right - pr.width && x < right && inRow >= top && inRow < top + SIZES.prBadge;
-  return on ? { key: hit.card.key, url: pr.url } : null;
+  if (inRow < top || inRow >= top + SIZES.prBadge) return null;
+  // The cell's right line, then the card's margin, line and padding.
+  let right = box.x + box.width - SIZES.line - SIZES.gap - SIZES.line - SIZES.cardPadding;
+  for (const badge of linkBadges(hit.card, box).toReversed()) {
+    if (x >= right - badge.width && x < right) {
+      return { key: hit.card.key, url: badge.url, kind: badge.kind };
+    }
+    right -= badge.width + SIZES.badgeGap;
+  }
+  return null;
 }
 
 // ── Hovering ──────────────────────────────────────────────────────────────────
@@ -674,6 +738,8 @@ export function describeCard(model, key, now) {
   for (const badge of badges(card, now)) parts.push(badge.tip);
   const pr = prBadge(card);
   if (pr !== null) parts.push(pr.tip);
+  const issue = cardIssueBadge(card);
+  if (issue !== null) parts.push(issue.tip);
   return parts.join("  ·  ");
 }
 

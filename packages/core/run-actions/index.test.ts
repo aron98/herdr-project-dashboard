@@ -45,6 +45,12 @@ describe("inboxRunActions", () => {
       "cancel",
     ]);
   });
+  test("a ticket that waits for the person's acceptance isn't restarted (§14.7)", () => {
+    expect(inboxRunActions({ kind: "agent_stopped", ...impl, awaits_acceptance: true })).toEqual([
+      "take-over",
+      "cancel",
+    ]);
+  });
   test("an implementation run's blocked item offers take over and cancel", () => {
     expect(inboxRunActions({ kind: "agent_blocked", ...impl })).toEqual(["take-over", "cancel"]);
   });
@@ -165,6 +171,19 @@ describe("runTabOffer: while the workflow loads, and when it can't", () => {
       error: false,
     });
     expect(runTabOffer(latest, latest, false).actions).toEqual(["cancel"]);
+  });
+
+  test("a ticket that waits for the person's acceptance: no Restart, and why (§14.7)", () => {
+    const offer = runTabOffer(latest, latest, true, null, { from_outside: "waiting" });
+    expect(offer.actions).toEqual(["take-over", "cancel"]);
+    expect(offer.note).toContain("once you accept the ticket");
+    expect(runTabOffer(latest, latest, true, null, { from_outside: "accepted" })).toEqual({
+      actions: [...RUN_ACTIONS],
+      note: null,
+      error: false,
+    });
+    // Nothing to restart anyway: nothing to explain.
+    expect(runTabOffer(latest, latest, false, null, { from_outside: "waiting" }).note).toBeNull();
   });
 
   test("loading: no action yet, and a line that says so", () => {
