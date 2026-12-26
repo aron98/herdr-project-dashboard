@@ -376,7 +376,7 @@ Tabs:
    where it is; in `merging`, only Request changes and Cancel, §8.4), with
    the person's earlier decisions and their comments, and the fix requests
    from the pull request (§8.5). Under `pr` each round links to its review
-   on the pull request.
+   on the pull request, once it is posted there.
    Cancel asks first: in the default workflow `cancelled` has no way out,
    and its `cleanup` effect removes the ticket's worktrees.
 4. **Runs**: the agent runs for this ticket (profile, node, state, start
@@ -1616,10 +1616,12 @@ start-up, before it serves requests:
   runs' records and token hashes in `runtime/runs.jsonl` included). Requests
   refused with `updating` during the probation reach the previous engine when
   their clients retry. A file edited by hand during the probation keeps its
-  edit when the new engine committed it as `manual` (§5.6) and the migration
-  left that file as it was; the edits are one commit on top of the restored
-  one. Any other file changed since (one the migration rewrote, so it is in
-  the new format, or one the new engine ended before committing) goes back,
+  edit when the new engine committed it as `manual` (§5.6), the migration
+  left that file as it was and the previous engine can read it; the edits are
+  one commit on top of the restored one. Any other file changed since (one
+  the migration rewrote, so it is in the new format, one written by hand that
+  the previous engine can't read, such as a file made in the new format, or
+  one the new engine ended before committing) goes back,
   and its change is only on the branch. The rollback item, and with it `board
   engine status`, names the branch, the files carried back and the files that
   weren't. An edit made while a migration step runs can't be told from the
@@ -2897,8 +2899,9 @@ sequenceDiagram
   review run): the engine looks again after every step up to the launch of
   the agent, so none is started, and one launched in that very moment is
   killed. A hand-off has its own rule (§7.11). A run cancelled so is marked
-  `dropped` and doesn't count as its round's rework run (§8.3): a ticket
-  moved back gets one. Once the ticket moved, a
+  `dropped` and doesn't count as its round's rework run (§8.3), and neither
+  does a run it was to replace (the person's restart of a stopped rework
+  run): a ticket moved back gets one. Once the ticket moved, a
   failure of the checkout, the template or `hc run` makes the run `failed`
   with the reason in its `error`; the ticket stays in its `active` state and
   the inbox shows `agent_stopped` (§7.8). So does an `omac` run whose node
@@ -4390,7 +4393,8 @@ into `base_branch`, and the engine moves it along with the ticket:
   replaced.
 - **Finding it again:** the engine keeps the ticket's pull request in
   `runtime/prs.json` (§5.1): its number and address, the commit it pushed
-  last, the heads its own branch updates produced, and the state the last
+  last, the heads its own branch updates produced, the address of each review
+  it posted (for the ticket's Review tab, §3.1), and the state the last
   poll saw. Without a record (a new data folder, an invalid file), it
   looks the pull request up by its head branch, `board/<KEY>`; a ticket
   without one opens one at its next submission. The lease doesn't depend
@@ -4833,7 +4837,7 @@ What it does differently:
 | Step | On Bitbucket |
 |---|---|
 | Draft | A draft since 8.17. An older one ignores it: the pull request opens as an ordinary one, and marking it ready does nothing |
-| Agent reviews | Comments: one on the line for each finding in the diff, then one with the body. Bitbucket has no review that is posted as a whole, so each comment ends with a line that names it (`herdr-board: <KEY> review 2`, `herdr-board: <KEY> review 2, finding 1`), and a review that was cut short goes on where it stopped, posting nothing twice. Only comments by the token's account count: a copy of such a line in someone else's comment means nothing. Of several nodes, each needs a token of the same account |
+| Agent reviews | Comments: one on the line for each finding in the diff, then one with the body. Bitbucket has no review that is posted as a whole, so each comment ends with a line that names it (`herdr-board: <KEY> review 2`, `herdr-board: <KEY> review 2, finding 1`), and a review that was cut short goes on where it stopped, posting nothing twice. The Review tab links a round to the comment with its body. Only comments by the token's account count: a copy of such a line in someone else's comment means nothing. Of several nodes, each needs a token of the same account |
 | The person's decisions | Comments by the token's account. It is the pull request's author, whom Bitbucket lets neither approve nor ask for changes, so an approval a merge check asks for is given on Bitbucket |
 | Cancel | The pull request is declined |
 | Auto-merge | Not used: the engine merges at the poll that finds nothing in the way, with the strategy `squash`, `no-ff` (for `merge`) or Bitbucket's "Rebase, fast-forward" (for `rebase`; found in the repository's settings by its flag, `rebase + merge --ff-only`), which the repository must allow. Bitbucket takes a pull request's version for a merge, not a commit; the engine reads both just before and merges only the head it knows, but a commit pushed in the moment between the two requests goes along |
@@ -6596,7 +6600,8 @@ Read responses (D45), all JSON objects:
   case. An unknown `type` is a 400 `invalid_query`.
 - `/v1/tickets/:key`: `{ project, ticket, entered_at, criteria,
   dependencies, dependents, children, reviews, decisions, fixes, pr }`;
-  `reviews` are its review rounds (§5.4), `decisions` the person's decisions
+  `reviews` are its review rounds (§5.4), each with the `url` of its review
+  on the pull request once the engine posted it (§8.5), `decisions` the person's decisions
   and `fixes` the fix requests (§5.4), oldest first. `pr` is the ticket's
   pull request as the engine last saw it (§8.5), or `null`: `{ forge
   (github or bitbucket), repo,

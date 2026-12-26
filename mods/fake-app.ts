@@ -190,21 +190,38 @@ export const closedOverlays: string[] = [];
 /** What `props()` gives the next view: a test sets it before `init`. */
 export const given: { props: Record<string, unknown> } = { props: {} };
 
+/** What the app tells a mod about itself; {@link resetApp} puts it back. */
+export const app: {
+  /** Whether this is a `herdr-app check`. */
+  checking: boolean;
+  /** Where a floating mod sits; `null` for one that doesn't float. */
+  placement: { edge: string; vertical: boolean } | null;
+} = { checking: false, placement: null };
+
+/** The app as it is before a test. */
+export function resetApp(): void {
+  Object.assign(app, { checking: false, placement: null });
+  given.props = {};
+  for (const kept of [overlays, commands, closedOverlays]) kept.length = 0;
+}
+
 const COLOURS = new Proxy({}, { get: (_target, name) => `#${String(name)}` });
 
 const herdr = {
   agents: () => [],
-  checking: () => false,
+  checking: () => app.checking,
   closeOverlay: (id: string) => closedOverlays.push(id),
+  focused: () => null,
   home: () => "/home/person",
   nextCommand: async () => "",
   notify: () => {},
   openOverlay: (overlay: (typeof overlays)[number]) => overlays.push(overlay),
   panes: () => [],
+  placement: () => app.placement,
   props: () => given.props,
   readTextFile: async () => "",
   run: (name: string, args: Record<string, unknown>) => commands.push({ name, args }),
-  focused: () => null,
+  setBadge: () => {},
   setShared: () => {},
   settings: () => ({ zoom: 1 }),
   shared: () => undefined,
@@ -257,7 +274,7 @@ export class LiveCx extends FakeCx {
 }
 
 /** A click on the element with an id; throws when it isn't drawn or takes no click. */
-export function click(root: FakeElement, id: string, cx: FakeCx): void {
+export function click(root: FakeElement, id: string, cx = new FakeCx()): void {
   const el = having(root, "id", id).at(-1);
   const handler = el && argsOf(el, "on_click")?.[0];
   if (typeof handler !== "function") throw new Error(`nothing to click with the id "${id}"`);
@@ -287,6 +304,11 @@ export function having(root: FakeElement, name: string, arg: unknown): FakeEleme
 /** The arguments of the last call of `name` on an element. */
 export function argsOf(el: FakeElement, name: string): unknown[] | undefined {
   return el.calls.findLast((call) => call.name === name)?.args;
+}
+
+/** The texts drawn under `root`, one per line. */
+export function textOf(root: FakeElement): string {
+  return texts(root).join("\n");
 }
 
 /**

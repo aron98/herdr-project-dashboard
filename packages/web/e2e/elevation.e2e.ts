@@ -319,7 +319,28 @@ test("a draft shows the sets its tickets ask for, and one can be dropped before 
   expect(await states(request, tickets[0]?.key as string)).toEqual([[keep, "needs_sign_off"]]);
 });
 
-test("Settings adds, edits and removes a permission set, saying what it adds and who has it", async ({
+/** Settings' review and save of an elevated change, whose confirmation says `text`. */
+async function confirmAndSave(page: Page, text: string): Promise<void> {
+  const sheet = page.getByRole("dialog");
+  await page.getByRole("button", { name: "Review and save" }).click();
+  await expect(sheet).toContainText(text);
+  await sheet.getByRole("button", { name: "Confirm" }).click();
+  await sheet.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByTestId("saved")).toBeVisible();
+}
+
+/** A permission set, and a project whose own settings pre-approve it. */
+async function preApprovedSet(request: APIRequestContext): Promise<{ name: string; slug: string }> {
+  const name = await defineSet(request, "reg", { network: ["registry.example.com"] });
+  const slug = await sandboxedProject(request);
+  await patchProject(request, slug, { permissions: { approved: [name] } }, [
+    "permissions.approved",
+  ]);
+  return { name, slug };
+}
+
+// Three tests, not one: together they come close to a test's 30 s in Firefox on a busy machine.
+test("Settings adds a permission set, saying what it adds, and a project pre-approves it", async ({
   page,
   request,
 }) => {
@@ -336,37 +357,42 @@ test("Settings adds, edits and removes a permission set, saying what it adds and
     .locator("textarea")
     .fill("registry.example.com");
   await expectNoSidewaysScroll(page);
-  const sheet = page.getByRole("dialog");
-  const confirmAndSave = async (text: string) => {
-    await page.getByRole("button", { name: "Review and save" }).click();
-    await expect(sheet).toContainText(text);
-    await sheet.getByRole("button", { name: "Confirm" }).click();
-    await sheet.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(page.getByTestId("saved")).toBeVisible();
-  };
-  await confirmAndSave(`The permission set ${name} adds network: registry.example.com.`);
+  await confirmAndSave(page, `The permission set ${name} adds network: registry.example.com.`);
 
   // The project pre-approves it in its own settings.
   await open(page, `/projects/${slug}/settings`);
   await page.getByTestId("field-permissions.approved").locator("textarea").fill(name);
-  await confirmAndSave(`This project's tickets get ${name} without sign-off`);
+  await confirmAndSave(page, `This project's tickets get ${name} without sign-off`);
   const key = await createTicket(request, slug, { title: "T", body: BODY, permissions: [name] });
   expect(await states(request, key)).toEqual([[name, "pre_approved"]]);
+});
 
-  // A change to it names the project that has it.
+test("a changed permission set names the projects that have it", async ({ page, request }) => {
+  const { name, slug } = await preApprovedSet(request);
+  await quietInbox(page);
+  await signIn(page);
+  await open(page, "/settings");
+  await page.getByTestId(`permissions-${name}`).locator("summary").first().click();
+  await page.getByTestId(`field-permissions.${name}.skills`).locator("textarea").fill("mail");
+  await confirmAndSave(page, `Pre-approved by: ${slug}, whose tickets get it without sign-off.`);
+});
+
+test("a permission set can't be removed while a project has it", async ({ page, request }) => {
+  const { name, slug } = await preApprovedSet(request);
+  await quietInbox(page);
+  await signIn(page);
   await open(page, "/settings");
   const item = page.getByTestId(`permissions-${name}`);
   await item.locator("summary").first().click();
-  await page.getByTestId(`field-permissions.${name}.skills`).locator("textarea").fill("mail");
-  await confirmAndSave(`Pre-approved by: ${slug}, whose tickets get it without sign-off.`);
-
-  // It can't be removed while the project has it.
   await item.getByRole("button", { name: `Remove permission set ${name}` }).click();
   await page.getByRole("button", { name: "Review and save" }).click();
   await expect(page.getByTestId("refused")).toContainText(`unknown permission set ${name}`);
   await page.getByRole("button", { name: "Discard" }).click();
   await patchProject(request, slug, { permissions: null }, ["permissions.approved"]);
   await item.getByRole("button", { name: `Remove permission set ${name}` }).click();
-  await confirmAndSave(`The permission set ${name} is removed: no ticket can ask for it any more.`);
+  await confirmAndSave(
+    page,
+    `The permission set ${name} is removed: no ticket can ask for it any more.`,
+  );
   await expect(item).toHaveCount(0);
 });

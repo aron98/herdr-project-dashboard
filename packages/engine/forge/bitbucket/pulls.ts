@@ -209,18 +209,18 @@ export class BitbucketPulls implements ForgePulls {
    * branch has moved on it is refused (422), as its findings' lines are of
    * another diff. The findings come before the body, so a review cut short
    * goes on where it stopped. A finding whose place Bitbucket refuses is
-   * posted without it.
+   * posted without it. Its address is that of the comment with its body.
    */
-  async review(number: number, review: PullReview, key: string): Promise<void> {
-    if (review.comments !== undefined) {
-      const { head } = await this.get(number);
-      if (head !== review.commit) {
-        throw new ForgeError(`the pull request's head is ${head}, not ${review.commit}`, 422);
-      }
+  async review(number: number, review: PullReview, key: string): Promise<string | undefined> {
+    const { head, url } = await this.get(number);
+    if (review.comments !== undefined && head !== review.commit) {
+      throw new ForgeError(`the pull request's head is ${head}, not ${review.commit}`, 422);
     }
+    const address = (id: number | undefined) =>
+      id === undefined ? undefined : `${url}/overview?commentId=${id}`;
     const comments = review.comments ?? [];
     const posted = await this.posted(number);
-    if (posted.has(key)) return;
+    if (posted.has(key)) return address(posted.get(key));
     const diff = comments.length > 0 ? await this.diff(number) : undefined;
     for (const [index, comment] of comments.entries()) {
       const own = `${key}, finding ${index + 1}`;
@@ -247,7 +247,7 @@ export class BitbucketPulls implements ForgePulls {
         await this.post(number, placeless, own);
       }
     }
-    await this.post(number, review.body, key);
+    return address(await this.post(number, review.body, key));
   }
 
   /** The engine merges once Bitbucket lets it ({@link poll} says when). */
@@ -482,14 +482,14 @@ export class BitbucketPulls implements ForgePulls {
   }
 
   /**
-   * The keys of the comments the board has posted on the pull request: those
+   * The comments the board has posted on the pull request, key to id: those
    * by the token's account. Anyone else's that ends with such a line (a copy
    * of the board's, say) isn't the board's.
    */
-  private async posted(number: number): Promise<Set<string>> {
+  private async posted(number: number): Promise<Map<string, number | undefined>> {
     const activities = await this.list(`${this.api_}/pull-requests/${number}/activities?`);
     const board = await this.boardAccount(number);
-    const keys = new Set<string>();
+    const keys = new Map<string, number | undefined>();
     for (const activity of activities) {
       if (activity.action !== "COMMENTED" || !isObject(activity.comment)) continue;
       const by = userName(activity.comment.author) ?? userName(activity.user);
@@ -499,7 +499,8 @@ export class BitbucketPulls implements ForgePulls {
         .split("\n")
         .at(-1);
       const key = /^herdr-board: (.+?)\r?$/.exec(last ?? "")?.[1];
-      if (key !== undefined) keys.add(key);
+      const { id } = activity.comment;
+      if (key !== undefined) keys.set(key, typeof id === "number" ? id : undefined);
     }
     return keys;
   }
@@ -516,7 +517,7 @@ export class BitbucketPulls implements ForgePulls {
     return name.toLowerCase();
   }
 
-  private async post(number: number, body: string, key: string, anchor?: Json): Promise<void> {
+  private async post(number: number, body: string, key: string, anchor?: Json): Promise<number> {
     const line = `\n\nherdr-board: ${key}`;
     const text = `${cut(body, MAX_TEXT - line.length)}${line}`;
     const answer = await this.api("POST", `/pull-requests/${number}/comments`, {
@@ -524,6 +525,7 @@ export class BitbucketPulls implements ForgePulls {
       ...(anchor !== undefined ? { anchor } : {}),
     });
     if (typeof answer.id !== "number") throw this.unclear("a comment it was sent");
+    return answer.id;
   }
 
   private async read(number: number): Promise<Known> {

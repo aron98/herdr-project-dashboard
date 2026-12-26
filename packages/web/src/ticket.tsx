@@ -41,6 +41,7 @@ import {
   type GraphNode,
   historyPath,
   historyText,
+  type ListedReview,
   type ListedRun,
   latestImplementationRun,
   markedTabs,
@@ -48,7 +49,6 @@ import {
   pendingEdits,
   problemsAfterEdit,
   pullRequestView,
-  type Review,
   type ReviewRound,
   type Run,
   restartedSets,
@@ -98,7 +98,7 @@ export interface TicketDetail {
   dependencies: Related[];
   dependents: Related[];
   children: Related[];
-  reviews?: Review[];
+  reviews?: ListedReview[];
   decisions?: Decision[];
   /** Why its run waits for a node (§7.3); `null` when nothing holds it back. */
   node_warning?: string | null;
@@ -807,6 +807,7 @@ function ReviewTab({
 
 function RoundView({ round: r, latest }: { round: ReviewRound; latest: boolean }) {
   const passed = r.verdict === "pass";
+  const href = r.url === null ? null : safeHref(r.url);
   return (
     <article
       class={`round${latest ? " latest" : ""} ${passed ? "pass" : "reject"}`}
@@ -816,6 +817,11 @@ function RoundView({ round: r, latest }: { round: ReviewRound; latest: boolean }
         <h2>Round {r.round}</h2>
         <span class="verdict">{passed ? "✓ pass" : "✕ reject"}</span>
         <span class="muted">risk {r.risk}</span>
+        {href !== null && (
+          <a href={href} target="_blank" rel="noopener noreferrer">
+            on the pull request
+          </a>
+        )}
         <span class="spacer" />
         <span class="muted">{r.when}</span>
       </header>

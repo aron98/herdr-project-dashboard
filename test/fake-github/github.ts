@@ -788,7 +788,10 @@ export class FakeGitHub {
         pull.needs_approval = false;
         this.autoMerge(fullName, pull);
       }
-      return reply(200, { id: pull.reviews.length });
+      return reply(200, {
+        id: pull.reviews.length,
+        html_url: `https://github.com/${fullName}/pull/${pull.number}#pullrequestreview-${pull.reviews.length}`,
+      });
     }
     if (sub === "/update-branch" && method === "PUT") {
       const refused = this.tokenRefusal(auth.token, fullName, "contents", "write");

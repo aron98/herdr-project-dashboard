@@ -738,3 +738,33 @@ test("the pull request on the card, the Details tab and its fix requests, live (
   );
   await expectNoSidewaysScroll(page);
 });
+
+test("a review round links to its review on the pull request once posted (§3.1, §8.5)", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const key = await createTicket(request, slug, { title: "Review it", body: BODY });
+  for (let round = 1; round <= 3; round++) {
+    await seed(request, "review", { project: slug, key, verdict: "reject" });
+  }
+  const url = "https://github.com/example/dash/pull/43#pullrequestreview-7";
+  const record = {
+    repo: "example/dash",
+    reviews_posted: 2,
+    decisions_posted: 0,
+    // An address the page may not link to gives no link.
+    review_urls: { 1: url, 2: "javascript:alert(1)" },
+  };
+  await seed(request, "pr", { project: slug, key, record });
+  await signIn(page);
+  await open(page, `/tickets/${key}?tab=review`);
+  const link = page.getByTestId("round-1").getByRole("link", { name: "on the pull request" });
+  await expect(link).toHaveAttribute("href", url);
+  await expect(link).toHaveAttribute("target", "_blank");
+  for (const round of [2, 3]) {
+    await expect(page.getByTestId(`round-${round}`)).toContainText(`Round ${round}`);
+    await expect(page.getByTestId(`round-${round}`).getByRole("link")).toHaveCount(0);
+  }
+  await expectNoSidewaysScroll(page);
+});

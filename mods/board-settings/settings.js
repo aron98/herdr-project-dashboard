@@ -604,6 +604,31 @@ export function plainFields(schema, file) {
 }
 
 /**
+ * One setting of each kind the pages draw differently: per file and table,
+ * each control, read-only or not, elevated or not; and each type at least
+ * once. `herdr-app check` draws every page in one go and the app stops a draw
+ * after about 50 ms, so its pages get these instead of the whole schema.
+ *
+ * @param {readonly SettingInfo[]} schema
+ * @returns {SettingInfo[]}
+ */
+export function settingKinds(schema) {
+  /** @type {Set<string>} */
+  const seen = new Set();
+  return schema.filter((info) => {
+    const table =
+      info.setting.includes("<") || info.setting.startsWith("pool.")
+        ? info.setting.split(".")[0]
+        : "";
+    const control = ["boolean", "enum", "enum[]"].includes(info.type) ? info.type : "text";
+    const kind = [info.file, table, control, info.editable, info.elevated].join(" ");
+    const known = seen.has(kind) && seen.has(info.type);
+    seen.add(kind).add(info.type);
+    return !known;
+  });
+}
+
+/**
  * The fields of one node, profile, account or permission set: the schema's
  * `nodes.<name>.*`, `agents.<name>.*`, `accounts.<name>.*` or
  * `permissions.<name>.*` of that file, `<name>` filled in.
