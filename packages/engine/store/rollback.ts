@@ -19,6 +19,7 @@ import {
   STEP_PREFIX,
   stepCommitMessage,
 } from "./migrate.ts";
+import { canRead } from "./readable.ts";
 
 /** The branch the migrated state is kept on. */
 export function rollbackBranch(version: string): string {
@@ -34,7 +35,11 @@ export interface DataRollback {
   commit: string;
   /** Files edited by hand after the migration, whose edits are in the folder again. */
   carried: string[];
-  /** Files changed after the migration, by hand or nobody knows by whom, only on the branch. */
+  /**
+   * Files changed after the migration that are only on the branch: rewritten
+   * by the migration too, changed by nobody knows whom, or made by hand in a
+   * form this engine can't read.
+   */
   setAside: string[];
   /** The branch the migrated state is on; `undefined` when nothing had changed. */
   branch?: string;
@@ -46,7 +51,8 @@ export interface DataRollback {
  * commit after `head`, the folder's last commit before the switch. What the
  * folder holds now, uncommitted changes included, stays on the branch
  * {@link rollbackBranch}. A file edited by hand since then keeps its edit if
- * the migration left that file alone ({@link changedSince}). The `runtime/`
+ * the migration left that file alone and this engine can read it ({@link
+ * changedSince}). The `runtime/`
  * files the steps copied go back too.
  * Resolves with `undefined` when nothing was migrated. Running it again
  * after it was cut short finishes it.
@@ -146,10 +152,11 @@ async function isRestored(folder: DataFolder, before: string): Promise<boolean> 
 /**
  * What changed on `branch` after the migration was done, but for the
  * engine's own housekeeping, which the previous engine does itself. An edit
- * can be carried back when every commit that has it says it was made by hand
- * and the migration left the file as it was, so it is in the old format. Of a
- * migration that wasn't finished nothing is known: a half-done step's changes
- * look like edits.
+ * can be carried back when every commit that has it says it was made by hand,
+ * the migration left the file as it was, and this engine can read what it
+ * holds: a file made by hand meanwhile may be in the new format, which the
+ * migration says nothing about. Of a migration that wasn't finished nothing is
+ * known: a half-done step's changes look like edits.
  */
 async function changedSince(
   folder: DataFolder,
@@ -194,10 +201,20 @@ async function changedSince(
   for (const path of await changedPaths(folder, migrated, branch)) {
     const by = [...(authors.get(path) ?? ["unknown"])];
     if (by.every((author) => author === "system")) continue;
-    const safe = by.every((author) => author === "manual") && !byMigration.has(path);
+    const safe =
+      by.every((author) => author === "manual") &&
+      !byMigration.has(path) &&
+      (await readableAt(folder, branch, path));
     (safe ? carried : setAside).push(path);
   }
   return { carried, setAside };
+}
+
+/** Whether this engine can read the file at `path` on `branch`; one removed there is no problem. */
+async function readableAt(folder: DataFolder, branch: string, path: string): Promise<boolean> {
+  const { root } = folder;
+  if ((await git(root, ["ls-tree", "-z", "--name-only", branch, "--", path])) === "") return true;
+  return canRead(path, await git(root, ["show", `${branch}:${path}`]));
 }
 
 async function changedPaths(folder: DataFolder, from: string, to: string): Promise<string[]> {
