@@ -243,6 +243,42 @@ test("a rejected ticket moved away during its rework run's start gets one when i
   expect(live(e)).toHaveLength(1);
 });
 
+test("a rejected ticket moved away while its stopped rework run is restarted gets one when it is moved back", async () => {
+  await STARTS.rework.prepare();
+  // The round's rework run stopped: it isn't started again by itself.
+  await store.writeRun({
+    ...(store.run("r_impl") as Run),
+    id: "r_rework",
+    state: "stopped",
+    submitted_at: undefined,
+    started_at: "2026-12-01T11:40:00Z",
+    ended_at: "2026-12-01T11:50:00Z",
+  });
+  const e = engine();
+  await e.nodes.check();
+  await e.dispatcher.pass();
+  const since = () => newRuns().filter((r) => r.id !== "r_rework");
+  expect(since()).toEqual([]);
+
+  let moved = false;
+  e.runtime.onExec(async (...call) => {
+    if (!moved) {
+      moved = true;
+      await move("todo");
+    }
+    return answers(...call);
+  });
+  await e.dispatcher.restart(store.run("r_rework") as Run);
+  expect(since().map((r) => [r.state, r.dropped])).toEqual([["cancelled", true]]);
+
+  clock = new Date(clock.getTime() + 60_000);
+  await move("in_progress");
+  await e.dispatcher.pass();
+  await e.dispatcher.pass();
+  expect(since().map((r) => r.state)).toEqual(["cancelled", "working"]);
+  expect(live(e)).toHaveLength(1);
+});
+
 describe("a ticket file changed by hand during the start", () => {
   const path = () => join(dir, "projects/dash/tickets/DASH-1.md");
 

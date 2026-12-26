@@ -16,7 +16,8 @@
  * - Review: the review rounds, the latest first (§3.1, §8.4): verdict,
  *   risk, findings grouped by severity, the acceptance-criteria checklist,
  *   then Diff (a terminal tab with `git diff` of the commits the round read,
- *   in the ticket's worktree). Approve, Request changes (with a comment)
+ *   in the ticket's worktree). Once posted on the pull request, a round
+ *   links to its review there (§8.5). Approve, Request changes (with a comment)
  *   and Cancel send `POST /v1/tickets/:key/decision`; the person's earlier
  *   decisions are listed under them.
  * - Runs: the ticket's runs, newest first (profile, node, state, start and
@@ -1361,6 +1362,11 @@ export default class BoardTicket extends View {
               .child(passed ? "✓ pass" : "✕ reject"),
           )
           .child(div().text_size(SMALL).text_color(t.muted).child(`risk ${r.risk}`))
+          .when(r.url !== null, (el) =>
+            el.child(
+              linkText(t, `round-pr-${r.round}`, "on the pull request", r.url).text_size(SMALL),
+            ),
+          )
           .child(div().flex_1())
           .child(div().text_size(SMALL).text_color(t.dim).child(r.when)),
       )

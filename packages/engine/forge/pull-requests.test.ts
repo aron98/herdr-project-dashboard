@@ -501,6 +501,10 @@ describe("a ticket's life on its pull request (§8.5)", () => {
     expect(posted?.comments).toEqual([
       { path: "feature.txt", line: 1, body: "**minor**: Say it louder" },
     ]);
+    // The round links to it in the ticket's Review tab (§3.1).
+    expect(ticketDetail(store, project(), ticket()).reviews.map((r) => r.url)).toEqual([
+      "https://github.com/example/dash/pull/1#pullrequestreview-1",
+    ]);
     // Human review: ready for review.
     expect(pull().draft).toBe(false);
 
@@ -657,6 +661,30 @@ describe("a ticket's life on its pull request (§8.5)", () => {
     );
   });
 
+  test("a new pull request after a merged one: each round links to the one its review is on", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    await review("pass");
+    await follower.pass();
+    tick();
+    github.mergeByHand(REPO, 1);
+    tick();
+    await decide("changes", "One more thing.");
+    tick();
+    await follower.pollNow();
+    tick();
+    await implement("feature.txt", "hello, once more\n");
+    await follower.pass();
+    expect(record()).toMatchObject({ number: 2, state: "open" });
+    await review("pass");
+    await follower.pass();
+    expect(ticketDetail(store, project(), ticket()).reviews.map((r) => r.url)).toEqual([
+      "https://github.com/example/dash/pull/1#pullrequestreview-1",
+      "https://github.com/example/dash/pull/2#pullrequestreview-1",
+    ]);
+  });
+
   test("a move that fails after a merge is tried again, not lost", async () => {
     await openStore("refined");
     await implement();
@@ -755,6 +783,9 @@ describe("a ticket's life on its pull request (§8.5)", () => {
     expect(posted?.body.split("\n")[0]).toBe("**Agent review: pass** (round 1)");
     expect(posted?.body).toContain("**minor** (`feature.txt:1`): Say it louder");
     expect(posted?.body).toContain(`This review read ${reviewed}`);
+    expect(record()?.review_urls).toEqual({
+      1: "https://github.com/example/dash/pull/1#pullrequestreview-1",
+    });
     expect(items()).not.toContain("pr_failed");
     // The later steps aren't held: ready for review.
     expect(pull().draft).toBe(false);
@@ -774,6 +805,7 @@ describe("a ticket's life on its pull request (§8.5)", () => {
     await follower.pass();
     expect(record()?.reviews_posted).toBe(1);
     expect(pull().reviews).toEqual([]);
+    expect(ticketDetail(store, project(), ticket()).reviews[0]).not.toHaveProperty("url");
     // The next submission reopens it; the old review isn't posted then.
     await implement("feature.txt", "hello again\n");
     await follower.pass();

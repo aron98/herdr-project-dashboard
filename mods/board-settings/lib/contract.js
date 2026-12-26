@@ -730,6 +730,7 @@
  * @property {string} [opened_run]
  * @property {string} [refused_run]
  * @property {number} reviews_posted
+ * @property {Record<string, string>} [review_urls]
  * @property {number} decisions_posted
  * @property {boolean} [approval_posted]
  * @property {boolean} [auto_merge]

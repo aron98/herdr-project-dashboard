@@ -153,6 +153,37 @@ describe("switch back", () => {
       expect(await git(data, ["log", "-1", "--format=%b"])).toContain("projects/mine.md: manual");
     });
 
+    test("in a form this version can't read are only named, whether new or edited", async () => {
+      const folder = join(data, "projects/dash");
+      const ticket = (fields: string) =>
+        `---\nkey: DASH-1\ntype: task\ntitle: T\n${fields}\ncreated: 2026-12-01T10:00:00Z\nupdated: 2026-12-01T10:00:00Z\n---\nDo it.\n`;
+      await mkdir(join(folder, "tickets"), { recursive: true });
+      const project =
+        'name = "Dashboard"\nkey_prefix = "DASH"\nrepo = "git@example.com:example/dash.git"\n';
+      await writeFile(join(folder, "project.toml"), project);
+      const store = await migrated();
+      // The migration touched none of these.
+      const newer = ticket("state: { id: todo }");
+      await writeFile(join(folder, "tickets/DASH-1.md"), newer);
+      await writeFile(
+        join(folder, "tickets/DASH-2.md"),
+        ticket("status: todo").replace("DASH-1", "DASH-2"),
+      );
+      await writeFile(join(folder, "project.toml"), `${project}[key]\nprefix = "DASH"\n`);
+      await store.close();
+
+      const message = await back({ dataFormat: 1 });
+      expect(message).toContain("carried back: projects/dash/tickets/DASH-2.md;");
+      const named =
+        "not carried back (find it on that branch): projects/dash/project.toml, projects/dash/tickets/DASH-1.md";
+      expect(message).toContain(named);
+      const state = await readUpdateState(stateFile, log);
+      expect(state.items[0]?.reason).toContain(named);
+      expect(await stat(join(folder, "tickets/DASH-1.md")).catch(() => undefined)).toBeUndefined();
+      expect(await readFile(join(folder, "project.toml"), "utf8")).toBe(project);
+      expect(await git(data, ["show", `${branch}:projects/dash/tickets/DASH-1.md`])).toBe(newer);
+    });
+
     test("that nobody committed are only named: it isn't known whose they are", async () => {
       await (await migrated()).close();
       await writeFile(file("mine.md"), "edited\n");

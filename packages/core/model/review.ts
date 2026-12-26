@@ -95,6 +95,12 @@ export function enforceVerdict<T extends ReviewSubmission>(
   };
 }
 
+/**
+ * A review round as `GET /v1/tickets/:key` lists it (§13.3): with `url`,
+ * its review on the ticket's pull request, once it was posted there (§8.5).
+ */
+export type ListedReview = Review & { url?: string };
+
 // ── Human decisions (§8.4) ────────────────────────────────────────────────────
 
 /** What the person decides in human review (§8.4, §13.3 `POST /v1/tickets/:key/decision`). */

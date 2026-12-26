@@ -297,6 +297,20 @@ describe("reworkNeeded (§8.3)", () => {
     expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [dropped, cancelled], reject, 3)).toBe(false);
   });
 
+  test("a dropped restart takes the run it was to replace with it; a dropped hand-off doesn't", () => {
+    const stopped = { ...impl("2026-12-01T12:05:00.000Z"), state: "stopped" as const };
+    const dropped = { ...impl("2026-12-01T12:10:00.000Z"), dropped: true as const };
+    const needed = (...runs: Parameters<typeof reworkNeeded>[2][number][]) =>
+      reworkNeeded(ticket, DEFAULT_WORKFLOW, runs, reject, 3);
+    expect(needed(stopped)).toBe(false);
+    expect(needed(stopped, dropped)).toBe(true);
+    // The rework run started for it is the round's.
+    expect(needed(stopped, dropped, impl("2026-12-01T12:15:00.000Z"))).toBe(false);
+    expect(needed(stopped, { ...dropped, handed_off_from: "r_1" })).toBe(false);
+    // Another ticket's dropped run says nothing about this one.
+    expect(needed(stopped, { ...dropped, ticket: "DASH-2" })).toBe(false);
+  });
+
   test("not without rounds left, after a pass, without a review, or outside an active state", () => {
     expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [], { ...reject, round: 3 }, 3)).toBe(false);
     expect(reworkNeeded(ticket, DEFAULT_WORKFLOW, [], { ...reject, verdict: "pass" }, 3)).toBe(

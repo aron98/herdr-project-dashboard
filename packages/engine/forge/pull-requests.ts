@@ -1119,6 +1119,7 @@ export class PullRequestFollower {
    * branch) or an inline comment it can't place (422): the review is then
    * posted at the pull request's head with every finding in its body, saying
    * which commit it read, so it doesn't hold the ticket's later steps.
+   * Resolves with the review's address on the forge.
    */
   private async postReview(
     pulls: ForgePulls,
@@ -1126,12 +1127,12 @@ export class PullRequestFollower {
     review: Review,
     diff: ReadonlyMap<string, ReadonlySet<number>>,
     record: PrRecord,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const reviewed = commitOf(review.head);
     const name = `${review.ticket} review ${review.round}`;
     const { body, comments } = reviewPost(review, diff);
     try {
-      await pulls.review(
+      return await pulls.review(
         number,
         {
           commit: reviewed ?? record.head ?? record.pushed ?? "",
@@ -1141,7 +1142,6 @@ export class PullRequestFollower {
         },
         name,
       );
-      return;
     } catch (error) {
       if (!(error instanceof ForgeError) || error.status !== 422) throw error;
     }
@@ -1151,7 +1151,7 @@ export class PullRequestFollower {
       reviewed !== undefined && reviewed !== head
         ? `\n\nThis review read ${reviewed}, which is no longer the pull request's head.`
         : "";
-    await pulls.review(
+    return pulls.review(
       number,
       { commit: head, body: `${plain.body}${note}`, event: "COMMENT" },
       name,
@@ -1242,11 +1242,17 @@ export class PullRequestFollower {
         const pulls = await forge();
         const diff = await pulls.diffLines(number);
         for (const review of reviews) {
-          await this.postReview(pulls, number, review, diff, current);
+          const url = await this.postReview(pulls, number, review, diff, current);
           await store.prs.update(slug, key, (r) =>
             r === undefined
               ? r
-              : { ...r, reviews_posted: Math.max(r.reviews_posted, review.round) },
+              : {
+                  ...r,
+                  reviews_posted: Math.max(r.reviews_posted, review.round),
+                  ...(url !== undefined
+                    ? { review_urls: { ...r.review_urls, [review.round]: url } }
+                    : {}),
+                },
           );
         }
         this.changed();
@@ -1505,6 +1511,7 @@ export class PullRequestFollower {
             // A new pull request: the rounds and decisions so far were the old one's.
             ...recordRepo(repo),
             reviews_posted: stale ? maxRound : 0,
+            ...(r?.review_urls !== undefined ? { review_urls: r.review_urls } : {}),
             decisions_posted: stale ? maxDecision : 0,
             pushed: sha,
             pushed_run: run.id,
