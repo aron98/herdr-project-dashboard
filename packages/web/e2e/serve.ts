@@ -95,7 +95,7 @@ github.install({
   account: SYNC_OWNER,
   permissions: { issues: "write", metadata: "read" },
 });
-/** The repositories GitHub fails for (`POST /sync-down`). */
+/** The repositories GitHub fails for (`POST /sync-pass` with `down`). */
 const down = new Set<string>();
 const app = new GitHubAppService({
   config: () => ({ app_id: 42, private_key_file: keyFile }),
