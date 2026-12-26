@@ -5,6 +5,10 @@
 import { z } from "zod";
 import type { Workflow } from "./workflow.ts";
 
+/** The forges a ticket's pull request can be on (§8.6). */
+export const PR_FORGES = ["github", "bitbucket"] as const;
+export type PrForge = (typeof PR_FORGES)[number];
+
 /** The state of a pull request. */
 export const PR_STATES = ["open", "closed", "merged"] as const;
 export type PrState = (typeof PR_STATES)[number];
@@ -15,7 +19,9 @@ export type PrState = (typeof PR_STATES)[number];
  * record without them.
  */
 export const PrRecordSchema = z.looseObject({
-  /** `owner/name` of the repository. */
+  /** The forge it is on; GitHub when left out. */
+  forge: z.enum(PR_FORGES).optional(),
+  /** `owner/name` of the repository (on Bitbucket, the project's key and the repository's slug). */
   repo: z.string().min(1),
   number: z.int().positive().optional(),
   url: z.string().min(1).optional(),
@@ -29,6 +35,8 @@ export const PrRecordSchema = z.looseObject({
   /** The commit the engine pushed last, and the run it was the submission of. */
   pushed: z.string().optional(),
   pushed_run: z.string().optional(),
+  /** The head that push replaced (`""`: none): a forge may still show it for a moment. */
+  replaced: z.string().optional(),
   /** The run whose submission the title and body were written for last. */
   opened_run: z.string().optional(),
   /** A run whose push was refused (commits the board didn't push): not tried again (§8.5). */
@@ -193,7 +201,7 @@ export type CardPr = z.infer<typeof CardPrSchema>;
 /** A ticket's pull request (§3.1 Ticket dialog, §13.3 `GET /v1/tickets/:key`). */
 export const TicketPrSchema = z.strictObject({
   /** The forge it is on (§8.6). */
-  forge: z.literal("github"),
+  forge: z.enum(PR_FORGES),
   /** `owner/name` of the repository. */
   repo: z.string().min(1),
   number: z.int().positive(),
@@ -357,7 +365,7 @@ export function ticketPr(
   const runs = state === "draft" || state === "ready" ? read.check_runs : undefined;
   const { merge, reason } = mergeView(read, context);
   return {
-    forge: "github",
+    forge: record.forge ?? "github",
     repo: record.repo,
     number: record.number as number,
     url: record.url as string,

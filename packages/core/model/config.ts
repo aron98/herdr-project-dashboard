@@ -256,6 +256,30 @@ export const GitHubConfigSchema = z.strictObject({
 });
 export type GitHubConfig = z.infer<typeof GitHubConfigSchema>;
 
+// ── Bitbucket Data Center (§8.6, §12.1) ──────────────────────────────────────
+
+/**
+ * `[bitbucket.<name>]`: a Bitbucket Data Center or Server the projects'
+ * repositories are on (§8.6). The engine never calls it: its calls run on a
+ * node, which has the token.
+ */
+export const BitbucketConfigSchema = z.strictObject({
+  /** Its base URL, as in the browser, with the context path if it has one. */
+  url: z
+    .url({ protocol: /^https$/ })
+    .refine(
+      (url) => !/[?#]/.test(url) && !/^[a-z]+:\/\/[^/]*@/i.test(url),
+      "must be the base URL alone, without a user, a query or a fragment",
+    ),
+  /** The host its SSH clone addresses name, when it isn't the URL's. */
+  ssh_host: z.string().min(1).optional(),
+  /** An HTTP access token's file on the node that makes the calls; `~` is the home folder there. */
+  token_file: z
+    .string()
+    .regex(/^(~\/|\/)/, "must be an absolute path on the node, or start with ~/"),
+});
+export type BitbucketConfig = z.infer<typeof BitbucketConfigSchema>;
+
 // ── Self-update (§4.6, §12.1) ───────────────────────────────────────────────
 
 /** `[update] channel`: `stable` installs new releases by itself, `off` only says so (§4.6). */
@@ -331,6 +355,8 @@ export const GlobalConfigSchema = z
     ...overridableShape,
     nodes: z.record(IdSchema, NodeSchema).optional(),
     github: GitHubConfigSchema.optional(),
+    /** The Bitbucket Data Center instances projects are on (§8.6), by a name of the person's. */
+    bitbucket: z.record(IdSchema, BitbucketConfigSchema).optional(),
     inbox: z
       .strictObject({ weights: z.partialRecord(InboxKindSchema, z.number()).optional() })
       .optional(),

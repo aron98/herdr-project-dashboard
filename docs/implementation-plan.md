@@ -54,7 +54,7 @@ herdr-project-dashboard/
 │   │   ├── dispatch/         eligibility, capacity, machines, checkouts, runs
 │   │   ├── review/           review runs and policy
 │   │   ├── schedule/         recurring, deferred, due
-│   │   ├── forge/            forges (§8.6): the board's GitHub App, its tokens and pushes
+│   │   ├── forge/            forges (§8.6): the interface, `github/` (the App, its tokens and pushes), `bitbucket/` (calls made on a node)
 │   │   ├── update/           self-update (§4.6): release signatures, pinned keys, `verify-release`
 │   │   └── sandbox/          none, omac
 │   ├── cli/                  the `board` command
@@ -76,6 +76,7 @@ herdr-project-dashboard/
 │   ├── fake-runtime/         a fake node runtime (and `hc` binary) for integration tests
 │   ├── fake-program.ts       fake programs for tests that run real scripts
 │   ├── fake-github/          a fake of GitHub's API for the board's GitHub App
+│   ├── fake-bitbucket/       a fake of Bitbucket Data Center's API, called by a real `curl`
 │   └── fake-release/         a fake release server for the self-update
 └── .github/
     ├── workflows/ci.yml
@@ -323,7 +324,7 @@ flowchart TD
 - The board's GitHub App: its key on the control node, installation
   tokens, a push token for the worker's `git push` only (spec §8.6).
 - The pull request on cards, the ticket dialog and the web Ticket page.
-- Forge operations on a node and a Bitbucket adapter (spec §8.6), after
+- Forge operations on a node and a Bitbucket Data Center adapter (spec §8.6), after
   node capabilities (M5.12).
 - Ticket dialog Review tab: findings, criteria, diff (opens Herdr's Changes
   panel on the worktree, or a diff view), Approve / Request changes / Cancel.

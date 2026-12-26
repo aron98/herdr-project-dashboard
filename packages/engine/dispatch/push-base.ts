@@ -14,13 +14,9 @@
  */
 import type { Project } from "@herdr-board/core";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
-import {
-  type NodeExec,
-  originIsRepo,
-  type PushOutcome,
-  pushWithAppToken,
-} from "../forge/github/push.ts";
+import { originIsRepo, pushWithAppToken } from "../forge/github/push.ts";
 import { projectGitHubRepo, repoName } from "../forge/github/remote.ts";
+import type { NodeExec, PushOutcome } from "../forge/types.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import { type Exec, NETWORK_TIMEOUT, redactUrl, worktreeOfBranch } from "./checkout.ts";
 

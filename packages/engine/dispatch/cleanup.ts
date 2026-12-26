@@ -72,6 +72,11 @@ export class CleanupRetries {
     return new Date(next);
   }
 
+  /** How many times in a row it has failed. */
+  failures(run: string): number {
+    return this.failed.get(run)?.failures ?? 0;
+  }
+
   succeed(run: string): void {
     this.failed.delete(run);
   }

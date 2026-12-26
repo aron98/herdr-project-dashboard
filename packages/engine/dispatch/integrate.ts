@@ -197,7 +197,7 @@ export async function integrateTicket(
   return oneAtATime(`${project.slug}/${ticket.key}`, async () => {
     try {
       if (plan.mode === "pr") {
-        const outcome = await integratePullRequest(options.github, store, project, ticket, {
+        const outcome = await integratePullRequest(options, store, project, ticket, {
           approval: request.approval === true,
           now: request.now ?? new Date(),
         });

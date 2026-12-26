@@ -92,6 +92,13 @@
  */
 
 /**
+ * @typedef {object} BitbucketConfig
+ * @property {string} url
+ * @property {string} [ssh_host]
+ * @property {string} token_file
+ */
+
+/**
  * @typedef {object} Board
  * @property {Id} project
  * @property {Array<Column>} columns
@@ -412,6 +419,7 @@
  * @property {Partial<Record<Id, AgentProfile>>} [agents]
  * @property {Partial<Record<Id, Node>>} [nodes]
  * @property {GitHubConfig} [github]
+ * @property {Partial<Record<Id, BitbucketConfig>>} [bitbucket]
  * @property {{ weights?: Partial<Record<InboxKind, number>> }} [inbox]
  * @property {PermissionSets} [permissions]
  * @property {Partial<Record<Id, Account>>} [accounts]
@@ -648,6 +656,7 @@
 
 /**
  * @typedef {object} PrRecord
+ * @property {"github" | "bitbucket"} [forge]
  * @property {string} repo
  * @property {number} [number]
  * @property {string} [url]
@@ -658,6 +667,7 @@
  * @property {string | null} [closed_at]
  * @property {string} [pushed]
  * @property {string} [pushed_run]
+ * @property {string} [replaced]
  * @property {string} [opened_run]
  * @property {string} [refused_run]
  * @property {number} reviews_posted
@@ -1114,7 +1124,7 @@
 
 /**
  * @typedef {object} TicketPr
- * @property {"github"} forge
+ * @property {"github" | "bitbucket"} forge
  * @property {string} repo
  * @property {number} number
  * @property {string} url
@@ -1889,6 +1899,10 @@ export const PR_CHECK_STATES = deepFreeze([
   "pending",
   "passing",
   "failing"
+]);
+export const PR_FORGES = deepFreeze([
+  "github",
+  "bitbucket"
 ]);
 export const PR_MERGE_STATES = deepFreeze([
   "mergeable",

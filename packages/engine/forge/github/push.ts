@@ -32,7 +32,7 @@
  *
  * Agents never get it: it is never put in a terminal's environment.
  */
-import type { ExecOptions, ExecResult } from "../../runtime/types.ts";
+import type { BranchPush, NodeExec, PushOutcome } from "../types.ts";
 import type { GitHubApp } from "./app.ts";
 import { type GitHubRepo, httpsUrl, parseGitHubRepo, sameRepo } from "./remote.ts";
 
@@ -49,34 +49,9 @@ export const CREDENTIAL_HELPER = `!f() { test "$1" = get || exit 0; h=; while IF
 /** How long a push may take, in s (as other network steps, §7.5). */
 export const PUSH_TIMEOUT = 600;
 
-/** Runs a command on the run's node (the node runtime's `exec`). */
-export type NodeExec = (argv: string[], options: ExecOptions) => Promise<ExecResult>;
-
-export interface PushRequest {
+export interface PushRequest extends BranchPush {
   repo: GitHubRepo;
-  /** The clone (or worktree) to push from, on the node. */
-  clone: string;
-  /** `<commit or branch>:refs/heads/<branch>`. */
-  refspec: string;
-  /**
-   * `--force-with-lease` for the pushed ref: the commit the remote branch
-   * must still be at, or `""` when it must not exist (§8.5). A plain push
-   * (fast-forward only) without it.
-   */
-  lease?: { ref: string; expected: string };
 }
-
-export type PushOutcome =
-  | { ok: true; stdout: string; stderr: string }
-  | {
-      ok: false;
-      /** Why, for `pr_failed` or `integration_failed`. */
-      reason: string;
-      /** The remote refused it (a lease that no longer holds, a rule), rather than it not running. */
-      refused: boolean;
-      /** Refused because the remote branch isn't at the lease's commit. */
-      stale?: boolean;
-    };
 
 /** The `git push` command line: the token is only named, never in it. */
 export function pushArgv(request: PushRequest): string[] {
