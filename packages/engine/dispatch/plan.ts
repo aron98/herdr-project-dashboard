@@ -8,6 +8,7 @@ import {
   combineRequirements,
   grantedPermissions,
   type Project,
+  type ResolvedProfile,
   type Run,
   resolveProfile,
   setsEnforced,
@@ -48,7 +49,7 @@ import {
 /** The profile planning runs use (§9.1, §12.1). */
 export const PLANNER_PROFILE = "planner";
 
-/** Why a planning run couldn't start; the API turns it into its error. */
+/** Why a planning or chat (§9.3) run couldn't start; the API turns it into its error. */
 export class PlanError extends Error {
   override readonly name = "PlanError";
   constructor(
@@ -67,14 +68,88 @@ export interface StartPlanOptions extends StartRunOptions {
 }
 
 /**
- * What a planning run needs on its node (§7.3, §9.1): the project's
- * `[placement] requires` and the planner profile's `requires`.
+ * What a planning (§9.1) or chat run (§9.3) needs on its node (§7.3): the
+ * project's `[placement] requires` and its profile's `requires`.
  */
-export function planRequirements(store: Store, project: Project): string[] {
+export function planRequirements(
+  store: Store,
+  project: Project,
+  profile: string = PLANNER_PROFILE,
+): string[] {
   return combineRequirements(
     project.placement?.requires,
-    resolveProfile(PLANNER_PROFILE, store.global, project)?.requires,
+    resolveProfile(profile, store.global, project)?.requires,
   );
+}
+
+/** The kinds of run that belong to a project, not a ticket, and how their refusals name them. */
+const PROJECT_RUNS = {
+  plan: { on: "can't plan on", start: "can't start a planning run" },
+  chat: { on: "can't chat on", start: "can't start the chat" },
+} as const;
+
+/**
+ * Where a run without a ticket goes (§7.3): as a ticket without labels, the
+ * project's `default_node`, else the global one, or, when that node lacks
+ * what the run needs ({@link planRequirements}), the first worker that has
+ * it. The project's and the node's `max_agents` hold for it (§7.4). Throws a
+ * {@link PlanError}: `node_unavailable` unless the node is a reachable, ready
+ * worker, `at_capacity` when it or the project is full.
+ */
+export function placeProjectRun(
+  options: Pick<StartPlanOptions, "store" | "topology" | "reachability">,
+  project: Project,
+  kind: "plan" | "chat",
+  profile: string,
+): { node: NodeSpec; chosen: string } {
+  const { store, topology } = options;
+  const placement = placeTicket(topology, store, project, { labels: [] }, options.reachability, {
+    requires: planRequirements(store, project, profile),
+    hasRoom: (n) => capacityFor(store, topology, project, kind, n) === true,
+  });
+  const words = PROJECT_RUNS[kind];
+  if (!placement.ok) {
+    throw new PlanError("node_unavailable", `${words.on} ${placement.node}: ${placement.message}`, {
+      node: placement.node,
+    });
+  }
+  const { node } = placement;
+  const capacity = capacityFor(store, topology, project, kind, node.name);
+  if (capacity !== true) {
+    throw new PlanError("at_capacity", `${words.start}: ${capacity}`, {
+      project: project.slug,
+      node: node.name,
+    });
+  }
+  return { node, chosen: placement.choice.node };
+}
+
+/**
+ * Routes a run without a ticket to an account (§7.11), if there is a pool;
+ * throws a {@link PlanError} `accounts_exhausted` when none fits now.
+ */
+export function routeProjectRun(
+  options: Pick<StartRunOptions, "store" | "now" | "accountMarks">,
+  project: Project,
+  kind: "plan" | "chat",
+  profile: ResolvedProfile | undefined,
+): AccountRouting | undefined {
+  if (profile === undefined) return undefined;
+  try {
+    return requireAccount(options.store, project, {
+      kind,
+      ticket: null,
+      profile,
+      now: options.now(),
+      marks: options.accountMarks?.(),
+    });
+  } catch (error) {
+    if (!(error instanceof AccountsExhaustedError)) throw error;
+    throw new PlanError("accounts_exhausted", `${PROJECT_RUNS[kind].start}: ${error.message}`, {
+      project: project.slug,
+      ...(error.until !== undefined ? { until: error.until } : {}),
+    });
+  }
 }
 
 /**
@@ -111,56 +186,13 @@ export async function startPlanRun(
   handoff?: { from: Run; node: NodeSpec; routing?: AccountRouting },
 ): Promise<StartRunResult> {
   const { store, runtime, topology, now } = options;
-  let node: NodeSpec;
-  let chosen: string;
-  if (handoff !== undefined) {
-    node = handoff.node;
-    chosen = node.name;
-  } else {
-    const placement = placeTicket(topology, store, project, { labels: [] }, options.reachability, {
-      requires: planRequirements(store, project),
-      hasRoom: (n) => capacityFor(store, topology, project, "plan", n) === true,
-    });
-    if (!placement.ok) {
-      throw new PlanError(
-        "node_unavailable",
-        `can't plan on ${placement.node}: ${placement.message}`,
-        {
-          node: placement.node,
-        },
-      );
-    }
-    node = placement.node;
-    chosen = placement.choice.node;
-    const capacity = capacityFor(store, topology, project, "plan", node.name);
-    if (capacity !== true) {
-      throw new PlanError("at_capacity", `can't start a planning run: ${capacity}`, {
-        project: project.slug,
-        node: node.name,
-      });
-    }
-  }
+  const { node, chosen } =
+    handoff !== undefined
+      ? { node: handoff.node, chosen: handoff.node.name }
+      : placeProjectRun(options, project, "plan", PLANNER_PROFILE);
   const profileName = handoff?.from.profile ?? PLANNER_PROFILE;
   const resolved = resolveProfile(profileName, store.global, project);
-  let routing: ReturnType<typeof requireAccount>;
-  try {
-    routing =
-      handoff?.routing ??
-      (resolved &&
-        requireAccount(store, project, {
-          kind: "plan",
-          ticket: null,
-          profile: resolved,
-          now: now(),
-          marks: options.accountMarks?.(),
-        }));
-  } catch (error) {
-    if (!(error instanceof AccountsExhaustedError)) throw error;
-    throw new PlanError("accounts_exhausted", `can't start a planning run: ${error.message}`, {
-      project: project.slug,
-      ...(error.until !== undefined ? { until: error.until } : {}),
-    });
-  }
+  const routing = handoff?.routing ?? routeProjectRun(options, project, "plan", resolved);
   const credential = newCredential(resolved?.sandbox);
   const sandbox = resolved?.sandbox;
   let run: Run = await store.writeRun(

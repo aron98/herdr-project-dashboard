@@ -4,12 +4,14 @@
  * - `POST /v1/projects/:slug/plan` starts a planning run for the person's
  *   prompt;
  * - `POST /v1/drafts`, with a planning run's token, submits its draft
- *   (`board draft submit`);
+ *   (`board draft submit`); with a chat run's, one of its proposals (§9.3);
  * - `GET /v1/drafts/:id` reads a draft; `POST /v1/drafts/:id/accept` creates
  *   its checked tickets in a `todo` state; `DELETE /v1/drafts/:id` discards it.
  */
 import {
   acceptedDraftTickets,
+  CHAT_MAX_DRAFTS,
+  ChatDraftSubmissionSchema,
   checkDraft,
   type Draft,
   type DraftProblem,
@@ -18,6 +20,7 @@ import {
   draftPermissionSets,
   draftTickets,
   isBuiltinPermissionSet,
+  newChatDraftId,
   newDraftId,
   type Run,
   requestableSets,
@@ -43,6 +46,8 @@ export function draftRoutes(router: Router, context: ApiContext): void {
   const now = () => context.now?.() ?? new Date();
   /** Runs whose draft is being written, so one run can't submit two at once. */
   const submitting = new Set<string>();
+  /** The chats' drafts being written, in turn. */
+  let chatDrafts: Promise<unknown> = Promise.resolve();
 
   router.post("/v1/projects/:slug/plan", async ({ params, request }) => {
     const project = store.project(params.slug as string);
@@ -73,9 +78,19 @@ export function draftRoutes(router: Router, context: ApiContext): void {
     "/v1/drafts",
     async ({ request, caller }) => {
       if (caller?.type !== "run") {
-        throw forbidden("only a planning run's token can submit a draft", "run_token_required");
+        throw forbidden(
+          "only a planning run's or a chat's token can submit a draft",
+          "run_token_required",
+        );
       }
       const run = store.run(caller.run.id) ?? caller.run;
+      if (run.kind === "chat") {
+        const body = await readJson(request);
+        // One at a time, so two at once can't both be the last one allowed.
+        const submitted = chatDrafts.then(() => submitChatDraft(context, run, body, now()));
+        chatDrafts = submitted.catch(() => {});
+        return json({ draft: await submitted, run }, 201);
+      }
       if (run.kind !== "plan") {
         throw forbidden(`run ${run.id} isn't a planning run`, "not_submittable", { run: run.id });
       }
@@ -117,12 +132,24 @@ export function draftRoutes(router: Router, context: ApiContext): void {
         submitting.delete(run.id);
       }
     },
-    { runToken: true },
+    { runToken: true, chatToken: true },
   );
 
-  router.get("/v1/drafts/:id", ({ params }) => {
-    return json({ draft: draftOr404(store, params.id) });
-  });
+  router.get(
+    "/v1/drafts/:id",
+    ({ params, caller }) => {
+      const draft = draftOr404(store, params.id);
+      if (caller?.type === "run" && draft.project !== caller.run.project) {
+        throw forbidden(
+          `run ${caller.run.id} may only read drafts of its own project`,
+          "run_token_refused",
+          { run: caller.run.id },
+        );
+      }
+      return json({ draft });
+    },
+    { chatToken: true },
+  );
 
   router.post("/v1/drafts/:id/accept", async ({ params, request }) => {
     const id = params.id as string;
@@ -173,7 +200,7 @@ export function draftRoutes(router: Router, context: ApiContext): void {
       },
       "human",
     );
-    cleanUp(context, store.run(draft.run));
+    cleanUp(context, draft);
     return json({
       draft: id,
       project: draft.project,
@@ -186,7 +213,7 @@ export function draftRoutes(router: Router, context: ApiContext): void {
     const id = params.id as string;
     const draft = draftOr404(store, id);
     await store.deleteDraft(draft.project, id, "human");
-    cleanUp(context, store.run(draft.run));
+    cleanUp(context, draft);
     return json({ id, deleted: true });
   });
 }
@@ -198,10 +225,58 @@ function draftOr404(store: Store, id: string | undefined): Draft {
 }
 
 /**
- * Removes the planning run's worktree once its draft is accepted or
- * discarded (§9.1), in the background; a failure is only logged.
+ * Keeps a proposal of a chat (§9.3) as a draft of its own: with a title, at
+ * most {@link CHAT_MAX_DRAFTS} open ones per chat, a note in the chat, and
+ * nothing changed on the run, which goes on. Its `prompt` and id come from
+ * the agent's title, never from the chat's text, since it is committed.
  */
-function cleanUp(context: ApiContext, run: Run | undefined): void {
+async function submitChatDraft(
+  context: ApiContext,
+  run: Run,
+  body: unknown,
+  at: Date,
+): Promise<Draft> {
+  const { store } = context;
+  const parsed = ChatDraftSubmissionSchema.safeParse(body);
+  if (!parsed.success) throw invalidDraft(issuesOf(parsed.error.issues));
+  const { tickets } = parsed.data;
+  const title = parsed.data.title.trim();
+  const project = store.project(run.project);
+  if (!project) throw notFound(`unknown project: ${run.project}`, { project: run.project });
+  const problems = checkDraft(tickets, store.tickets(project.slug));
+  if (problems.length > 0) throw invalidDraft(problems);
+  checkPermissionSets(store, tickets);
+  const open = store.drafts(project.slug).filter((d) => d.chat === run.chat);
+  if (open.length >= CHAT_MAX_DRAFTS) {
+    throw new ApiError(
+      409,
+      "too_many_drafts",
+      `${open.length} drafts of this chat wait for the person already; one must be accepted or discarded first`,
+      { drafts: open.map((d) => d.id) },
+    );
+  }
+  const draft: Draft = {
+    id: newChatDraftId(title, at, (id) => store.draft(id) !== undefined),
+    project: project.slug,
+    run: run.id,
+    ...(run.chat !== undefined ? { chat: run.chat } : {}),
+    prompt: `chat: ${title}`,
+    created: at.toISOString(),
+    tickets,
+  };
+  await store.createDraft(draft, `agent:${run.id}`);
+  await context.chats?.drafted(run, { id: draft.id, title });
+  return draft;
+}
+
+/**
+ * Removes the planning run's worktree once its draft is accepted or
+ * discarded (§9.1), in the background; a failure is only logged. A chat
+ * goes on in its worktree, whatever becomes of its drafts (§9.3).
+ */
+function cleanUp(context: ApiContext, draft: Draft): void {
+  if (draft.chat !== undefined) return;
+  const run = context.store.run(draft.run);
   if (!run?.worktree || !context.runtime) return;
   removePlanWorktree(context.runtime, run.node, run.worktree).catch((error: unknown) =>
     console.error(`run ${run.id}: couldn't remove its worktree:`, error),
@@ -212,14 +287,16 @@ function cleanUp(context: ApiContext, run: Run | undefined): void {
 function parseTickets(body: unknown): DraftTicket[] {
   const parsed = DraftSubmissionSchema.safeParse(body);
   if (!parsed.success) {
-    throw invalidDraft(
-      parsed.error.issues.map((issue) => ({
-        ...(issue.path.length > 0 ? { field: issue.path.map(String).join(".") } : {}),
-        message: issue.message,
-      })),
-    );
+    throw invalidDraft(issuesOf(parsed.error.issues));
   }
   return parsed.data.tickets;
+}
+
+function issuesOf(issues: readonly { path: PropertyKey[]; message: string }[]): DraftProblem[] {
+  return issues.map((issue) => ({
+    ...(issue.path.length > 0 ? { field: issue.path.map(String).join(".") } : {}),
+    message: issue.message,
+  }));
 }
 
 /**

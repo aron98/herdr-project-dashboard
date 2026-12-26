@@ -56,7 +56,7 @@ export function inboxInput(
 
 /** An inbox item with what a list needs to show it (§3.1 Level 1). */
 export type InboxEntry = InboxItem & {
-  /** The ticket's title; for a draft, its prompt's first line; otherwise `null`. */
+  /** The ticket's title; for a draft, its prompt's first line; a chat's title; otherwise `null`. */
   title: string | null;
   /** For an `elevation` item: the sets to sign off, with what each adds (§7.12). */
   elevation?: ElevationView;
@@ -109,6 +109,7 @@ function titleOf(item: InboxItem, store: Store): string | null {
     const line = draft?.prompt.split("\n").find((l) => l.trim() !== "");
     return line?.trim() ?? null;
   }
+  if (item.chat != null) return store.chats.get(item.chat)?.record.title ?? null;
   return null;
 }
 

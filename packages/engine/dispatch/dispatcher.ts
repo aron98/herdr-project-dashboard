@@ -17,6 +17,7 @@ import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { AccountsExhaustedError, type PendingWait, type Unroutable } from "./accounts.ts";
 import { restartRun } from "./actions.ts";
+import { type ChatStart, startChatRun } from "./chat.ts";
 import { CleanupRetries, cleanupClosedTerminals, cleanupWorktrees } from "./cleanup.ts";
 import { dropRefusedGrants, SignOffError } from "./elevation.ts";
 import { pendingHandoffs, startHandoff } from "./handoff.ts";
@@ -62,6 +63,11 @@ export interface DispatcherOptions {
    * (`runtime/accounts.json`) by default.
    */
   accountMarks?: () => readonly AccountMark[];
+  /**
+   * Called for each chat run that started (§9.3), also a hand-off's, with
+   * its task's delivery: the person's messages come after it.
+   */
+  onChatRun?: (run: Run, delivered: Promise<void>) => void;
   /** Runs one pass may start per project of each kind; 100 by default. */
   maxStartsPerPass?: number;
 }
@@ -74,7 +80,7 @@ export class Dispatcher {
   private again = false;
   private stopped = false;
   /**
-   * Passes, restarts and planning starts take turns, so each checks the
+   * Passes, restarts, planning and chat starts take turns, so each checks the
    * limits (§7.4) with the runs the one before started (D60).
    */
   private turn: Promise<unknown> = Promise.resolve();
@@ -164,6 +170,25 @@ export class Dispatcher {
     });
     if (result.started) this.track(result.delivered);
     return result;
+  }
+
+  /**
+   * Starts a chat run (§9.3) in the dispatcher's turn, as {@link plan} does.
+   * Throws a `ChatError` or a `PlanError` when it can't start.
+   */
+  async chat(project: Project, start: ChatStart): Promise<StartRunResult> {
+    const result = await this.inTurn(async () => {
+      const reachability = await this.reachability();
+      const current = this.options.store.project(project.slug) ?? project;
+      return startChatRun({ ...this.startOptions(), reachability }, current, start);
+    });
+    if (result.started) this.chatStarted(result);
+    return result;
+  }
+
+  private chatStarted(result: Extract<StartRunResult, { started: true }>): void {
+    this.track(result.delivered);
+    this.options.onChatRun?.(result.run, result.delivered);
   }
 
   /** Resolves once the moves of left-behind reviews under way are done; for tests. */
@@ -402,7 +427,11 @@ export class Dispatcher {
         waits.push({
           project: project.slug,
           ticket: run.ticket,
-          title: outcome.ticket?.title ?? null,
+          title:
+            run.chat !== undefined
+              ? (this.options.store.chats.get(run.chat)?.record.title ?? null)
+              : (outcome.ticket?.title ?? null),
+          ...(run.chat !== undefined ? { chat: run.chat } : {}),
           run_kind: run.kind,
           run: run.id,
           handoff: true,
@@ -411,7 +440,8 @@ export class Dispatcher {
       } else if ("started" in outcome) {
         const result = outcome.started;
         results.push(result);
-        if (result.started) this.track(result.delivered);
+        if (result.started && result.run.kind === "chat") this.chatStarted(result);
+        else if (result.started) this.track(result.delivered);
         else if ("error" in result)
           this.onError(new Error(`run ${result.run.id}: ${result.error}`));
       } else {

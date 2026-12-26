@@ -27,6 +27,7 @@ import { HumanAuth, SESSIONS_FILE } from "./api/session.ts";
 import { loadTls } from "./api/tls.ts";
 import { loadOrCreateHumanToken } from "./api/token.ts";
 import { accountEnvPaths } from "./dispatch/accounts.ts";
+import { ChatService } from "./dispatch/chats.ts";
 import { Dispatcher } from "./dispatch/dispatcher.ts";
 import { agentEngineUrl } from "./dispatch/engine-url.ts";
 import { checkLimit } from "./dispatch/handoff.ts";
@@ -184,6 +185,7 @@ export interface Engine {
   scheduler: Scheduler;
   /** Follows runs' agents and reconciles runs (§7.8). */
   tracker: RunTracker;
+  chats: ChatService;
   /** Moves pull requests along with their tickets, and follows the forge (§8.5). */
   pullRequests: PullRequestFollower;
   /** The issue sync (§14). */
@@ -344,8 +346,10 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
           listenUrl: (url as URL).origin,
         }),
       now,
+      onChatRun: (run, delivered) => chats.started(run, delivered),
       ...(options.dispatchInterval !== undefined ? { intervalMs: options.dispatchInterval } : {}),
     });
+    const chats = new ChatService({ store, runtime, starter: dispatcher, now });
     const pullRequests = new PullRequestFollower({
       store,
       runtime,
@@ -376,6 +380,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
           terminal,
           seen,
         )) !== undefined,
+      onChat: (run, observation) => chats.observe(run, observation),
       ...(options.tracker ?? {}),
     });
     const warn = options.onWarning ?? ((message: string) => console.warn(message));
@@ -388,6 +393,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
           start: () => tracker.start(),
           stop: () => tracker.stop(),
         },
+        // Messages wait for agents the tracker knows of, and for no new run (§9.3).
+        { name: "project chats", start: () => chats.start(), stop: () => chats.stop() },
         { name: "dispatcher", start: () => dispatcher.start(), stop: () => dispatcher.stop() },
         {
           name: "pull request follower",
@@ -416,6 +423,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       now,
       dispatcher,
       tracker,
+      chats,
       github,
       pullRequests,
       sync,
@@ -533,6 +541,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       dispatcher,
       scheduler,
       tracker,
+      chats,
       pullRequests,
       updater,
       sync,

@@ -9,6 +9,7 @@ import type { NextRunOf, Project, Run, Schedule, Ticket } from "@herdr-board/cor
 import { WS_MAX_MESSAGE } from "@herdr-board/core";
 import type { WebBundle } from "@herdr-board/web/bundle";
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
+import type { ChatService } from "../dispatch/chats.ts";
 import type { StartRunResult } from "../dispatch/start.ts";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
 import type { NodesService } from "../nodes/service.ts";
@@ -41,6 +42,7 @@ import {
 } from "./attach.ts";
 import { type ResolvedBind, resolveBind } from "./bind.ts";
 import { answerBridge, type BridgeExchange, bridgeExchange, bridgeRunId } from "./bridge.ts";
+import { chatRoutes } from "./chats.ts";
 import {
   checkRequestContract,
   ENGINE_CONTRACT,
@@ -147,6 +149,8 @@ export interface ServerOptions {
   /** See {@link ApiContext}. */
   dispatcher?: RunStarter;
   tracker?: SubmissionListener;
+  /** The project chats (§9.3); without it, the chat endpoints answer 503. */
+  chats?: ChatService;
   /** The board's GitHub App (§8.6); see {@link ApiContext}. */
   github?: GitHubAppService;
   /** See {@link ApiContext}. */
@@ -241,6 +245,8 @@ export interface ApiContext {
   /** Restarts runs; without it, restarts are refused (503). */
   dispatcher?: RunStarter | undefined;
   tracker?: SubmissionListener | undefined;
+  /** The project chats (§9.3); without it, their endpoints answer 503. */
+  chats?: ChatService | undefined;
   /** The board's GitHub App (§8.6): pushes, `/v1/health` and `POST /v1/forges/check`. */
   github?: GitHubAppService | undefined;
   /** The engine's version and contract range (§4.6); this build's when left out. */
@@ -278,6 +284,7 @@ export function apiRouter(context: ApiContext): Router {
   runRoutes(router, context);
   attachRoutes(router);
   draftRoutes(router, context);
+  chatRoutes(router, context);
   permissionRoutes(router, context);
   engineUpdateRoutes(router, context);
   elevationRoutes(router, context);
@@ -297,7 +304,7 @@ export function humanAuth(token: string | HumanAuth): HumanAuth {
  * directly; {@link startServer} uses it. A request carries the human token,
  * the web board's session cookie or, when `runOf` is given, a run token
  * (§13.2), which may only use the routes marked for it, for its own ticket
- * and project. A request with the cookie that changes something must come
+ * and project (a chat run: its project and, by `projectOfKey`, its tickets). A request with the cookie that changes something must come
  * from the engine's own origin: the address it was sent to, or `webUrl`
  * (`web_url`) for a request sent to that host. Paths outside `/v1` go to `web`, the web
  * board, which needs no token (§3.4); without it they are 404. After its
@@ -319,6 +326,7 @@ export function createHandler(
   gate: WriteGate = new WriteGate(),
   webUrl?: URL,
   engineId: string = crypto.randomUUID(),
+  projectOfKey: (key: string) => string | undefined = () => undefined,
 ): (request: Request, keepOpen?: () => void) => Promise<Response> {
   const auth = humanAuth(humanToken);
   const own = authRoutes(auth);
@@ -355,8 +363,9 @@ export function createHandler(
       }
       const caller = authenticate(request, url, auth, runOf);
       if (!isContractExempt(request.method, url.pathname)) checkRequestContract(request, contract);
-      const { handler, params, runToken } = matchRoute(own, router, request.method, url.pathname);
-      if (caller.type === "run") checkRunAccess(caller.run, runToken, params);
+      const match = matchRoute(own, router, request.method, url.pathname);
+      const { handler, params } = match;
+      if (caller.type === "run") checkRunAccess(caller.run, match, projectOfKey);
       const gated =
         isChanging(request.method) &&
         url.pathname !== SESSION_PATH &&
@@ -485,10 +494,25 @@ export function upgradeSession(request: Request, url: URL, auth: HumanAuth): str
   return auth.session(cookie);
 }
 
-/** Refuses a run token a route it may not use, or another ticket or project (§13.2). */
-function checkRunAccess(run: Run, allowed: boolean, params: Record<string, string>): void {
-  if (!allowed) throw forbidden("a run token can't do this", "run_token_refused");
-  if (params.key !== undefined && params.key !== run.ticket) {
+/**
+ * Refuses a run token a route it may not use, or another ticket or project
+ * (§13.2). A chat run has routes of its own, and any ticket of its project.
+ */
+function checkRunAccess(
+  run: Run,
+  { params, runToken, chatToken }: Pick<Match, "params" | "runToken" | "chatToken">,
+  projectOfKey: (key: string) => string | undefined,
+): void {
+  const isChat = run.kind === "chat";
+  if (!(isChat ? chatToken : runToken)) {
+    throw forbidden("a run token can't do this", "run_token_refused");
+  }
+  if (isChat && params.key !== undefined && projectOfKey(params.key) !== run.project) {
+    throw forbidden(`run ${run.id} may only read its own project`, "run_token_refused", {
+      run: run.id,
+    });
+  }
+  if (!isChat && params.key !== undefined && params.key !== run.ticket) {
     throw forbidden(`run ${run.id} may only act on its own ticket`, "run_token_refused", {
       run: run.id,
     });
@@ -558,6 +582,7 @@ export function startServer(options: ServerOptions): EngineServer {
     runtime: options.runtime,
     dispatcher: options.dispatcher,
     tracker: options.tracker,
+    chats: options.chats,
     github: options.github,
     contract: options.contract,
     pullRequests: options.pullRequests,
@@ -577,6 +602,7 @@ export function startServer(options: ServerOptions): EngineServer {
     options.gate,
     webUrl,
     options.store.engineId,
+    (key) => options.store.projectOfKey(key)?.slug,
   );
   const open = new Set<ServerWebSocket<SocketData>>();
   const sockets = webSockets(

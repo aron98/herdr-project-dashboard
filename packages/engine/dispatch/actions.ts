@@ -34,7 +34,7 @@ import { dispatchProfile, type StartRunOptions, type StartRunResult, startRun } 
 export class RunActionError extends Error {
   override readonly name = "RunActionError";
   constructor(
-    /** `run_starting`, `not_restartable`, `at_capacity`, `accounts_exhausted`, `cannot_take_over`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`, `needs_sign_off`, `unknown_permission_set`, `needs_sandbox`, `needs_ssh_remote`. */
+    /** `run_starting`, `not_restartable`, `at_capacity`, `accounts_exhausted`, `cannot_take_over`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`, `needs_sign_off`, `unknown_permission_set`, `needs_sandbox`, `needs_ssh_remote`, `chat_run`. */
     readonly code: string,
     message: string,
     readonly details: Record<string, unknown> = {},
@@ -44,6 +44,19 @@ export class RunActionError extends Error {
 }
 
 type ActionOptions = Pick<StartRunOptions, "store" | "runtime" | "now">;
+
+/**
+ * Refuses an action on a chat run (§9.3): the person ends a chat, and reopens
+ * it, from the chat.
+ */
+function notOfChat(run: Run): void {
+  if (run.chat === undefined) return;
+  throw new RunActionError(
+    "chat_run",
+    `run ${run.id} is the chat ${run.chat}'s: end or reopen the chat instead`,
+    { run: run.id, chat: run.chat },
+  );
+}
 
 /** The action under way, or last queued, on each ticket's runs, per store. */
 const turns = new WeakMap<Store, Map<string, Promise<unknown>>>();
@@ -128,6 +141,7 @@ export function cancelRun(options: ActionOptions, run: Run): Promise<Run> {
 }
 
 async function cancelNow(options: ActionOptions, run: Run): Promise<Run> {
+  notOfChat(run);
   if (run.state === "submitted" || run.state === "cancelled") {
     throw new RunActionError("not_cancellable", `run ${run.id} is ${run.state}`, {
       run: run.id,
@@ -191,6 +205,7 @@ export function restartRun(options: StartRunOptions, run: Run): Promise<StartRun
 }
 
 async function restartNow(options: StartRunOptions, run: Run): Promise<StartRunResult> {
+  notOfChat(run);
   let checked = checkRestart(options, run);
   // A stopped agent still rests in the worktree: the new run ends it before
   // it starts there (startRun), so only one works there.
@@ -354,6 +369,7 @@ async function takeOverNow(
   run: Run,
 ): Promise<{ run: Run; ticket: Ticket }> {
   const { store, now } = options;
+  notOfChat(run);
   const { project, ticket } = latestOfTicket(store, run, "cannot_take_over");
   const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
   if (category !== "active") {

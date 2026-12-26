@@ -59,24 +59,32 @@ export const TICKET_LABEL = "board.ticket";
 export const PROJECT_LABEL = "board.project";
 export const SPACE_LABEL = "herdr.space";
 export const TAB_LABEL = "herdr.tab";
+/** A chat run's chat (§9.3). */
+export const CHAT_LABEL = "board.chat";
 
 /** The profile an implementation run uses when the state's `dispatch` effect names none. */
 export const DEFAULT_IMPLEMENTER = "implementer";
 
 /** The tab of a planning run, which has no ticket (§9.1). */
 export const PLAN_TAB = "plan";
+/** The tab of a chat run, which has none either (§9.3). */
+export const CHAT_TAB = "chat";
 
 /**
  * The labels of a run's terminal (§7.6). A planning run has no ticket: it
- * has no `board.ticket` label, and its tab is `plan`.
+ * has no `board.ticket` label, and its tab is `plan`; nor has a chat run,
+ * whose tab is `chat` and which names its chat.
  */
-export function runLabels(run: Pick<Run, "id" | "project" | "ticket">): Record<string, string> {
+export function runLabels(
+  run: Pick<Run, "id" | "project" | "ticket"> & Partial<Pick<Run, "chat">>,
+): Record<string, string> {
   return {
     [RUN_LABEL]: run.id,
     ...(run.ticket !== null ? { [TICKET_LABEL]: run.ticket } : {}),
     [PROJECT_LABEL]: run.project,
+    ...(run.chat !== undefined ? { [CHAT_LABEL]: run.chat } : {}),
     [SPACE_LABEL]: `board-${run.project}`,
-    [TAB_LABEL]: run.ticket ?? PLAN_TAB,
+    [TAB_LABEL]: run.ticket ?? (run.chat !== undefined ? CHAT_TAB : PLAN_TAB),
   };
 }
 
@@ -131,10 +139,11 @@ export async function grantBridgeCode(
 /**
  * The environment of a run's terminal (§7.6), with the node's git identity
  * when the config gives it one. An omac run gets `BOARD_BRIDGE_CODE` instead
- * of `BOARD_TOKEN`, so the token never enters the sandbox (§7.9).
+ * of `BOARD_TOKEN`, so the token never enters the sandbox (§7.9). A chat
+ * run also gets its chat's id (§9.3).
  */
 export function runEnv(
-  run: Pick<Run, "id" | "ticket">,
+  run: Pick<Run, "id" | "ticket"> & Partial<Pick<Run, "chat">>,
   credential: string | RunCredential,
   engineUrl: string,
   node?: Pick<NodeSpec, "gitAuthor">,
@@ -151,6 +160,7 @@ export function runEnv(
     ...secret,
     BOARD_TICKET: run.ticket ?? "",
     BOARD_RUN: run.id,
+    ...(run.chat !== undefined ? { BOARD_CHAT: run.chat } : {}),
   };
 }
 
