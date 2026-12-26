@@ -1,11 +1,12 @@
 /**
  * The commands that mirror the API (§13.3, §13.4): `project add`,
- * `ticket new | show | list | edit | move`, `inbox`, `workflow show | validate`.
+ * `ticket new | show | list | edit | move | accept`, `inbox`, `workflow show | validate`.
  * Each prints the API's answer with `--json`, and a short text otherwise.
  */
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
+  awaitsAcceptance,
   BUILTIN_PROFILES,
   CONFIG_DEFAULTS,
   type Health,
@@ -42,6 +43,7 @@ export const TICKET_USAGE = `Usage: board ticket new <project> --title <text> [f
        board ticket list <project> [--status <s,…>] [--type <t,…>] [--query <words>]
        board ticket edit <KEY> [fields] [--clear <field,…>] [--no-permission <set>]
        board ticket move <KEY> <state>
+       board ticket accept <KEY>
 
 Fields:
 ${TICKET_FIELDS_USAGE}
@@ -49,7 +51,11 @@ ${TICKET_FIELDS_USAGE}
 
 --discovered-from is for an agent run (its BOARD_TOKEN): it reports a problem
 found while working on <KEY>. The ticket starts in triage; a probable
-duplicate of an open ticket is added to that ticket as a comment instead.`;
+duplicate of an open ticket is added to that ticket as a comment instead.
+
+accept is for a ticket made of a GitHub issue that someone outside [sync]
+people wrote: no agent reads or runs it until you accept it. Moving it does
+so too; accept leaves it where it is.`;
 
 export const INBOX_USAGE = `Usage: board inbox [--project <slug>]
        board inbox dismiss <id>`;
@@ -131,6 +137,7 @@ export async function ticketCommand(argv: readonly string[], context: CliContext
   if (sub === "list") return ticketList(rest, context);
   if (sub === "edit") return ticketEdit(rest, context);
   if (sub === "move") return ticketMove(rest, context);
+  if (sub === "accept") return ticketAccept(rest, context);
   throw unknown("ticket", sub, TICKET_USAGE);
 }
 
@@ -237,6 +244,12 @@ function showTicket(detail: TicketDetail): string[] {
         .map((r) => r.set)
         .join(", "),
     ],
+    [
+      "from outside",
+      awaitsAcceptance(t)
+        ? `waits for you: read it, then move it or run board ticket accept ${t.key}`
+        : t.from_outside,
+    ],
     ["not before", t.not_before],
     ["due", t.due],
     ["created", t.created],
@@ -331,6 +344,18 @@ async function ticketMove(argv: readonly string[], context: CliContext): Promise
     `${detail.ticket.key}: ${before.ticket.status} → ${detail.ticket.status}`,
     ...(detail.warnings ?? []).map((w) => `! ${w.message}`),
   ]);
+  return 0;
+}
+
+async function ticketAccept(argv: readonly string[], context: CliContext): Promise<number> {
+  const args = parseArgs(argv, {});
+  const [key] = positionals(args, ["the ticket's key"], TICKET_USAGE);
+  const client = await EngineClient.connect(context);
+  const detail = await client.post<TicketDetail>(
+    `/v1/tickets/${encodeURIComponent(key as string)}/accept`,
+    {},
+  );
+  print(context, detail, [`Accepted ${detail.ticket.key} (${detail.ticket.status})`]);
   return 0;
 }
 

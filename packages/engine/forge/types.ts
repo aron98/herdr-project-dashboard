@@ -233,6 +233,8 @@ export interface ForgeRepo {
   readonly name: string;
   /** What tells this repository from every other, on any forge. */
   readonly key: string;
+  /** Until when the forge asked for nothing, as told to anything that shares its budget (§14.6). */
+  waitUntil?(now: Date): Date | undefined;
   /** Its pull requests. With `fresh`, the credentials are looked at again rather than as of late. */
   pulls(options?: { fresh?: boolean }): Promise<ForgePulls>;
   /** Pushes from a clone on the node `exec` runs on. Never throws. */

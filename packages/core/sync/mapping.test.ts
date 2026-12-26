@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { withoutCommentsSection } from "../discovery/index.ts";
 import { DEFAULT_WORKFLOW } from "../workflow/default.ts";
 import {
+  bodyFromOutside,
   hiddenLine,
   hiddenLineTrusted,
   type IssueSnapshot,
@@ -50,6 +51,28 @@ describe("the hidden line", () => {
     expect(hiddenLineTrusted("octocat", "stranger", ours)).toBe(false);
     expect(hiddenLineTrusted("octocat", null, ours)).toBe(false);
   });
+});
+
+test("bodyFromOutside: anyone else's hand in the body, or edits that weren't read", () => {
+  const ours = oursMatcher(["octocat"], "board-app");
+  const details = (
+    author: string | null,
+    editors: (string | null)[],
+    editsSince: string | null,
+  ) => ({
+    author,
+    lastEditor: editors.length > 0 ? (editors.at(-1) ?? null) : undefined,
+    history: { edits: editors.map((editor) => ({ editor })), editsSince },
+  });
+  expect(bodyFromOutside(details("octocat", [], ""), ours)).toBe(false);
+  expect(bodyFromOutside(details("octocat", ["octocat", "board-app[bot]"], ""), ours)).toBe(false);
+  expect(bodyFromOutside(details("eve", ["octocat"], ""), ours)).toBe(true);
+  expect(bodyFromOutside(details("octocat", ["eve", "octocat"], ""), ours)).toBe(true);
+  expect(bodyFromOutside(details("octocat", [null], ""), ours)).toBe(true);
+  // More edits than were read: one of the others may be an outsider's.
+  expect(bodyFromOutside(details("octocat", ["octocat"], "2026-12-01T00:00:00Z"), ours)).toBe(true);
+  expect(bodyFromOutside(details("octocat", ["octocat"], null), ours)).toBe(true);
+  expect(bodyFromOutside(undefined, ours)).toBe(true);
 });
 
 describe("a ticket as its issue shows it", () => {

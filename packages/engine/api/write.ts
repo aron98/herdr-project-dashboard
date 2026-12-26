@@ -12,15 +12,15 @@
  * and discovered tickets (or their comments) as the run.
  */
 import {
-  canTransition,
-  checkDependsOn,
+  accepted,
+  acceptedByMove,
+  awaitsAcceptance,
   DecisionRequestSchema,
   decisionMove,
   discoveredByRun,
   discoveryState,
   dismissInboxItem,
   findDuplicate,
-  isValidParentType,
   latestReview,
   maxDiscoveredPerRun,
   type PermissionRequestEntry,
@@ -36,19 +36,10 @@ import {
   type SyncConfig,
   settingChanges,
   type Ticket,
-  TicketSchema,
-  type TicketType,
   WorkflowFileSchema,
   withDiscoveryComment,
 } from "@herdr-board/core";
-import {
-  hasEffect,
-  integrateOptions,
-  integrateTicket,
-  integrationPlan,
-  moveTurn,
-  raiseIntegrationFailed,
-} from "../dispatch/integrate.ts";
+import { hasEffect, integrationPlan, moveTurn } from "../dispatch/integrate.ts";
 import { ticketCapacity } from "../dispatch/placement.ts";
 import { followIntegration } from "../forge/pull-requests.ts";
 import { Topology } from "../nodes/topology.ts";
@@ -75,7 +66,9 @@ import {
 import { checkRelink } from "../sync/service.ts";
 import { inboxItems, prunedInbox, pruneStoredInbox } from "../views/inbox.ts";
 import { ticketDetail, transitionContext } from "../views/tickets.ts";
+import { checkTicket, invalid } from "./check-ticket.ts";
 import { ApiError, badRequest, forbidden, json, notFound, readJson } from "./errors.ts";
+import { afterIntegration, integrateFirst, personMove, type Warned } from "./move.ts";
 import { findTicketOr404, settings, workflowView } from "./read.ts";
 import type { Router } from "./router.ts";
 import type { ApiContext } from "./server.ts";
@@ -310,66 +303,32 @@ export function writeRoutes(router: Router, context: ApiContext): void {
     if (typeof to !== "string" || to === "") {
       throw badRequest("invalid_request", "the target state is required", { field: "to" });
     }
-    const at = now();
     const key = params.key as string;
-    /** The person's move from `current`, or a 409 saying why not. */
-    const checked = (current: Ticket): Ticket => {
-      const p = projectOr404(store, project.slug);
-      const capacity =
-        context.capacity?.(p, current) ??
-        ticketCapacity(
-          store,
-          context.nodes?.topology ?? Topology.fromConfig(store.global),
-          p,
-          current,
-        );
-      const check = canTransition(
-        current,
-        to,
-        { type: "human" },
-        transitionContext(store, p, current, capacity, at),
-      );
-      if (!check.allowed) {
-        throw new ApiError(
-          409,
-          "transition_rejected",
-          `${current.key} can't move from ${current.status} to ${to}: ${check.reasons
-            .map((r) => r.message)
-            .join("; ")}`,
-          { ticket: current.key, from: current.status, to, reasons: check.reasons },
-        );
-      }
-      return { ...current, status: to, updated: at.toISOString() };
-    };
+    const { ticket, ...warned } = await personMove(context, project.slug, key, to, "human", now());
+    return json({ ...detail(store, project.slug, ticket), ...warned });
+  });
 
-    // A state with an `integrate` effect is entered once the branch has
-    // integrated (§8.5); if it doesn't, the ticket stays where it is. The
-    // merge and the move happen in the ticket's turn (§8.5).
-    return moveTurn(project.slug, key, async () => {
-      const p = projectOr404(store, project.slug);
-      const before = store.ticket(p.slug, key);
-      let integrated: string | undefined;
-      let warned: { warnings?: WriteProblem[] } = {};
-      if (before && hasEffect(p.workflow, to, "integrate") && integrationPlan(store, p, before)) {
-        checked(before);
-        warned = await integrateFirst(context, store, p, before, at, false);
-        integrated = before.status;
-      }
-      const moved = await store.updateTicket(
-        project.slug,
-        key,
-        (current) =>
-          integrated === undefined
-            ? checked(current)
-            : afterIntegration(current, integrated, to, at),
-        "human",
-      );
-      // Under merge and none a ticket passes through a state that
-      // integrates at once; under pr it waits for its pull request (§6.4).
-      const ticket =
-        (await followIntegration(store, project.slug, key, at, context.runtime)) ?? moved;
-      return json({ ...detail(store, project.slug, ticket), ...warned });
-    });
+  // The person's word that agents may read an outsider's issue (§14.7), for a
+  // ticket that is already where they want it.
+  router.post("/v1/tickets/:key/accept", async ({ params }) => {
+    const project = ticketProjectOr404(store, params.key);
+    const ticket = await store.updateTicket(
+      project.slug,
+      params.key as string,
+      (current) => {
+        if (!awaitsAcceptance(current)) {
+          throw new ApiError(
+            409,
+            "nothing_to_accept",
+            `${current.key} doesn't wait for your acceptance`,
+            { ticket: current.key },
+          );
+        }
+        return { ...accepted(current), updated: now().toISOString() };
+      },
+      "human",
+    );
+    return json(detail(store, project.slug, ticket));
   });
 
   router.post("/v1/tickets/:key/decision", async ({ params, request }) => {
@@ -430,7 +389,7 @@ export function writeRoutes(router: Router, context: ApiContext): void {
       const p = projectOr404(store, project.slug);
       const before = store.ticket(p.slug, key);
       let integrated: { from: string; to: string } | undefined;
-      let warned: { warnings?: WriteProblem[] } = {};
+      let warned: Warned = {};
       if (before) {
         const to = decided(before).status;
         if (hasEffect(p.workflow, to, "integrate") && integrationPlan(store, p, before)) {
@@ -445,9 +404,12 @@ export function writeRoutes(router: Router, context: ApiContext): void {
         project.slug,
         key,
         (current) =>
-          integrated === undefined
-            ? decided(current)
-            : afterIntegration(current, integrated.from, integrated.to, at),
+          acceptedByMove(
+            integrated === undefined
+              ? decided(current)
+              : afterIntegration(current, integrated.from, integrated.to, at),
+            projectOr404(store, project.slug).workflow,
+          ),
         (number, current, next) => ({
           ticket: current.key,
           number,
@@ -494,61 +456,6 @@ export function writeRoutes(router: Router, context: ApiContext): void {
     });
     return json({ id, dismissed_at: dismissedAt });
   });
-}
-
-/**
- * Integrates `before`'s branch ahead of the person's move or decision into
- * a state with an `integrate` effect (§8.5). Throws a 503 `unavailable`
- * without a node runtime, and a 409 `integration_failed` (raising the inbox
- * item) when the branch doesn't integrate. Resolves with what the answer
- * says besides the ticket: the integration's warning, if any (`push_base`).
- */
-async function integrateFirst(
-  context: ApiContext,
-  store: Store,
-  project: Project,
-  before: Ticket,
-  at: Date,
-  approval: boolean,
-): Promise<{ warnings?: WriteProblem[] }> {
-  const options = integrateOptions(store, context.runtime, context.nodes?.topology, context.github);
-  if (!options) {
-    throw new ApiError(
-      503,
-      "unavailable",
-      "the engine has no node runtime to integrate the branch",
-    );
-  }
-  const outcome = await integrateTicket(options, store, project, before, { approval, now: at });
-  if (outcome.ok) {
-    return outcome.warning === undefined ? {} : { warnings: [{ message: outcome.warning }] };
-  }
-  const key = before.key;
-  const stays = store.ticket(project.slug, key)?.status ?? before.status;
-  await raiseIntegrationFailed(store, project.slug, key, stays, outcome.reason, at);
-  throw new ApiError(409, "integration_failed", `${key} stays in ${stays}: ${outcome.reason}`, {
-    ticket: key,
-    status: stays,
-    reason: outcome.reason,
-  });
-}
-
-/**
- * The person's move once the branch has integrated (§8.5): the move was
- * checked before the merge, and the merge can't be taken back, so it
- * follows as long as the ticket is still in the state it was moved
- * from (`from`), even if an edit changed a guard meanwhile. A ticket that
- * left that state meanwhile (a hand edit, a workflow change) stays where it
- * is, and the 409 says the branch was integrated.
- */
-function afterIntegration(current: Ticket, from: string, to: string, at: Date): Ticket {
-  if (current.status === from) return { ...current, status: to, updated: at.toISOString() };
-  throw new ApiError(
-    409,
-    "transition_rejected",
-    `${current.key}'s branch was integrated, but the ticket moved from ${from} to ${current.status} meanwhile and stays there`,
-    { ticket: current.key, from: current.status, to },
-  );
 }
 
 /** A ticket the person creates (§13.3), in the state they name or the default one. */
@@ -921,10 +828,6 @@ function chosenMoves(value: unknown): Record<string, string> | undefined {
   return Object.fromEntries(entries) as Record<string, string>;
 }
 
-function invalid(code: string, message: string, problems: readonly WriteProblem[]): ApiError {
-  return badRequest(code, message, { problems });
-}
-
 /** A request body that must be a JSON object. */
 async function readObject(request: Request): Promise<Record<string, unknown>> {
   const body = await readJson(request);
@@ -980,70 +883,6 @@ export function createStatus(project: Project, status: unknown): string {
     ]);
   }
   return status;
-}
-
-/**
- * Validates a new or changed ticket (§5.2): its fields, its parent (a loaded
- * ticket of a higher type), its children's types after a type change, and
- * that `depends_on` creates no cycle. Returns it as a {@link Ticket}.
- */
-function checkTicket(
-  store: Store,
-  project: Project,
-  candidate: Record<string, unknown>,
-  previous: Ticket | undefined,
-): Ticket {
-  const parsed = TicketSchema.safeParse(candidate);
-  if (!parsed.success) {
-    throw invalid(
-      "invalid_ticket",
-      "the ticket is invalid",
-      parsed.error.issues.map((issue) => ({
-        ...(issue.path.length > 0 ? { field: issue.path.map(String).join(".") } : {}),
-        message: issue.message,
-      })),
-    );
-  }
-  const ticket = parsed.data;
-  const tickets = store.tickets(project.slug);
-  const problems: WriteProblem[] = [];
-  if (ticket.parent != null && ticket.parent !== previous?.parent) {
-    const parent = tickets.find((t) => t.key === ticket.parent);
-    if (!parent) {
-      problems.push({ field: "parent", message: `no ticket ${ticket.parent} in ${project.slug}` });
-    } else if (!isValidParentType(ticket.type, parent.type)) {
-      problems.push({
-        field: "parent",
-        message: `a ${ticket.type} can't have a ${parent.type} as its parent`,
-      });
-    }
-  } else if (ticket.parent != null && ticket.type !== previous?.type) {
-    const parent = tickets.find((t) => t.key === ticket.parent);
-    if (parent && !isValidParentType(ticket.type, parent.type)) {
-      problems.push({
-        field: "type",
-        message: `a ${ticket.type} can't have a ${parent.type} as its parent`,
-      });
-    }
-  }
-  if (previous && ticket.type !== previous.type) {
-    const wrong = tickets.filter(
-      (t) => t.parent === ticket.key && !isValidParentType(t.type, ticket.type as TicketType),
-    );
-    if (wrong.length > 0) {
-      problems.push({
-        field: "type",
-        message: `a ${ticket.type} can't be the parent of ${wrong.map((t) => t.key).join(", ")}`,
-      });
-    }
-  }
-  const deps = ticket.depends_on ?? [];
-  if (deps.join("\n") !== (previous?.depends_on ?? []).join("\n")) {
-    const cycle = checkDependsOn(tickets, ticket.key, deps);
-    if (!cycle.ok) problems.push({ field: "depends_on", message: cycle.reason });
-  }
-  if (problems.length > 0) throw invalid("invalid_ticket", "the ticket is invalid", problems);
-  return ticket;
 }
 
 /** Whether a `[sync]` is the one checked (§12.5), but for the `repo` and `people` it filled in. */

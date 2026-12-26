@@ -20,6 +20,10 @@ export class GitHubRepository implements ForgeRepo {
     this.key = this.name.toLowerCase();
   }
 
+  waitUntil(now: Date): Date | undefined {
+    return this.service.limits.waitUntil(this.at.owner, now);
+  }
+
   async pulls(options: { fresh?: boolean } = {}): Promise<GitHubPulls> {
     return new GitHubPulls(await this.app(options.fresh === true), this.at);
   }

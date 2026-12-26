@@ -183,6 +183,9 @@ const PENDING: Readonly<Record<string, string>> = {
   "chat end": "#215 and #216",
   "chat rename": "#215 and #216",
   "chat delete": "#215 and #216",
+  "sync now": "#184",
+  "sync resolve": "#184",
+  "ticket accept": "#184",
 };
 
 /** Every command of the CLI, as `ticket new`; one with {@link FORMS} once per form. */

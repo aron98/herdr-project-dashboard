@@ -40,7 +40,7 @@ import { GitHubAppService } from "./github/credentials.ts";
 import { patchLines } from "./github/pulls.ts";
 import { PUSH_TOKEN_ENV } from "./github/push.ts";
 import { integrationOf } from "./integration.ts";
-import { PullRequestFollower, prBody, reviewPost } from "./pull-requests.ts";
+import { closedIssue, PullRequestFollower, prBody, reviewPost } from "./pull-requests.ts";
 
 const TOKEN = "test-token-0123456789";
 const REPO = "example/dash";
@@ -2192,6 +2192,23 @@ describe("what the pull request says", () => {
       "Do it.\n\n## Acceptance criteria\n\n- [ ] Works\n\n## Summary\n\nDid\n\nherdr-board: DASH-1",
     );
     expect(prBody({ key: "DASH-2", body: "" }, undefined)).toBe("herdr-board: DASH-2");
+  });
+
+  test("a linked ticket's issue is closed by it (§14.3), named in full from another repository", () => {
+    const linked = { sync: { repo: "octo/dash" } };
+    const external = { adapter: "github", repo: "octo/dash", number: 12 };
+    const here = { kind: "github", name: "Octo/dash" } as const;
+    expect(closedIssue(linked, { external }, here)).toBe("#12");
+    expect(closedIssue(linked, { external }, { kind: "github", name: "octo/app" })).toBe(
+      "octo/dash#12",
+    );
+    // Another forge closes no GitHub issue.
+    expect(closedIssue(linked, { external }, { ...here, kind: "bitbucket" })).toBeUndefined();
+    expect(closedIssue({}, { external }, here)).toBeUndefined();
+    expect(closedIssue(linked, {}, here)).toBeUndefined();
+    expect(prBody({ key: "DASH-1", body: "Do it." }, "Did", "#12")).toBe(
+      "Do it.\n\n## Summary\n\nDid\n\nCloses #12\n\nherdr-board: DASH-1",
+    );
   });
 
   test("a finding goes inline only on a line the diff shows", () => {

@@ -927,6 +927,11 @@ GitHub account, not the person's, can comment on and edit issues there.
       `triage`, a `task` with priority 3 and no risk, the labels removed
       from the issue; the linked ticket keeps its issue, comments and
       badge. `[M15-c]`
+- [ ] With an open issue of the second account's there before,
+      `board sync link scratch --into refined` makes it a ticket in
+      `refined` on which no run starts; `board ticket show` and the inbox
+      say it waits. `board ticket accept <KEY>` leaves it there, and its run
+      then starts. `[M15-c]`
 - [ ] The person copies a linked ticket's hidden line into a second issue
       of theirs: a `sync_refused` item names the ticket and both issues,
       neither is matched by the line, the second isn't imported, and the

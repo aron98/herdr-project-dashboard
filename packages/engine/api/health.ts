@@ -34,6 +34,7 @@ export function health(context: ApiContext): Health {
   const forges = [
     ...(context.github?.problems() ?? []),
     ...(context.pullRequests?.problems() ?? []),
+    ...(context.sync?.forgeProblems() ?? []),
   ];
   const stoppedParts = context.parts?.problems() ?? [];
   const checkedAt = context.nodes?.latest()?.checked_at ?? null;

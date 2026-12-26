@@ -203,6 +203,8 @@ export class FakeGitHub {
   defaultChecks: string | null = null;
   private counter = 0;
   private readonly now: () => Date;
+  /** Conditional requests answered `304 Not Modified`. */
+  notModified = 0;
   /** Issues, issue types, sub-issues, blockers and organizations' projects (§14). */
   readonly issues: FakeIssues;
 
@@ -254,6 +256,7 @@ export class FakeGitHub {
       ...settings,
     };
     this.repos.set(fullName.toLowerCase(), repo);
+    this.issues.repos.push(this.knownRepo(fullName));
     return repo;
   }
 
@@ -427,7 +430,25 @@ export class FakeGitHub {
     const header = request.headers.get("authorization") ?? "";
     const auth = this.authOf(header);
     this.requests.push({ method: request.method, path: url.pathname, auth: auth.label, body });
-    return this.route(request.method, decodeURI(url.pathname), auth, body, url.searchParams);
+    const answer = this.route(
+      request.method,
+      decodeURI(url.pathname),
+      auth,
+      body,
+      url.searchParams,
+    );
+    answer.headers.set("date", this.now().toUTCString());
+    if (request.method !== "GET" || !answer.ok) return answer;
+    // Conditional requests: a list or an object that didn't change is a 304.
+    const content = await answer.text();
+    const etag = `"${Bun.hash(content).toString(16)}"`;
+    const headers = new Headers(answer.headers);
+    headers.set("etag", etag);
+    if (request.headers.get("if-none-match") === etag) {
+      this.notModified += 1;
+      return new Response(null, { status: 304, headers });
+    }
+    return new Response(content, { status: answer.status, headers });
   }) as typeof fetch;
 
   private authOf(header: string): {
@@ -502,6 +523,7 @@ export class FakeGitHub {
         pulls[4] ?? "",
         auth,
         body,
+        query,
       );
     const needJwt = () =>
       auth.jwt ? undefined : reply(401, { message: "A JSON web token could not be decoded" });
@@ -639,8 +661,14 @@ export class FakeGitHub {
     rest: string,
     auth: { token?: IssuedToken; person?: string },
     body: unknown,
+    query: URLSearchParams,
   ): Response {
     const fullName = pathName;
+    const known = this.repos.get(fullName.toLowerCase());
+    const onIssue = kind === "issues" ? /^\/(\d+)\/comments$/.exec(rest) : null;
+    if (onIssue && known?.issues.some((i) => i.number === Number(onIssue[1]))) {
+      return this.issueRoute(method, `/issues${rest}`, auth.token, fullName, query, body);
+    }
     const write = method !== "GET";
     if (auth.person === undefined) {
       const refused = this.tokenRefusal(
@@ -821,11 +849,67 @@ export class FakeGitHub {
       if (rest === "/issues" && method === "POST") {
         return reply(201, this.issues.create(issueRepo, input));
       }
+      if (rest === "/issues/comments" && method === "GET") {
+        const { body: list, link } = this.issues.listComments(issueRepo, query);
+        return reply(200, list, link ? { link } : {});
+      }
+      const app = `${this.appSlug}[bot]`;
+      const comment = /^\/issues\/comments\/(\d+)$/.exec(rest);
+      if (comment && method === "GET") {
+        const found = this.issues.commentOf(issueRepo, Number(comment[1]));
+        return reply(200, this.issues.restComment(issueRepo, found));
+      }
+      if (comment && method === "PATCH") {
+        const edited = this.issues.editComment(
+          issueRepo,
+          Number(comment[1]),
+          app,
+          String(input.body ?? ""),
+        );
+        return reply(200, this.issues.restComment(issueRepo, edited));
+      }
+      const comments = /^\/issues\/(\d+)\/comments$/.exec(rest);
+      if (comments && method === "GET") {
+        const { body: list, link } = this.issues.listComments(
+          issueRepo,
+          query,
+          Number(comments[1]),
+        );
+        return reply(200, list, link ? { link } : {});
+      }
+      if (comments && method === "POST") {
+        const made = this.issues.comment(
+          issueRepo,
+          Number(comments[1]),
+          app,
+          String(input.body ?? ""),
+        );
+        return reply(201, this.issues.restComment(issueRepo, made));
+      }
+      const unblock = /^\/issues\/(\d+)\/dependencies\/blocked_by\/(\d+)$/.exec(rest);
+      if (unblock && method === "DELETE") {
+        return reply(
+          200,
+          this.issues.removeBlockedBy(issueRepo, Number(unblock[1]), Number(unblock[2])),
+        );
+      }
+      const orphan = /^\/issues\/(\d+)\/sub_issue$/.exec(rest);
+      if (orphan && method === "DELETE") {
+        return reply(200, this.issues.removeSubIssue(issueRepo, Number(orphan[1]), input));
+      }
+      const label = /^\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(rest);
+      if (label && !label[2] && method === "POST") {
+        return reply(200, this.issues.addLabels(issueRepo, Number(label[1]), input));
+      }
+      if (label?.[2] && method === "DELETE") {
+        const name = decodeURIComponent(label[2]);
+        return reply(200, this.issues.removeLabel(issueRepo, Number(label[1]), name));
+      }
       const one = /^\/issues\/(\d+)(\/sub_issues|\/dependencies\/blocked_by)?$/.exec(rest);
       if (one) {
         const number = Number(one[1]);
         if (!one[2] && method === "GET") {
-          return reply(200, this.issues.rest(issueRepo, this.issues.get(issueRepo, number)));
+          return reply(200, this.issues.read(issueRepo, number));
         }
         if (!one[2] && method === "PATCH") {
           return reply(200, this.issues.update(issueRepo, number, input));

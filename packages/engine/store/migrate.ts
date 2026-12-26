@@ -9,6 +9,7 @@ import { readdir, readFile, rename, rm, rmdir } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { copyFileWhole, writeFileAtomic } from "./atomic.ts";
 import { commitMessage, ticketOfPath } from "./commits.ts";
+import { markImportedTickets } from "./from-outside-step.ts";
 import { commitStaged, git, stageAll } from "./git.ts";
 import { isNotFound } from "./keys.ts";
 import { DATA_FORMAT_FILE, type DataFolder, LOCK_FILE, RUNTIME_DIR } from "./layout.ts";
@@ -44,6 +45,7 @@ export interface Migration {
  */
 export const MIGRATIONS: readonly Migration[] = [
   { from: 1, name: "record the data format", run: async () => {} },
+  { from: 2, name: "mark tickets imported from GitHub", run: markImportedTickets },
 ];
 
 /** The newest data format this engine understands. */

@@ -5,6 +5,7 @@
  * a link that goes on after a failure or a restart.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type GitHubConfig, type SyncRecord, splitHiddenLine } from "@herdr-board/core";
@@ -109,11 +110,11 @@ async function status(): Promise<SyncStatus> {
     .sync;
 }
 
-/** Waits for the link under way to end. */
+/** Waits for the link under way, and the first pass after it, to end. */
 async function linked(): Promise<SyncStatus> {
   for (let i = 0; i < 500; i++) {
     const s = await status();
-    if (s.state !== "linking") return s;
+    if (s.state !== "linking" && s.state !== "syncing") return s;
     await Bun.sleep(5);
   }
   throw new Error("the link didn't end");
@@ -754,7 +755,9 @@ describe("linking (§14.1)", () => {
     expect(r.status).toBe(200);
     for (let i = 0; i < 100 && (await status()).tickets > 0; i++) await Bun.sleep(5);
     expect(await status()).toMatchObject({ linked: false, state: "off", tickets: 0 });
-    await expect(readFile(join(dir, "data/runtime/sync/dash.json"))).rejects.toThrow();
+    const record = join(dir, "data/runtime/sync/dash.json");
+    for (let i = 0; i < 100 && existsSync(record); i++) await Bun.sleep(5);
+    expect(existsSync(record)).toBe(false);
     expect(store.ticket("dash", "DASH-1")?.external).toMatchObject({ number: 1 });
   });
 });

@@ -121,6 +121,7 @@ export function toastFor(item) {
     pr_closed: `${who}: its pull request was closed without merging`,
     accounts_exhausted: `No account of the pool is free: ${poolReason(item)}`,
     pr_blocked: `${who}: its pull request can't merge`,
+    sync_conflict: `${who}: changed on both the board and GitHub`,
     update_failed:
       item.version != null
         ? `${who}: the update to v${item.version} failed`

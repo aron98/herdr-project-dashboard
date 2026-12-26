@@ -27,6 +27,8 @@ export class InvalidSyncRecordError extends Error {
 export class SyncRecords {
   /** Invalid records, by slug. */
   private readonly invalid = new Map<string, StoreProblem>();
+  /** Each project's writes, one at a time, so an earlier one never lands last. */
+  private readonly writing = new Map<string, Promise<void>>();
 
   constructor(
     private readonly dataDir: string,
@@ -82,14 +84,31 @@ export class SyncRecords {
       const problem = this.invalid.get(slug) as StoreProblem;
       throw new InvalidSyncRecordError(problem.path, problem.message);
     }
-    const path = this.path(slug);
-    await mkdir(join(this.runtimeDir, SYNC_DIR), { recursive: true });
-    await writeFileAtomic(path, `${JSON.stringify(record, null, 2)}\n`);
+    await this.inTurn(slug, async () => {
+      await mkdir(join(this.runtimeDir, SYNC_DIR), { recursive: true });
+      // As the record is now, not when its turn was asked for.
+      await writeFileAtomic(this.path(slug), `${JSON.stringify(record, null, 2)}\n`);
+    });
+  }
+
+  private inTurn(slug: string, work: () => Promise<void>): Promise<void> {
+    const turn = (this.writing.get(slug) ?? Promise.resolve()).then(work);
+    const settled = turn.catch(() => {});
+    this.writing.set(slug, settled);
+    void settled.then(() => {
+      if (this.writing.get(slug) === settled) this.writing.delete(slug);
+    });
+    return turn;
+  }
+
+  /** Waits for the writes under way. */
+  async settled(): Promise<void> {
+    await Promise.all(this.writing.values());
   }
 
   /** Removes a project's record (unlinking, §14.1), an invalid one included. */
   async remove(slug: string): Promise<void> {
-    await rm(this.path(slug), { force: true });
+    await this.inTurn(slug, () => rm(this.path(slug), { force: true }));
     this.invalid.delete(slug);
   }
 

@@ -78,6 +78,7 @@ import { nodesRoutes } from "./nodes.ts";
 import { permissionRoutes } from "./permissions.ts";
 import { readRoutes } from "./read.ts";
 import { type Caller, type Match, Router } from "./router.ts";
+import { type AwaitsAcceptance, acceptanceIn, answerForRun } from "./run-answer.ts";
 import { runRoutes } from "./runs.ts";
 import { scheduleRoutes } from "./schedules.ts";
 import {
@@ -304,10 +305,12 @@ export function humanAuth(token: string | HumanAuth): HumanAuth {
  * directly; {@link startServer} uses it. A request carries the human token,
  * the web board's session cookie or, when `runOf` is given, a run token
  * (§13.2), which may only use the routes marked for it, for its own ticket
- * and project (a chat run: its project and, by `projectOfKey`, its tickets).
- * A request with the cookie that changes something must come
- * from the engine's own origin: the address it was sent to, or `webUrl`
- * (`web_url`) for a request sent to that host. Paths outside `/v1` go to `web`, the web
+ * and project (a chat run: its project and, by `projectOfKey`, its tickets),
+ * and is answered through {@link answerForRun}, which asks `awaits` which
+ * tickets the person hasn't accepted. A request with the cookie that changes
+ * something must come from the engine's own origin: the address it was sent
+ * to, or `webUrl` (`web_url`) for a request sent to that host. Paths outside
+ * `/v1` go to `web`, the web
  * board, which needs no token (§3.4); without it they are 404. After its
  * credential, a request whose `Board-Contract` the engine doesn't serve is
  * refused before anything else (§4.6), except `GET /v1/health` and
@@ -327,12 +330,14 @@ export function createHandler(
   gate: WriteGate = new WriteGate(),
   webUrl?: URL,
   engineId: string = crypto.randomUUID(),
+  awaits?: AwaitsAcceptance,
   projectOfKey: (key: string) => string | undefined = () => undefined,
 ): (request: Request, keepOpen?: () => void) => Promise<Response> {
   const auth = humanAuth(humanToken);
   const own = authRoutes(auth);
   return async (request, keepOpen) => {
     let isWeb = false;
+    let byRun = false;
     let isSignIn = false;
     const answer = (response: Response): Response => {
       if (isSignIn) response.headers.set(ENGINE_ID_HEADER, engineId);
@@ -363,6 +368,7 @@ export function createHandler(
         }
       }
       const caller = authenticate(request, url, auth, runOf);
+      byRun = caller.type === "run";
       if (!isContractExempt(request.method, url.pathname)) checkRequestContract(request, contract);
       const match = matchRoute(own, router, request.method, url.pathname);
       const { handler, params } = match;
@@ -373,15 +379,16 @@ export function createHandler(
         !isContractExempt(request.method, url.pathname);
       const leave = gated ? gate.enter() : undefined;
       try {
-        return await handler({ request, url, params, caller, keepOpen });
+        const response = await handler({ request, url, params, caller, keepOpen });
+        return byRun ? await answerForRun(response, awaits) : response;
       } finally {
         leave?.();
       }
     } catch (error) {
       const known = storeError(error);
-      if (known) return errorResponse(known);
-      if (!(error instanceof ApiError)) onError(error, request);
-      return answer(errorResponse(error));
+      if (!known && !(error instanceof ApiError)) onError(error, request);
+      const response = answer(errorResponse(known ?? error));
+      return byRun ? answerForRun(response, awaits) : response;
     }
   };
 }
@@ -603,6 +610,7 @@ export function startServer(options: ServerOptions): EngineServer {
     options.gate,
     webUrl,
     options.store.engineId,
+    acceptanceIn(options.store),
     (key) => options.store.projectOfKey(key)?.slug,
   );
   const open = new Set<ServerWebSocket<SocketData>>();

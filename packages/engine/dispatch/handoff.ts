@@ -12,8 +12,10 @@
  * account fits, the hand-off waits.
  */
 import {
+  ACCEPTANCE_WAIT,
   type AccountMark,
   accountPool,
+  awaitsAcceptance,
   type DetectedLimit,
   detectLimit,
   handoffElevation,
@@ -302,6 +304,7 @@ export async function startHandoff(
   if (from.chat !== undefined && store.chats.get(from.chat) === undefined) {
     return { held: `the file of its chat ${from.chat} is invalid or missing` };
   }
+  if (ticket !== null && awaitsAcceptance(ticket)) return { held: ACCEPTANCE_WAIT };
   // The run's elevated sets go on with its work, never dropped silently (§7.12).
   let elevation: RunElevation | undefined;
   if (from.kind === "implement") {

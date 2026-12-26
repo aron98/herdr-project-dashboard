@@ -5,7 +5,9 @@
  */
 import { randomBytes } from "node:crypto";
 import {
+  ACCEPTANCE_WAIT,
   type AccountMark,
+  awaitsAcceptance,
   canTransition,
   chooseNode,
   grantedPermissions,
@@ -455,6 +457,7 @@ export async function startRun(
           ticket.key,
           (current) => {
             const p = store.project(project.slug) ?? project;
+            if (awaitsAcceptance(current)) throw new TransitionRefused([ACCEPTANCE_WAIT]);
             const check = canTransition(
               current,
               to,
@@ -707,6 +710,7 @@ function stillIn(store: Store, project: Project, key: string, state: string): Ti
   if (current.status !== state) {
     throw new Error(`${key} is no longer in ${state} (it is in ${current.status})`);
   }
+  if (awaitsAcceptance(current)) throw new Error(`${key} can't start: ${ACCEPTANCE_WAIT}`);
   return current;
 }
 

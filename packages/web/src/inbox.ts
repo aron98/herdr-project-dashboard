@@ -42,6 +42,10 @@ export const GLYPHS: Readonly<Record<InboxKind, string>> = {
   due: "⏰",
   schedule_skipped: "⏲",
   auto_done: "✓",
+  sync_conflict: "⇋",
+  sync_refused: "⊘",
+  sync_failed: "⇣",
+  sync_unlinked: "⊖",
   update_available: "⇡",
   update_failed: "↯",
   update_done: "↥",
@@ -66,6 +70,10 @@ const WHY: Readonly<Record<InboxKind, string>> = {
   due: "due soon",
   schedule_skipped: "a scheduled run was skipped",
   auto_done: "closed without human review",
+  sync_conflict: "changed on both the board and GitHub",
+  sync_refused: "a change from GitHub wasn't taken",
+  sync_failed: "the issue sync fails",
+  sync_unlinked: "its issue is gone from GitHub",
   update_available: "a newer release is available",
   update_failed: "an update failed",
   update_done: "updated",
@@ -78,6 +86,8 @@ export const DISMISSIBLE_KINDS: readonly InboxKind[] = [
   "auto_done",
   "schedule_skipped",
   "state_removed",
+  "sync_refused",
+  "sync_unlinked",
   "update_available",
   "update_failed",
   "update_done",
@@ -93,6 +103,7 @@ export const NOTIFY_KINDS: readonly InboxKind[] = [
   "pr_closed",
   "accounts_exhausted",
   "pr_blocked",
+  "sync_conflict",
   "update_failed",
   "elevation",
 ];
@@ -220,6 +231,7 @@ export function noticeFor(item: InboxEntry): Notice {
     pr_closed: `${who}: its pull request was closed without merging`,
     accounts_exhausted: `No account of the pool is free: ${exhaustedReason(item, new Date()) ?? item.reason ?? "runs wait"}`,
     pr_blocked: `${who}: its pull request can't merge`,
+    sync_conflict: `${who}: changed on both the board and GitHub`,
     update_failed:
       item.version != null
         ? `${who}: the update to v${item.version} failed`

@@ -56,11 +56,12 @@ Commands:
   engine move --to <node>    Move the engine and its data to an always-on node
   engine update [--check]    Install the newest engine release now, or check
   project add <slug> …       Create a project
-  ticket new | show | list | edit | move
+  ticket new | show | list | edit | move | accept
   inbox [dismiss <id>]       The ranked inbox
   workflow show | validate <project>
   schedule list | show | new | edit | enable | disable | delete
-  sync status | link | unlink  A project's GitHub issue sync
+  sync status | link | unlink | now | resolve
+                               A project's GitHub issue sync
   plan <project> "<prompt>"  Start a planning run that drafts tickets
   draft submit | show | accept | discard
   chat <project>             Talk to an agent about the project's tickets
@@ -145,7 +146,7 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
   project: { usage: PROJECT_USAGE, subcommands: subs(["add"], PROJECT_USAGE) },
   ticket: {
     usage: TICKET_USAGE,
-    subcommands: subs(["new", "show", "list", "edit", "move"], TICKET_USAGE),
+    subcommands: subs(["new", "show", "list", "edit", "move", "accept"], TICKET_USAGE),
   },
   inbox: { usage: INBOX_USAGE, subcommands: subs(["dismiss"], INBOX_USAGE), bare: true },
   workflow: { usage: WORKFLOW_USAGE, subcommands: subs(["show", "validate"], WORKFLOW_USAGE) },
@@ -156,7 +157,10 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
       SCHEDULE_USAGE,
     ),
   },
-  sync: { usage: SYNC_USAGE, subcommands: subs(["status", "link", "unlink"], SYNC_USAGE) },
+  sync: {
+    usage: SYNC_USAGE,
+    subcommands: subs(["status", "link", "unlink", "now", "resolve"], SYNC_USAGE),
+  },
   submit: { usage: SUBMIT_USAGE },
   attach: { usage: ATTACH_USAGE },
   run: { usage: RUN_USAGE, subcommands: subs(["restart", "cancel", "take-over"], RUN_USAGE) },

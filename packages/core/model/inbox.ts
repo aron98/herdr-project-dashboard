@@ -50,6 +50,10 @@ export const INBOX_KINDS = [
   "triage",
   "schedule_skipped",
   "auto_done",
+  "sync_conflict",
+  "sync_failed",
+  "sync_refused",
+  "sync_unlinked",
   "update_available",
   "update_failed",
   "update_done",
@@ -77,6 +81,10 @@ export const DEFAULT_INBOX_WEIGHTS: Readonly<Record<InboxKind, number>> = {
   triage: 40,
   schedule_skipped: 10,
   auto_done: 5,
+  sync_conflict: 75,
+  sync_failed: 70,
+  sync_refused: 30,
+  sync_unlinked: 10,
   update_failed: 30,
   update_available: 10,
   update_done: 1,
@@ -99,6 +107,8 @@ export const DISMISSIBLE_INBOX_KINDS: readonly InboxKind[] = [
   "auto_done",
   "schedule_skipped",
   "state_removed",
+  "sync_refused",
+  "sync_unlinked",
   ...UPDATE_INBOX_KINDS,
 ];
 
@@ -112,9 +122,18 @@ export const TOAST_INBOX_KINDS: readonly InboxKind[] = [
   "pr_closed",
   "accounts_exhausted",
   "pr_blocked",
+  "sync_conflict",
   "update_failed",
   "elevation",
 ];
+
+/** A field of a linked ticket that waits as a conflict (§14.5), with both sides' values. */
+export const InboxConflictSchema = z.strictObject({
+  field: z.string().min(1),
+  board: z.unknown(),
+  github: z.unknown(),
+});
+export type InboxConflict = z.infer<typeof InboxConflictSchema>;
 
 export const InboxItemSchema = z
   .strictObject({
@@ -125,7 +144,7 @@ export const InboxItemSchema = z
     /**
      * Absent for items about a project rather than a ticket: a draft, or a
      * planning run that is blocked or stopped, or a chat run that is blocked
-     * (it names its run).
+     * (it names its run), or its failing issue sync.
      */
     ticket: TicketKeySchema.nullable(),
     run: z.string().min(1).nullish(),
@@ -150,6 +169,8 @@ export const InboxItemSchema = z
     version: z.string().min(1).nullish(),
     /** Why the item is here, such as "node unreachable" (§7.3). */
     reason: z.string().optional(),
+    /** On a `sync_conflict` item: the fields that wait (§14.5). */
+    conflicts: z.array(InboxConflictSchema).optional(),
     /** For `accounts_exhausted`: the earliest time an account that fits is available again. */
     until: DateTimeSchema.optional(),
     /** For `accounts_exhausted`: what waits for an account (§7.11). */
@@ -191,7 +212,8 @@ export const InboxItemSchema = z
     if (item.kind === "draft" && item.draft == null) {
       ctx.addIssue({ code: "custom", message: "a draft item names its draft", path: ["draft"] });
     }
-    if (item.kind !== "draft" && item.ticket === null && item.run == null) {
+    const ofProject = item.kind === "draft" || item.kind === "sync_failed";
+    if (!ofProject && item.ticket === null && item.run == null) {
       ctx.addIssue({
         code: "custom",
         message: `a ${item.kind} item names its ticket or its run`,
@@ -217,14 +239,23 @@ export const NOTICE_INBOX_KINDS = [
   "schedule_skipped",
   "auto_done",
   "agent_stopped",
+  "sync_failed",
+  "sync_refused",
+  "sync_unlinked",
 ] as const;
 export const InboxNoticeKindSchema = z.enum(NOTICE_INBOX_KINDS);
 export type InboxNoticeKind = z.infer<typeof InboxNoticeKindSchema>;
 
+/** The issue sync's notices (§14): their items don't depend on the ticket's state. */
+export function isSyncNotice(kind: InboxNoticeKind): boolean {
+  return kind === "sync_failed" || kind === "sync_refused" || kind === "sync_unlinked";
+}
+
 /**
  * An event the engine raised, at `since`. Its inbox item stays while the
  * cause holds: `schedule_skipped` while its ticket (the schedule's open one)
- * isn't done or cancelled; every other kind while its ticket has stayed in
+ * isn't done or cancelled; `sync_failed` until the engine drops it (the sync
+ * works again); `sync_refused` and `sync_unlinked` until dismissed; every other kind while its ticket has stayed in
  * `status` since the notice was raised, so a later return to that state
  * doesn't bring it back. The engine raises a notice at or after the change
  * it reports.
@@ -233,10 +264,12 @@ export const InboxNoticeSchema = z
   .strictObject({
     kind: InboxNoticeKindSchema,
     project: IdSchema,
-    ticket: TicketKeySchema,
+    /** `null` for `sync_failed`, which is about its project. */
+    ticket: TicketKeySchema.nullable(),
     /**
      * The ticket's state when the event happened (for `state_removed`, the
-     * state it moved to). Not used for `schedule_skipped`.
+     * state it moved to). Not used for
+     * `schedule_skipped` and the issue sync's notices.
      */
     status: IdSchema.optional(),
     /** For `schedule_skipped`: the schedule whose run was skipped. */
@@ -247,7 +280,15 @@ export const InboxNoticeSchema = z
     since: DateTimeSchema,
   })
   .superRefine((notice, ctx) => {
-    if (notice.kind !== "schedule_skipped" && notice.status === undefined) {
+    if (notice.ticket === null && notice.kind !== "sync_failed") {
+      ctx.addIssue({
+        code: "custom",
+        message: `a ${notice.kind} notice names its ticket`,
+        path: ["ticket"],
+      });
+    }
+    const needsStatus = notice.kind !== "schedule_skipped" && !isSyncNotice(notice.kind);
+    if (needsStatus && notice.status === undefined) {
       ctx.addIssue({
         code: "custom",
         message: `a ${notice.kind} notice names the ticket's state`,
