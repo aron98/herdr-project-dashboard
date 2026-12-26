@@ -175,9 +175,9 @@ line: glyph, ticket key, title, why it is here, and age.
 | `agent_stopped` | `✕` | A run ended without submitting, or failed |
 | `state_removed` | `⇄` | A workflow change removed the ticket's state, so it moved to the first `todo` state or the one chosen in the workflow editor (§6.4; informational) |
 | `integration_failed` | `⚠` | The ticket's branch didn't integrate cleanly, or its pull request couldn't be approved or set to merge, so it stays in `human_review` (§8.5) |
-| `pr_closed` | `⊗` | The ticket's pull request was closed without merging; an approved ticket goes back to human review (§8.5) |
+| `pr_closed` | `⊗` | The ticket's pull request was closed without merging, or deleted; an approved ticket goes back to human review (§8.5) |
 | `pr_blocked` | `⧖` | The ticket's pull request can't merge: fix runs used up, or it waits for something the board can't do, such as an approval a rule asks for (§8.5) |
-| `pr_failed` | `↯` | A step on the ticket's pull request failed (a push, opening it, posting a review) and is being tried again (§8.5) |
+| `pr_failed` | `↯` | A step on the ticket's pull request failed (a push, opening it, posting a review) and is being tried again (§8.5), or waits for a node its forge is reached from (§8.6) |
 | `pr_merged` | `⇲` | The ticket's pull request was merged, but the ticket can't follow it to `done`: it is cancelled, or it entered its state after the merge; or, under `merge`, a review's move merged its branch while the ticket was moved elsewhere. It stays where it is (informational, §8.5) |
 | `review_exhausted` | `↻` | The review loop reached its round limit |
 | `triage` | `＋` | An agent discovered a new ticket |
@@ -4288,8 +4288,9 @@ reach the forge, where the work is shared, checked and kept, and a
 person's local clone may be anywhere.
 
 A project in `pr` mode **works as `none`** when its remote isn't on a
-supported forge (§8.6), or its forge has no credentials configured (no
-`[github]` App, §12.1), and says so: `GET /v1/projects/:slug` gives
+supported forge (§8.6: GitHub, or a Bitbucket named in `[bitbucket.*]`,
+§12.1), or is on GitHub without the board's App (`[github]`, §12.1), and
+says so: `GET /v1/projects/:slug` gives
 `integration: { mode, effective, problem }` (§13.3), the board's toolbar
 and the web Settings page show the problem ("`git.example.com` isn't a
 supported forge: tickets close without a pull request", "pull requests need
@@ -4405,7 +4406,8 @@ into `base_branch`, and the engine moves it along with the ticket:
   the latest reason, and it goes once the step has worked. A refused push
   (commits the board didn't push) isn't tried again before the next
   submission (above). Approving a ticket whose pull request doesn't exist yet
-  fails as below.
+  fails as below. A step on a forge that is reached from a node waits while
+  that node can't be reached, rather than failing (§8.6).
 
 #### Merging
 
@@ -4420,6 +4422,25 @@ into `base_branch`, and the engine moves it along with the ticket:
   in a repository that doesn't allow auto-merge, once the forge reports it
   mergeable, at a later poll. A pull request the engine can't find, or a
   forge that refuses the approval or the merge, is a failure (below).
+- **Only the approved submission merges.** While the ticket's latest
+  submission is still to be pushed, Approve takes a ticket whose pull request
+  is open to `merging` without asking the forge for anything: the push comes
+  first, then the approval, then the merge, which the engine makes itself at
+  a later poll. Until the pull request shows the pushed commit, a poll of it
+  merges nothing and starts no rework. A submission whose push was refused
+  can't be approved: a failure that says so. So is Approve without a record
+  of the pull request (above) when its head isn't the submitted commit. A
+  merge the engine makes at a later poll comes only once every agent review
+  and every decision of the person's is posted, and takes only a head the
+  engine pushed or that its own branch updates made. A review that can't be
+  posted doesn't hold the merge for good: the ticket's `pr_failed` item says
+  that the merge waits for it, and after five failed tries in a row (about a
+  quarter of an hour) of posting it, or of the pull request's update before
+  it, the item says that the merge no longer waits. The review stays on the
+  board. With commits someone
+  else pushed since, the ticket waits in `merging` with a `pr_blocked` item:
+  the person merges on the forge, or requests changes, so that the next run
+  takes them in.
 - **`done` means merged.** Under `pr` the ticket waits in `merging`, a
   `review` state without `notify` (so it raises no inbox item), until the
   engine sees the pull request merged; then it takes the system transition
@@ -4452,7 +4473,10 @@ into `base_branch`, and the engine moves it along with the ticket:
   `merging → human_review`, guard `pr_closed`). In any state but a
   `cancelled` one, a `pr_closed` notice is raised; it replaces the ticket's
   `human_review` item, as `integration_failed` does (§11). Approving again
-  reopens the pull request; the next submission does too.
+  reopens the pull request; the next submission does too. A pull request
+  **deleted** on the forge (Bitbucket can) counts as closed, and the item
+  says that it was deleted. It can't be reopened: Approve fails saying so,
+  and the next submission opens a new one.
 - **A done ticket reopened:** its merged work is in the base, so its next
   implementation run starts `board/<KEY>` afresh from `origin/<base_branch>`
   (§7.5), and its next submission opens a new pull request.
@@ -4654,8 +4678,8 @@ checks and check logs. The lifecycle (§8.5) is the same for every forge.
 | Forge | State | Where its steps run |
 |---|---|---|
 | **GitHub** (`github.com`) | Built in M6 | API calls from the engine, as the board's GitHub App; pushes from the run's node, with a token for that push only |
-| **Bitbucket** (Data Center and Server first, Cloud where it costs little) | M6.15 | On the engine when it can reach the forge; otherwise on a node with the project's required capability (M5.12), through the node runtime, with the credentials kept on that node. While that node is unreachable, the steps and polls wait, with an inbox item |
-| GitLab, Forgejo, Gitea, Azure DevOps and others | Not supported | A `pr` project there works as `none` (§8.5); `merge` and `none` work as everywhere |
+| **Bitbucket** (Data Center and Server) | Built in M6 | API calls from a node with the capabilities the project requires (§7.3), through the node runtime, with a token that stays on that node; pushes from the run's node, with its own git credentials. While no such node can be reached, steps and polls wait, with an inbox item (below) |
+| Bitbucket Cloud, GitLab, Forgejo, Gitea, Azure DevOps and others | Not supported | A `pr` project there works as `none` (§8.5); `merge` and `none` work as everywhere |
 
 **A forge without a feature** keeps the same states, and the adapter does
 this instead:
@@ -4739,6 +4763,80 @@ requests come from the App, not from the person's account.
 - Creating the App and installing it is the person's step; its setup
   guide is [`docs/github-app.md`](github-app.md): the permissions above,
   where the key goes, the installation and the repository settings.
+
+**Bitbucket Data Center** (and Server, version 8 or newer) is reached from a
+**node**, never by the engine itself: such a Bitbucket is often behind a VPN
+that only some machines are in. Bitbucket Cloud has another API and isn't
+supported.
+
+- **Which projects:** the config names each Bitbucket (`[bitbucket.<name>]`,
+  §12.1). A project is on it when its `repo` names a repository there:
+  `https://<host>/scm/<PROJECT>/<repo>.git`, or over SSH
+  `ssh://git@<host>:<port>/<PROJECT>/<repo>.git` or
+  `git@<host>:<PROJECT>/<repo>.git`. A `repo` on any other host is an
+  unsupported forge (§8.5).
+- **Which node:** a worker that has every capability the project requires
+  (`[placement] requires`, §7.3): the project's default node (§4.3) if it
+  does, else the others that do. Of several, the first that is connected
+  makes the call; when it goes away, the next try takes another. A project
+  that requires nothing is called for from its default node. The node needs
+  `curl`, and HTTPS access to Bitbucket.
+- **The token stays on the node.** `token_file` is a path on it, holding an
+  HTTP access token of the account the board acts as, with write permission
+  for the repositories; only its owner may read the file (`0600`). Every
+  node that may make the calls needs one. The engine knows the path only: it
+  runs a small script on the node (the node runtime's `exec`, §4.4), which
+  reads the file and hands the token to `curl` through a pipe, so it is in
+  no command line, no environment, and in nothing the engine receives,
+  stores or logs. An answer that contains the token is held back on the
+  node, and fails the step. A missing file, or one others can read, fails
+  the step too, with a reason that names it. An agent without a sandbox runs
+  as the node's user and can read the file, as it can the node's git
+  credentials (§7.9); an `omac` sandbox keeps it out.
+- **Pushes** go from the run's node to the project's `repo` with that node's
+  own git credentials, as its clone fetches with (§7.5), without asking for
+  any and without running the clone's hooks. The lease is the one of §8.5. A
+  push that a hook or rule on Bitbucket declines is a failure that is tried
+  again (§8.5 "Failures"), not a refusal for good. In `merge` mode,
+  `push_base` pushes as to any remote that isn't GitHub.
+
+What it does differently:
+
+| Step | On Bitbucket |
+|---|---|
+| Draft | A draft since 8.17. An older one ignores it: the pull request opens as an ordinary one, and marking it ready does nothing |
+| Agent reviews | Comments: one on the line for each finding in the diff, then one with the body. Bitbucket has no review that is posted as a whole, so each comment ends with a line that names it (`herdr-board: <KEY> review 2`, `herdr-board: <KEY> review 2, finding 1`), and a review that was cut short goes on where it stopped, posting nothing twice. Only comments by the token's account count: a copy of such a line in someone else's comment means nothing. Of several nodes, each needs a token of the same account |
+| The person's decisions | Comments by the token's account. It is the pull request's author, whom Bitbucket lets neither approve nor ask for changes, so an approval a merge check asks for is given on Bitbucket |
+| Cancel | The pull request is declined |
+| Auto-merge | Not used: the engine merges at the poll that finds nothing in the way, with the strategy `squash`, `no-ff` (for `merge`) or Bitbucket's "Rebase, fast-forward" (for `rebase`; found in the repository's settings by its flag, `rebase + merge --ff-only`), which the repository must allow. Bitbucket takes a pull request's version for a merge, not a commit; the engine reads both just before and merges only the head it knows, but a commit pushed in the moment between the two requests goes along |
+| Checks | The build statuses of the head commit. They count as required when the repository asks for a minimum number of successful builds, or a required-builds condition names them for any branch or exactly the base branch. A condition for a branch pattern or the branching model isn't matched by the engine: the ticket waits with a `pr_blocked` item, and no fix run starts |
+| Check logs | The build's description only, with its link |
+| Blocked | What Bitbucket's merge checks say, word for word, in the `pr_blocked` item |
+| Behind the base | Never reported, and there is no update of the branch: a merge check that asks for it shows as blocked |
+| Polling | A few requests for each followed pull request, at the interval of `[github] poll_interval`. One that can't be read moves nothing, and the others are read all the same |
+
+**While Bitbucket can't be reached** (no node with the capability is
+connected, it goes away in the middle of a call, or it is connected but
+`curl` gets no connection, as with its VPN down), the lifecycle **waits**
+instead of failing:
+
+- a step on a pull request is tried again every 30 seconds, without the
+  growing wait of a failed one, and goes on by itself once Bitbucket is
+  reached. The ticket shows one `pr_failed` item for the whole wait, whose
+  reason begins with "waits for" and names the node;
+- a poll that finds nobody to ask moves nothing. A ticket in the integrating
+  state (`merging`) shows the same item, since it waits for that poll; the
+  others show none. `/v1/health` lists Bitbucket after 10 minutes, as any
+  forge (§8.5);
+- **Approve** of a ticket whose pull request is open takes it to `merging` at
+  once: the decision is stored, and when Bitbucket is reached, a submission
+  that is still to be pushed, the approval and the merge follow, in that
+  order (§8.5 "Merging"). Without an open pull request there is nothing to
+  wait for, and Approve fails as on any forge (§8.5).
+
+A request whose answer got lost may have arrived. The engine takes it for
+neither done nor failed: the next try reads what is there first, and so
+finds the pull request it opened, the comments it posted, or the merge.
 
 ---
 
@@ -5178,7 +5276,8 @@ workflow change moved a ticket (`state_removed`), a merge failed
 ticket was closed without human review (`auto_done`), no node could take a
 ticket's run (`agent_stopped`, §7.3), and the ticket's pull request was
 closed (`pr_closed`), can't merge (`pr_blocked`), has a step that fails
-(`pr_failed`) or was merged although the ticket can't follow it
+(`pr_failed`, also while it waits for a forge that can't be reached, §8.6)
+or was merged although the ticket can't follow it
 (`pr_merged`, §8.5; also a branch merged so under `merge`), or the issue sync refused a change from GitHub (`sync_refused`),
 fails (`sync_failed`) or lost a ticket's issue (`sync_unlinked`, §14). For
 these the engine records a **notice** in
@@ -5325,7 +5424,12 @@ git_author = "Board Agent <agent@example.com>"  # optional: runs' git identity h
 app_id = 123456
 private_key_file = "~/.config/herdr-board/github-app.pem"  # mode 0600, on the control node only
 # person_token_file = "~/.config/herdr-board/github-person-token"  # optional: the person's decisions posted as the person (§8.5, Q7)
-poll_interval = "60s"           # how often open pull requests (§8.5) and linked repositories' issues (§14.6) are read
+poll_interval = "60s"           # how often open pull requests (§8.5, on every forge) and linked repositories' issues (§14.6) are read
+
+[bitbucket.company]             # a Bitbucket Data Center (§8.6), reached from the nodes a project requires; the name is free
+url = "https://bitbucket.example.com"  # its base URL, with the context path if it has one; https only
+# ssh_host = "git.example.com"  # optional: the host its SSH clone addresses name, when it isn't the URL's
+token_file = "~/.config/herdr-board/bitbucket-token"  # on those nodes, not here: an HTTP access token, mode 0600
 
 [inbox.weights]
 agent_blocked = 100
@@ -5429,7 +5533,7 @@ How the engine passes them depends on the sandbox:
 
 A leading `~` in `data_dir`, `tls_cert`, `tls_key` and the `[github]`
 files is the control node's home folder; in `worktree_root` and a project's
-`clone` paths (§12.2) it is
+`clone` paths (§12.2), and in a `[bitbucket.*]` `token_file`, it is
 the home folder of the node the path is on, asked of that node. Prompt
 paths can't use `~` (§12.3), and `client.toml`'s `token_file` (§12.4) is
 expanded on the client's machine.
@@ -6439,7 +6543,8 @@ Read responses (D45), all JSON objects:
   dependencies, dependents, children, reviews, decisions, fixes, pr }`;
   `reviews` are its review rounds (§5.4), `decisions` the person's decisions
   and `fixes` the fix requests (§5.4), oldest first. `pr` is the ticket's
-  pull request as the engine last saw it (§8.5), or `null`: `{ forge, repo,
+  pull request as the engine last saw it (§8.5), or `null`: `{ forge
+  (github or bitbucket), repo,
   number, url, state (draft, ready, merged or closed), auto_merge, head,
   checks: [{ name, required, state (pending, passing or failing), url }],
   merge (mergeable, behind, conflict, draft, waiting, blocked or unknown),
@@ -7183,6 +7288,7 @@ label). No other tracker is supported (§1.2).
 | The web board is opened to more people than meant through `tailscale serve` | Everyone the tailnet lets reach the machine can open the sign-in page, and nothing more without the human token; narrow it with the tailnet's access rules. `board setup` never uses Tailscale Funnel, and refuses a port that Funnel has put on the public internet (§4.7) |
 | Script injection through ticket text in the web board | Markdown is rendered without raw HTML; a strict Content-Security-Policy allows only the board's own scripts and styles. Hostile text can't stall or blank the page either: at most 100 000 characters are read as markdown and nesting stops at 16 levels, a text that fails to draw is shown as written, and a page that fails says so while the others work (§3.4) |
 | Traffic read on the network | HTTPS, or Tailscale's encryption; plain HTTP only on loopback, also behind `tailscale serve` (§13.1, §13.2) |
+| The board's Bitbucket token leaks | It stays in a `0600` file on the nodes that call Bitbucket; the engine knows only the path. It reaches `curl` through a pipe, never a command line or environment, and an answer that contains it is held back on the node. An unsandboxed agent under the same OS user can read the file, as it can the node's git credentials; an `omac` sandbox keeps it out (§8.6) |
 | A sandboxed agent steals a run token | The token stays in the `board-bridge` sidecar outside the sandbox (§7.9) |
 | Someone types into an agent's terminal | Attaching needs the human token; run tokens can't attach; attach sessions are logged (§7.10) |
 | The board's GitHub App key leaks, or an agent pushes or merges | The private key stays on the control node (`0600`, never in the data folder's git, never sent to a worker); push tokens are limited to one repository and Contents, reach a worker only for the engine's own `git push`, are never put in an agent's environment or terminal, and are revoked when the push ends. Only an `omac` sandbox keeps them out of an agent's reach: an unsandboxed agent under the same OS user can read the `git push` process's environment while it runs, and so push to branches and tags no rule protects; `board doctor` warns about a base branch without such a rule (§8.6) |
