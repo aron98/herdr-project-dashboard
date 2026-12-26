@@ -287,6 +287,15 @@ export function withDraftPermissions(
   return problems.length > 0 ? { ok: false, problems } : { ok: true, value };
 }
 
+/**
+ * A new id for a chat's draft (§9.3): `<date>-chat-<first words of the
+ * title>`, with `-2`, `-3`… when `taken`.
+ */
+export function newChatDraftId(title: string, at: Date, taken: (id: string) => boolean): string {
+  const words = firstWords(title);
+  return freeDraftId(`chat${words === "" ? "" : `-${words}`}`, at, taken);
+}
+
 /** The sets a draft's tickets ask for, each once (§9.1). */
 export function draftPermissionSets(roots: readonly DraftTicket[]): string[] {
   return [
@@ -303,7 +312,12 @@ export function draftPermissionSets(roots: readonly DraftTicket[]): string[] {
  * as `2026-11-29-pulse-drawer`, with `-2`, `-3`… when `taken`.
  */
 export function newDraftId(prompt: string, at: Date, taken: (id: string) => boolean): string {
-  const words = prompt
+  return freeDraftId(firstWords(prompt) || "plan", at, taken);
+}
+
+/** The first words of a text, as a file name takes them; empty when it has none. */
+function firstWords(text: string): string {
+  return text
     .toLowerCase()
     .normalize("NFKD")
     .replace(/[^a-z0-9]+/g, " ")
@@ -314,7 +328,10 @@ export function newDraftId(prompt: string, at: Date, taken: (id: string) => bool
     .join("-")
     .slice(0, 40)
     .replace(/-+$/, "");
-  const base = `${at.toISOString().slice(0, 10)}-${words || "plan"}`;
+}
+
+function freeDraftId(name: string, at: Date, taken: (id: string) => boolean): string {
+  const base = `${at.toISOString().slice(0, 10)}-${name}`;
   if (!taken(base)) return base;
   for (let n = 2; ; n++) {
     const id = `${base}-${n}`;

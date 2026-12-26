@@ -27,6 +27,8 @@ export * from "./views.ts";
 const IMPLEMENTER = "implementer";
 /** The profile of planning runs (§9.1). */
 const PLANNER = "planner";
+/** The profile of chat runs (§9.3). */
+const CHAT = "chat";
 
 /** Whether `name` is a built-in set (`default`, `readonly`). */
 export function isBuiltinPermissionSet(name: string): boolean {
@@ -67,8 +69,8 @@ export function setsEnforced(_sandbox: string | undefined): boolean {
 }
 
 /**
- * What a run is granted (§7.12): `readonly` for a review or planning run,
- * whatever the ticket asks for; for an implementation run `default` and each
+ * What a run is granted (§7.12): `readonly` for a review, planning or
+ * chat run, whatever the ticket asks for; for an implementation run `default` and each
  * set its ticket asks for that the project pre-approves or the person
  * approved for this run (`elevation`), in the ticket's order. `enforced` is
  * whether a sandbox holds the run to them.
@@ -152,13 +154,13 @@ export function unknownRequestedSets(
 /** A profile that runs a project's code, and in which role. */
 export interface CodeProfile {
   profile: string;
-  role: "implementation" | "review" | "planning";
+  role: "implementation" | "review" | "planning" | "chat";
 }
 
 /**
  * The profiles that run code from a project's clone (§7.12): `implementer`,
  * the profile of each `dispatch` and `review` effect of its workflow, and
- * `planner`, each once with its first role.
+ * `planner` and `chat`, each once with its first role.
  */
 export function codeProfiles(workflow: Pick<Workflow, "states">): CodeProfile[] {
   const found: CodeProfile[] = [{ profile: IMPLEMENTER, role: "implementation" }];
@@ -172,6 +174,7 @@ export function codeProfiles(workflow: Pick<Workflow, "states">): CodeProfile[] 
     }
   }
   add(PLANNER, "planning");
+  add(CHAT, "chat");
   return found;
 }
 

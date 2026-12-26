@@ -1,5 +1,6 @@
-/** Drafts: breakdown proposals from a planning run (§9.1), `drafts/<id>.json`. */
+/** Drafts: breakdown proposals from a planning run (§9.1) or a chat (§9.3), `drafts/<id>.json`. */
 import { z } from "zod";
+import { ChatIdSchema, ChatTitleSchema } from "./chat.ts";
 import {
   DateTimeSchema,
   IdSchema,
@@ -68,11 +69,19 @@ export const DraftSubmissionSchema = z
   .superRefine((draft, ctx) => checkDraftTree(draft.tickets, ctx));
 export type DraftSubmission = z.infer<typeof DraftSubmissionSchema>;
 
+/** What a chat submits with `board draft submit` (§9.3): also a title, in the agent's own words. */
+export const ChatDraftSubmissionSchema = z
+  .strictObject({ title: ChatTitleSchema, tickets: z.array(DraftTicketSchema).min(1) })
+  .superRefine((draft, ctx) => checkDraftTree(draft.tickets, ctx));
+export type ChatDraftSubmission = z.infer<typeof ChatDraftSubmissionSchema>;
+
 export const DraftSchema = z
   .strictObject({
     id: z.string().min(1),
     project: IdSchema,
     run: z.string().min(1),
+    /** The chat that proposed it (§9.3). */
+    chat: ChatIdSchema.optional(),
     prompt: z.string(),
     created: DateTimeSchema,
     tickets: z.array(DraftTicketSchema).min(1),

@@ -19,7 +19,7 @@ const omac = { argv: ["claude"], sandbox: "omac" as const, task: "send" as const
 
 /** Every profile that runs the default workflow's code, sandboxed. */
 const sandboxed: GlobalConfig = {
-  agents: { implementer: omac, reviewer: omac, planner: omac },
+  agents: { implementer: omac, reviewer: omac, planner: omac, chat: omac },
   permissions: {
     registries: { network: ["registry.npmjs.org"], write: ["~/.bun/install/cache"] },
     mail: {
@@ -145,11 +145,12 @@ describe("why a ticket waits for its sets (§7.1 rule 5)", () => {
 });
 
 describe("sandboxes (§7.12)", () => {
-  test("the profiles that run a project's code: implementer, dispatch and review effects, planner", () => {
+  test("the profiles that run a project's code: implementer, dispatch and review effects, planner, chat", () => {
     expect(codeProfiles(DEFAULT_WORKFLOW)).toEqual([
       { profile: "implementer", role: "implementation" },
       { profile: "reviewer", role: "review" },
       { profile: "planner", role: "planning" },
+      { profile: "chat", role: "chat" },
     ]);
   });
 
@@ -159,6 +160,7 @@ describe("sandboxes (§7.12)", () => {
       "implementer",
       "reviewer",
       "planner",
+      "chat",
     ]);
     expect(
       unsandboxedProfiles(project({ agents: { reviewer: { argv: ["claude"] } } }), sandboxed),
@@ -217,7 +219,7 @@ describe("a project's sets against the global config (§12.1, §12.2)", () => {
       {
         field: "permissions.approved.1",
         message:
-          "mail has skills, secrets, which mean nothing without a sandbox: project dash runs unsandboxed (implementer (implementation), reviewer (review), planner (planning) without one)",
+          "mail has skills, secrets, which mean nothing without a sandbox: project dash runs unsandboxed (implementer (implementation), reviewer (review), planner (planning), chat (chat) without one)",
       },
     ]);
   });
@@ -226,7 +228,7 @@ describe("a project's sets against the global config (§12.1, §12.2)", () => {
     expect(projectPermissionProblems("dash", project(), unsandboxed).warnings).toEqual([
       {
         message:
-          "project dash runs unsandboxed: implementer (implementation) runs this project's code without a sandbox; reviewer (review) runs this project's code without a sandbox; planner (planning) runs this project's code without a sandbox",
+          "project dash runs unsandboxed: implementer (implementation) runs this project's code without a sandbox; reviewer (review) runs this project's code without a sandbox; planner (planning) runs this project's code without a sandbox; chat (chat) runs this project's code without a sandbox",
       },
     ]);
     expect(projectPermissionProblems("dash", project(), {}).warnings).toEqual([]);

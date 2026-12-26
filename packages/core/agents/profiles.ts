@@ -89,7 +89,8 @@ export function profileNames(
 
 /**
  * The prompt template a run uses: the profile's own, else the built-in one for
- * the run's kind (`builtin:implement`, `builtin:review`, `builtin:plan`), so a
+ * the run's kind (`builtin:implement`, `builtin:review`, `builtin:plan`,
+ * `builtin:chat`), so a
  * custom reviewer profile without a `prompt` still gets the review template.
  */
 export function promptRef(profile: Pick<ResolvedProfile, "prompt">, kind: RunKind): PromptRef {

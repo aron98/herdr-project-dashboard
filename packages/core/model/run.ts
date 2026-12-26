@@ -1,11 +1,12 @@
 /** Agent runs (§5.3, §7.6, §7.8), recorded in `runtime/runs.jsonl`. */
 import { z } from "zod";
 import { LimitReasonSchema, TierSchema } from "./accounts.ts";
+import { ChatEndSchema, ChatIdSchema } from "./chat.ts";
 import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
 import { ElevationRequestedSchema, RunPermissionsSchema } from "./permissions.ts";
 
-/** Implementation (§7), review (§8) and planning (§9.1) runs. */
-export const RUN_KINDS = ["implement", "review", "plan"] as const;
+/** Implementation (§7), review (§8), planning (§9.1) and chat (§9.3) runs. */
+export const RUN_KINDS = ["implement", "review", "plan", "chat"] as const;
 export const RunKindSchema = z.enum(RUN_KINDS);
 export type RunKind = z.infer<typeof RunKindSchema>;
 
@@ -48,7 +49,7 @@ export const RunSchema = z
     id: z.string().min(1),
     kind: RunKindSchema,
     project: IdSchema,
-    /** Null for planning runs, which belong to a project. */
+    /** Null for planning and chat runs, which belong to a project. */
     ticket: TicketKeySchema.nullable(),
     profile: IdSchema,
     node: IdSchema,
@@ -66,6 +67,10 @@ export const RunSchema = z
     submitted_at: DateTimeSchema.optional(),
     /** A planning run's request: the person's prompt (§9.1), written to `.board/request.md`. */
     prompt: z.string().optional(),
+    /** A chat run's chat (§9.3). */
+    chat: ChatIdSchema.optional(),
+    /** Why the engine ended a chat run (§9.3); left out by one that failed or was handed off. */
+    ended: ChatEndSchema.optional(),
     /**
      * A review run's diff (§8.2): the base and the submitted commit it
      * reviews, each `<branch>@<commit>` as in the review file (§5.4). On an
@@ -145,7 +150,18 @@ export const RunSchema = z
     elevation_requested: ElevationRequestedSchema.optional(),
   })
   .superRefine((run, ctx) => {
-    if (run.kind !== "plan" && run.ticket === null) {
+    if ((run.kind === "chat") !== (run.chat !== undefined)) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          run.kind === "chat" ? "a chat run names its chat" : `a ${run.kind} run has no chat`,
+        path: ["chat"],
+      });
+    }
+    if (run.kind === "chat" && run.ticket !== null) {
+      ctx.addIssue({ code: "custom", message: "a chat run has no ticket", path: ["ticket"] });
+    }
+    if (run.kind !== "plan" && run.kind !== "chat" && run.ticket === null) {
       ctx.addIssue({
         code: "custom",
         message: `a ${run.kind} run belongs to a ticket`,

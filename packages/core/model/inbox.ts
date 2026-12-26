@@ -15,10 +15,12 @@ import { StateCategorySchema } from "./workflow.ts";
  */
 export const AccountWaitSchema = z.strictObject({
   project: IdSchema,
-  /** `null` for a planning run's hand-off. */
+  /** `null` for a planning or chat run's hand-off. */
   ticket: TicketKeySchema.nullable(),
-  /** The ticket's title; `null` without a ticket. */
+  /** The ticket's title, or the chat's; `null` for a planning run. */
   title: z.string().nullable(),
+  /** For a chat run's hand-off: its chat (§9.3), which the person can end. */
+  chat: z.string().min(1).optional(),
   /** The kind of run that waits. */
   run_kind: RunKindSchema,
   /** For a hand-off: the run that stopped at the limit, which the person can act on. */
@@ -122,16 +124,19 @@ export const InboxItemSchema = z
     project: IdSchema.nullable(),
     /**
      * Absent for items about a project rather than a ticket: a draft, or a
-     * planning run that is blocked or stopped (it names its run).
+     * planning run that is blocked or stopped, or a chat run that is blocked
+     * (it names its run).
      */
     ticket: TicketKeySchema.nullable(),
     run: z.string().min(1).nullish(),
     /**
-     * The kind of the item's run (`implement`, `review` or `plan`), on an
+     * The kind of the item's run (`implement`, `review`, `plan` or `chat`), on an
      * item that names a run: only an implementation run can be restarted or
      * taken over (§7.8).
      */
     run_kind: RunKindSchema.nullish(),
+    /** The chat of the item's run, for a chat run (§9.3). */
+    chat: z.string().min(1).nullish(),
     /**
      * The category of the ticket's state, on an item that names a run of a
      * ticket: a run is restarted or taken over only while its ticket is in

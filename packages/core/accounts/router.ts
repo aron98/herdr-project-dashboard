@@ -35,6 +35,8 @@ export const SIZE_LARGE_LABEL = "size:large";
 
 /** The tier of planning runs (§7.11). */
 export const PLAN_TIER: Tier = "strong";
+/** The tier of chat runs (§7.11, §9.3). */
+export const CHAT_TIER: Tier = "standard";
 
 function shift(tier: Tier, steps: number): Tier {
   const index = Math.min(TIERS.length - 1, Math.max(0, TIERS.indexOf(tier) + steps));
@@ -81,15 +83,15 @@ export function tierRaises(
 /**
  * A run's tier (§7.11): implementation (and rework) runs take the ticket's
  * tier with its raises, review runs the ticket's without them (so every
- * round is reviewed alike), planning runs {@link PLAN_TIER}. Planning runs
- * are the only kind of run without a ticket; chat runs (§9.3), which take
- * `standard`, aren't a {@link RunKind} yet, and need a case here once they are.
+ * round is reviewed alike), planning runs {@link PLAN_TIER} and chat runs
+ * {@link CHAT_TIER}, which have no ticket.
  */
 export function runTier(
   kind: RunKind,
   ticket: Partial<Pick<Ticket, "labels" | "risk">> | null,
   raises = 0,
 ): Tier {
+  if (kind === "chat") return CHAT_TIER;
   if (kind === "plan" || ticket === null) return PLAN_TIER;
   return ticketTier(ticket, kind === "implement" ? raises : 0);
 }
