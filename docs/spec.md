@@ -6758,6 +6758,7 @@ board has a counterpart in both the web board (§3.4) and the mods (§3.1):
 | `board ticket list` | Board: filter | Board: filter |
 | `board ticket edit` | Ticket: Details (its requested permission sets for `--permission` / `--no-permission`, §7.12), Dependencies | Ticket dialog: Details (the same), Dependencies |
 | `board ticket move` | Board: drag, or the card's **Move to…** | Board: drag |
+| `board ticket accept` | Ticket: the Issue line's **Accept**; Home: the ticket's `triage` item (§14.7) | Ticket dialog: the Issue line, and Inbox: the same |
 | `board plan` | Board: New from prompt | Board: New from prompt; palette "Board: new from prompt" |
 | `board draft show` / `accept` / `discard` | Draft page | Draft view |
 | `board chat` / `board chat list` / `board chat end` / `board chat rename` / `board chat delete` | Chat page: the messages and Send, the list, End chat, Rename, Delete | Board mod: Chat, the same |
