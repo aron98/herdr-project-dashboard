@@ -93,10 +93,12 @@ export class Router {
     return this.add("DELETE", pattern, handler, options);
   }
 
-  /** The routes a run token may use (see {@link RouteOptions.runToken}). */
-  runTokenRoutes(): { method: string; pattern: string }[] {
+  /** The routes a run token may use, or a chat run's (see {@link RouteOptions}). */
+  runTokenRoutes(
+    kind: "runToken" | "chatToken" = "runToken",
+  ): { method: string; pattern: string }[] {
     return this.routes
-      .filter((r) => r.runToken)
+      .filter((r) => r[kind])
       .map((r) => ({ method: r.method, pattern: `/${r.segments.join("/")}` }));
   }
 

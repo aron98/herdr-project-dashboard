@@ -34,6 +34,7 @@ const run = (kind: Run["kind"], ticket: string | null): Run => ({
   ended_at: null,
   ...(kind === "review" ? { base: "main@3f2c1a0", head: `board/${ticket}@9e8d7b6` } : {}),
   ...(kind === "plan" ? { prompt: "Plan it" } : {}),
+  ...(kind === "chat" ? { chat: "c_0123456789ab" } : {}),
 });
 
 let h: SyncHarness;
@@ -220,15 +221,83 @@ const CASES: Record<string, Case[]> = {
   ],
 };
 
+/** The same for a chat's token (§9.3), which reads any ticket of its project. */
+const CHAT = run("chat", null);
+const chatReads = (path: string, has: string, status = 200): Case => ({
+  as: CHAT,
+  path,
+  status,
+  has,
+});
+const DRAFT = "2026-12-16-chat-a";
+const CHAT_CASES: Record<string, Case[]> = {
+  "GET /v1/projects/:slug": [chatReads("/v1/projects/dash", "Dashboard")],
+  "GET /v1/projects/:slug/board": [chatReads("/v1/projects/dash/board", REQUEST)],
+  "GET /v1/projects/:slug/tickets": [
+    chatReads("/v1/projects/dash/tickets", "DASH-1"),
+    chatReads("/v1/projects/dash/tickets?q=request", REQUEST),
+    chatReads("/v1/projects/dash/tickets?type=nope", "error", 400),
+  ],
+  "GET /v1/projects/:slug/workflow": [chatReads("/v1/projects/dash/workflow", "states")],
+  "GET /v1/projects/:slug/schedules": [chatReads("/v1/projects/dash/schedules", "schedules")],
+  "GET /v1/projects/:slug/schedules/:id": [
+    chatReads("/v1/projects/dash/schedules/x", "error", 404),
+  ],
+  "GET /v1/tickets/:key": [
+    chatReads("/v1/tickets/DASH-1", "Mine."),
+    chatReads("/v1/tickets/DASH-4", REQUEST),
+  ],
+  "GET /v1/tickets/:key/runs": [chatReads("/v1/tickets/DASH-1/runs", "r_implement")],
+  "GET /v1/tickets/:key/history": [
+    chatReads("/v1/tickets/DASH-1/history", "history"),
+    chatReads("/v1/tickets/DASH-4/history", "history"),
+  ],
+  "GET /v1/tickets/:key/transitions": [
+    chatReads("/v1/tickets/DASH-1/transitions", "transitions"),
+    chatReads("/v1/tickets/DASH-4/transitions", "transitions"),
+  ],
+  "GET /v1/inbox": [
+    chatReads("/v1/inbox?project=dash", '"triage"'),
+    chatReads("/v1/inbox", "error", 403),
+  ],
+  "POST /v1/drafts": [
+    {
+      as: CHAT,
+      path: "/v1/drafts",
+      body: { title: "A", tickets: [{ ref: "a", type: "task", title: "A", body: "" }] },
+      status: 201,
+      has: DRAFT,
+    },
+    { as: CHAT, path: "/v1/drafts", body: { tickets: 1 }, status: 400, has: "error" },
+  ],
+  "GET /v1/drafts/:id": [chatReads(`/v1/drafts/${DRAFT}`, DRAFT)],
+  // Its own words; the chat itself is not there, so a refusal.
+  "POST /v1/chats/:id/replies": [
+    {
+      as: CHAT,
+      path: "/v1/chats/c_0123456789ab/replies",
+      body: { text: "Hi" },
+      status: 404,
+      has: "error",
+    },
+  ],
+};
+
 test("no route answers a run with what someone outside people wrote, or a value left on GitHub", async () => {
   await linked({ "DASH-1": "in_progress", "DASH-2": "todo", "DASH-3": "agent_review" });
   expect(await outsidersIssue()).toBe("DASH-4");
-  for (const r of [run("implement", "DASH-1"), run("review", "DASH-3"), run("plan", null)]) {
+  for (const r of [run("implement", "DASH-1"), run("review", "DASH-3"), run("plan", null), CHAT]) {
     await h.store.writeRun(r);
   }
-  const routes = h.router.runTokenRoutes().map((r) => `${r.method} ${r.pattern}`);
-  expect(routes.sort()).toEqual(Object.keys(CASES).sort());
-  for (const [route, cases] of Object.entries(CASES)) {
+  const routes = (kind: "runToken" | "chatToken") =>
+    h.router
+      .runTokenRoutes(kind)
+      .map((r) => `${r.method} ${r.pattern}`)
+      .sort();
+  expect(routes("runToken")).toEqual(Object.keys(CASES).sort());
+  expect(routes("chatToken")).toEqual(Object.keys(CHAT_CASES).sort());
+  // The chat first: the others submit, which moves their tickets.
+  for (const [route, cases] of [...Object.entries(CHAT_CASES), ...Object.entries(CASES)]) {
     for (const { as, path, body, status, has } of cases) {
       h.run = as.ticket === "DASH-4" ? as : h.store.run(as.id);
       const response = await h.call(route.split(" ")[0] as string, path, body, RUN_TOKEN);
@@ -266,6 +335,21 @@ describe("the body of an issue from outside, until the person accepts its ticket
     const accepted = await discovered(REQUEST);
     expect(accepted.ticket.body).toContain("Evil.");
     expect(accepted.criteria?.map((c) => c.text)).toEqual(["Evil too"]);
+  });
+
+  test("a chat reads it once the ticket is accepted", async () => {
+    await linked({ "DASH-1": "todo" });
+    const key = await outsidersIssue();
+    h.run = CHAT;
+    const read = async (path: string) => (await h.call("GET", path, undefined, RUN_TOKEN)).text();
+    const paths = [`/v1/tickets/${key}`, "/v1/projects/dash/tickets", "/v1/projects/dash/board"];
+    for (const path of paths) {
+      const text = await read(path);
+      expect(text).toContain(REQUEST);
+      expect(text).not.toMatch(EVIL);
+    }
+    await h.move(key, "todo");
+    expect(await read(`/v1/tickets/${key}`)).toContain("Evil too");
   });
 
   test("one of the person's own is read, unless someone outside edited it", async () => {
@@ -398,7 +482,7 @@ describe("a route that knows nothing of it", () => {
   });
 });
 
-test("no prompt and no file given to a run has it: a first run, a rework, a review and a plan", async () => {
+test("no prompt and no file given to a run has it: a first run, a rework, a review, a plan and a chat", async () => {
   await linked({ "DASH-1": "refined", "DASH-2": "in_progress", "DASH-3": "agent_review" });
   const done = { state: "submitted" as const, ended_at: "2026-12-16T10:01:00Z" };
   for (const key of ["DASH-2", "DASH-3"]) {
@@ -452,7 +536,15 @@ test("no prompt and no file given to a run has it: a first run, a rework, a revi
     ["plan", null, "working"],
     ["review", "DASH-3", "working"],
   ]);
+  // A chat too, once the plan has made room for it.
+  const at = h.clock.toISOString();
+  const plan = started.find((r) => r.kind === "plan") as Run;
+  await h.store.updateRun(plan.id, (r) => ({ ...r, state: "cancelled", ended_at: at }));
+  const chat = { id: "c_0123456789ab", project: "dash", title: "Hi", created: at, updated: at };
+  const opened = await dispatcher.chat(project, { create: chat, messages: [] });
+  expect(opened.started).toBe(true);
   const given = JSON.stringify(runtime.calls);
+  expect(given).toContain("# Chat: Hi");
   for (const key of ["DASH-1", "DASH-2", "DASH-3"]) expect(given).toContain(`# ${key}: Board`);
   expect(given).toContain("Mine.");
   expect(given).toContain("Off by one");
