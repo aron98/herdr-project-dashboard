@@ -258,6 +258,8 @@ test("a failed sync's item opens the project's Issue sync, which says why", asyn
   await page.getByTestId("pulse").evaluate((rows: HTMLElement) => {
     rows.style.display = "none";
   });
+  await expect(page.getByTestId("inbox")).toContainText("502");
+  await expectNoSidewaysScroll(page);
   await page.locator(`a[href="/projects/${slug}/settings#sync"]`).first().click();
   const section = page.getByTestId("section-sync");
   await expect(section).toBeInViewport();

@@ -397,6 +397,12 @@ code {
   font-size: 0.9rem;
 }
 
+/* A reason may name an address, such as a failed sync's. */
+.inbox-item .why {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .inbox-item .age {
   font-variant-numeric: tabular-nums;
 }
