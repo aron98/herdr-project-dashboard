@@ -1,8 +1,9 @@
 /**
  * The `board` commands inside the sandbox (spec §7.9): `submit`,
  * `review submit`, `ticket new`, `draft submit`, `ticket show` and
- * `permissions request`, with the same arguments as the `board` CLI (§13.4). They call the sidecar through
- * omac's facade (`OMAC_BOARD_BRIDGE_BASE`, `OMAC_FACADE_TOKEN`), never the
+ * `permissions request`, and a project chat's `chat reply` and reads (§9.3),
+ * with the same arguments as the `board` CLI (§13.4). They call the sidecar
+ * through omac's facade (`OMAC_BOARD_BRIDGE_BASE`, `OMAC_FACADE_TOKEN`), never the
  * engine, and hold no board token: the sidecar adds the run's.
  */
 import { readFile } from "node:fs/promises";
@@ -19,13 +20,24 @@ export const USAGE = `Usage: board [--json] <command> …   (board-bridge, insid
 Commands:
   submit <KEY> --summary "<one line>"         Finish an implementation run
   review submit <KEY> --file review.json      Submit a review
-  draft submit --file draft.json              Submit a planning run's draft
+  draft submit --file draft.json              Submit a planning run's draft, or
+                                              a chat's proposal
   ticket new [<project>] --discovered-from <KEY> --title <text> [fields]
                                               Report a problem found on the way
-  ticket show <KEY>                           Read a ticket
+  ticket show <KEY> [--runs] [--history]      Read a ticket; its runs and history
+                                              only in a project chat
   permissions request <set>… --reason "<why>"
                                               Ask for permission sets for your
                                               ticket; ends an implementation run
+
+In a project chat only:
+  chat reply "<text>" | --file <path>         Answer the person
+  ticket list <project> [--status <s,…>] [--type <t,…>] [--query <words>]
+  inbox --project <project>                   What waits for the person
+  draft show <id>                             Read a draft
+  workflow show <project>                     The states and transitions
+  schedule list <project>                     The recurring tickets
+  schedule show <project> <id>
 
 Fields for ticket new:
   --type <epic|story|task|bug>   --body <text> | --body-file <path>
@@ -58,7 +70,7 @@ export class ClientError extends Error {
   }
 }
 
-type FlagKind = "string" | "list";
+type FlagKind = "string" | "list" | "boolean";
 
 interface Args {
   positionals: string[];
@@ -87,6 +99,11 @@ export function parseArgs(argv: readonly string[], spec: Readonly<Record<string,
     const name = arg.startsWith("--") ? arg.slice(2, eq === -1 ? undefined : eq) : "";
     const kind = spec[name];
     if (kind === undefined) throw usage(`unknown option ${eq === -1 ? arg : arg.slice(0, eq)}`);
+    if (kind === "boolean") {
+      if (eq !== -1) throw usage(`--${name} takes no value`);
+      args.flags.set(name, "");
+      continue;
+    }
     const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
     if (value === undefined) throw usage(`--${name} needs a value`);
     if (kind === "string") {
@@ -233,6 +250,13 @@ export async function runClient(argv: readonly string[], context: ClientContext)
     if (command === "draft" && sub === "submit") return await draftSubmit(args, context, print);
     if (command === "ticket" && sub === "new") return await ticketNew(args, context, print);
     if (command === "ticket" && sub === "show") return await ticketShow(args, context, print);
+    if (command === "chat" && sub === "reply") return await chatReply(args, context, print);
+    if (command === "ticket" && sub === "list") return await ticketList(args, context, print);
+    if (command === "draft" && sub === "show") return await draftShow(args, context, print);
+    if (command === "workflow" && sub === "show") return await workflowShow(args, context, print);
+    if (command === "schedule" && sub === "list") return await scheduleList(args, context, print);
+    if (command === "schedule" && sub === "show") return await scheduleShow(args, context, print);
+    if (command === "inbox") return await inbox(rest.slice(1), context, print);
     if (command === "permissions" && sub === "request") {
       return await permissionsRequest(args, context, print);
     }
@@ -417,12 +441,17 @@ async function permissionsRequest(argv: readonly string[], context: ClientContex
 }
 
 async function ticketShow(argv: readonly string[], context: ClientContext, print: Print) {
-  const args = parseArgs(argv, {});
+  const args = parseArgs(argv, { runs: "boolean", history: "boolean" });
   const [key] = positionals(args, 1, 1, "the ticket's key");
-  const detail = await BridgeClient.fromEnv(context).call<TicketDetail>(
-    "GET",
-    `/v1/tickets/${encodeURIComponent(key as string)}`,
-  );
+  const client = BridgeClient.fromEnv(context);
+  const path = `/v1/tickets/${encodeURIComponent(key as string)}`;
+  const detail = await client.call<TicketDetail>("GET", path);
+  const runs = args.flags.has("runs")
+    ? (await client.call<{ runs: Fields[] }>("GET", `${path}/runs`)).runs
+    : undefined;
+  const history = args.flags.has("history")
+    ? (await client.call<{ history: Fields[] }>("GET", `${path}/history`)).history
+    : undefined;
   const t = detail.ticket;
   const lines = [`${t.key}  ${t.title}`, `project: ${detail.project}`];
   for (const name of ["status", "type", "priority", "risk", "parent", "labels", "depends_on"]) {
@@ -431,6 +460,138 @@ async function ticketShow(argv: readonly string[], context: ClientContext, print
     lines.push(`${name.replace("_", " ")}: ${Array.isArray(value) ? value.join(", ") : value}`);
   }
   if (typeof t.body === "string" && t.body.trim() !== "") lines.push("", t.body.trimEnd());
-  print(detail, lines);
+  if (runs) {
+    lines.push(
+      "",
+      "Runs:",
+      ...rows(runs, ["id", "started_at", "kind", "state", "summary", "error"]),
+    );
+  }
+  if (history) lines.push("", "History:", ...rows(history, ["at", "from", "to", "by"]));
+  print({ ...detail, ...(runs ? { runs } : {}), ...(history ? { history } : {}) }, lines);
+  return 0;
+}
+
+// ── A project chat's (§9.3) ───────────────────────────────────────────────────
+
+type Fields = Record<string, unknown>;
+
+/** One line per thing, its named fields two spaces apart; missing ones as `-`. */
+function rows(things: readonly Fields[], names: readonly string[]): string[] {
+  if (things.length === 0) return ["  none"];
+  return things.map((thing) => {
+    const cells = names.map((name) => {
+      const value = thing[name];
+      if (value === undefined || value === null || value === "") return "-";
+      return (Array.isArray(value) ? value.join(", ") : String(value)).replace(/\s+/g, " ");
+    });
+    return `  ${cells.join("  ")}`;
+  });
+}
+
+async function chatReply(argv: readonly string[], context: ClientContext, print: Print) {
+  const args = parseArgs(argv, { file: "string" });
+  const file = args.flags.get("file");
+  const [given] = positionals(
+    args,
+    file === undefined ? 1 : 0,
+    file === undefined ? 1 : 0,
+    "the reply's text",
+  );
+  const chat = context.env.BOARD_CHAT;
+  if (!chat) throw new ClientError("BOARD_CHAT isn't set: only a chat's own agent replies in it");
+  let text = given as string;
+  if (file !== undefined) {
+    const read = context.readFile ?? ((p: string) => readFile(p, "utf8"));
+    text = await read(file).catch((error: unknown) => {
+      throw new ClientError(
+        `can't read ${file}: ${error instanceof Error ? error.message : error}`,
+      );
+    });
+  }
+  if (text.trim() === "") throw usage("the reply is empty");
+  const answer = await BridgeClient.fromEnv(context).call<{ message: { seq: number } }>(
+    "POST",
+    `/v1/chats/${encodeURIComponent(chat)}/replies`,
+    { text },
+  );
+  print(answer, [`Replied (message ${answer.message.seq})`]);
+  return 0;
+}
+
+async function ticketList(argv: readonly string[], context: ClientContext, print: Print) {
+  const args = parseArgs(argv, { status: "list", type: "list", query: "string" });
+  const [project] = positionals(args, 1, 1, "the project");
+  const query = new URLSearchParams();
+  for (const name of ["status", "type"]) {
+    const values = args.lists.get(name);
+    if (values) query.set(name, values.join(","));
+  }
+  const words = args.flags.get("query");
+  if (words !== undefined) query.set("q", words);
+  const answer = await BridgeClient.fromEnv(context).call<{ tickets: Fields[] }>(
+    "GET",
+    `/v1/projects/${encodeURIComponent(project as string)}/tickets${query.size > 0 ? `?${query}` : ""}`,
+  );
+  print(answer, rows(answer.tickets, ["key", "status", "type", "priority", "title"]));
+  return 0;
+}
+
+async function inbox(argv: readonly string[], context: ClientContext, print: Print) {
+  const args = parseArgs(argv, { project: "string" });
+  positionals(args, 0, 0, "");
+  const project = args.flags.get("project");
+  if (project === undefined) throw usage("--project is required");
+  const answer = await BridgeClient.fromEnv(context).call<{ items: Fields[] }>(
+    "GET",
+    `/v1/inbox?${new URLSearchParams({ project })}`,
+  );
+  // `draft` is the id `board draft show` takes.
+  print(answer, rows(answer.items, ["kind", "ticket", "draft", "title", "reason"]));
+  return 0;
+}
+
+async function draftShow(argv: readonly string[], context: ClientContext, print: Print) {
+  const [id] = positionals(parseArgs(argv, {}), 1, 1, "the draft's id");
+  const answer = await BridgeClient.fromEnv(context).call<{ draft: Fields }>(
+    "GET",
+    `/v1/drafts/${encodeURIComponent(id as string)}`,
+  );
+  print(answer, [JSON.stringify(answer.draft, null, 2)]);
+  return 0;
+}
+
+async function workflowShow(argv: readonly string[], context: ClientContext, print: Print) {
+  const [project] = positionals(parseArgs(argv, {}), 1, 1, "the project");
+  const answer = await BridgeClient.fromEnv(context).call<{
+    workflow: { states: Fields[]; transitions: Fields[] };
+  }>("GET", `/v1/projects/${encodeURIComponent(project as string)}/workflow`);
+  const { states, transitions } = answer.workflow;
+  print(answer, [
+    "States:",
+    ...rows(states, ["id", "name", "category"]),
+    "Transitions:",
+    ...rows(transitions, ["from", "to", "actor"]),
+  ]);
+  return 0;
+}
+
+async function scheduleList(argv: readonly string[], context: ClientContext, print: Print) {
+  const [project] = positionals(parseArgs(argv, {}), 1, 1, "the project");
+  const answer = await BridgeClient.fromEnv(context).call<{ schedules: Fields[] }>(
+    "GET",
+    `/v1/projects/${encodeURIComponent(project as string)}/schedules`,
+  );
+  print(answer, rows(answer.schedules, ["id", "cron", "enabled", "next_run"]));
+  return 0;
+}
+
+async function scheduleShow(argv: readonly string[], context: ClientContext, print: Print) {
+  const [project, id] = positionals(parseArgs(argv, {}), 2, 2, "the project and the schedule's id");
+  const answer = await BridgeClient.fromEnv(context).call<{ schedule: Fields }>(
+    "GET",
+    `/v1/projects/${encodeURIComponent(project as string)}/schedules/${encodeURIComponent(id as string)}`,
+  );
+  print(answer, [JSON.stringify(answer.schedule, null, 2)]);
   return 0;
 }
