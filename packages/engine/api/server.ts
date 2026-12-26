@@ -304,7 +304,8 @@ export function humanAuth(token: string | HumanAuth): HumanAuth {
  * directly; {@link startServer} uses it. A request carries the human token,
  * the web board's session cookie or, when `runOf` is given, a run token
  * (§13.2), which may only use the routes marked for it, for its own ticket
- * and project (a chat run: its project and, by `projectOfKey`, its tickets). A request with the cookie that changes something must come
+ * and project (a chat run: its project and, by `projectOfKey`, its tickets).
+ * A request with the cookie that changes something must come
  * from the engine's own origin: the address it was sent to, or `webUrl`
  * (`web_url`) for a request sent to that host. Paths outside `/v1` go to `web`, the web
  * board, which needs no token (§3.4); without it they are 404. After its
