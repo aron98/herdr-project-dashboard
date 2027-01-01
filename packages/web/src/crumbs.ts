@@ -1,7 +1,7 @@
 /**
  * The breadcrumb every web board page shows (§3.4): where the page sits, as
  * Home › Project, then › Workflow, › Draft, › Ticket (› its tab) or
- * › Ticket › Agent; Home › Settings. Every part but the last is a link; the last is the page
+ * › Ticket › Agent, or › Chat (› chat (› Agent)); Home › Settings. Every part but the last is a link; the last is the page
  * itself and gives the tab its title. Pure, so it can be tested without a
  * browser (`breadcrumb.tsx` draws it).
  */
@@ -10,6 +10,7 @@ import { NEW_SCHEDULE } from "@herdr-board/core/view-actions";
 import {
   agentPath,
   boardPath,
+  chatPagePath,
   draftPath,
   homePath,
   NEW_PROJECT_PATH,
@@ -32,15 +33,17 @@ export interface Crumb {
 
 /**
  * What a page learns once it has loaded and its address doesn't say: the
- * project of a ticket or draft, the ticket of an agent's run.
+ * project of a ticket or draft, the ticket or chat of an agent's run, a
+ * chat's title.
  */
 export interface CrumbFacts {
   project?: string | null;
   ticket?: string | null;
+  chat?: { id: string; title: string } | null;
 }
 
 /**
- * Which page a page's facts belong to: a ticket, draft or agent's run, the
+ * Which page a page's facts belong to: a ticket, draft, chat or agent's run, the
  * same across a ticket's tabs. The shell keeps facts by it, so a page that
  * left can't change, or clear, what another page's breadcrumb shows.
  */
@@ -52,6 +55,8 @@ export function factsKey(route: Route): string | null {
       return `draft:${route.id}`;
     case "agent":
       return `agent:${route.run}`;
+    case "chat":
+      return route.id === null ? null : `chat:${route.project}:${route.id}`;
     default:
       return null;
   }
@@ -66,6 +71,7 @@ export function addFacts(known: CrumbFacts, reported: CrumbFacts): CrumbFacts {
   return {
     project: reported.project ?? known.project ?? null,
     ticket: reported.ticket ?? known.ticket ?? null,
+    chat: reported.chat ?? known.chat ?? null,
   };
 }
 
@@ -114,8 +120,20 @@ export function crumbsFor(route: Route, facts: CrumbFacts = {}): Crumb[] {
         home,
         ...known,
         ...(facts.ticket ? [{ label: facts.ticket, href: ticketPath(facts.ticket, "runs") }] : []),
+        ...(facts.project && facts.chat
+          ? [
+              { label: "Chat", href: chatPagePath(facts.project) },
+              { label: facts.chat.title, href: chatPagePath(facts.project, facts.chat.id) },
+            ]
+          : []),
         { label: "Agent", href: agentPath(route.run) },
       ];
+      break;
+    case "chat":
+      trail = [home, project(route.project), { label: "Chat", href: chatPagePath(route.project) }];
+      if (route.id !== null && facts.chat) {
+        trail.push({ label: facts.chat.title, href: chatPagePath(route.project, route.id) });
+      }
       break;
     case "project-settings":
       trail = [
@@ -166,7 +184,7 @@ export function crumbTitle(crumbs: readonly Crumb[]): string {
 
 /**
  * Where the project switcher goes for `project`: the same page of the other
- * project where there is one (its board, workflow, settings, schedules or filtered inbox), its
+ * project where there is one (its board, workflow, settings, schedules, chat or filtered inbox), its
  * board otherwise.
  */
 export function switchTo(route: Route, project: string): string {
@@ -174,6 +192,7 @@ export function switchTo(route: Route, project: string): string {
   if (route.page === "workflow") return workflowPath(project);
   if (route.page === "project-settings") return projectSettingsPath(project);
   if (route.page === "schedules") return schedulesPagePath(project);
+  if (route.page === "chat") return chatPagePath(project);
   return boardPath(project);
 }
 

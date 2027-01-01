@@ -18,6 +18,7 @@
  * - `POST /pr` `{ project, key, record, fixes? }`: stores the ticket's pull
  *   request as the engine last saw it (`runtime/prs.json`, §8.5) and
  *   `fixes` fix requests from it (failing checks named by `fixes`).
+ * - `POST /chat` `{ chat, act, … }`: what a project chat's agent does (`chats.ts`).
  */
 import {
   type DraftTicket,
@@ -31,7 +32,10 @@ import {
 } from "@herdr-board/core";
 import type { Store } from "../../engine/index.ts";
 
-export function seedHandler(store: Store): (request: Request) => Promise<Response> {
+export function seedHandler(
+  store: Store,
+  chat: (body: Record<string, unknown>) => Promise<unknown>,
+): (request: Request) => Promise<Response> {
   return async (request) => {
     try {
       const url = new URL(request.url);
@@ -47,6 +51,9 @@ export function seedHandler(store: Store): (request: Request) => Promise<Respons
       }
       if (request.method === "POST" && url.pathname === "/draft") {
         return Response.json(await seedDraft(store, body as unknown as DraftSeed));
+      }
+      if (request.method === "POST" && url.pathname === "/chat") {
+        return Response.json(await chat(body));
       }
       return new Response("not found", { status: 404 });
     } catch (error) {

@@ -39,6 +39,7 @@ import type { Notice } from "./inbox.ts";
 import { PlanSheet } from "./plan.tsx";
 import {
   agentPath,
+  chatPagePath,
   homePath,
   newTicketPagePath,
   projectSettingsPath,
@@ -345,6 +346,7 @@ function Toolbar({
       <button type="button" onClick={plan}>
         New from prompt
       </button>
+      <a href={chatPagePath(project)}>Chat</a>
       <a href={schedulesPagePath(project)}>Schedules</a>
       <a class="board-workflow" href={workflowPath(project)}>
         Workflow

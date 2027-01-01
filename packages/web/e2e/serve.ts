@@ -16,7 +16,8 @@
  *
  * What only agents make (a review round, a planning run's draft) the tests
  * seed through another test-only server, two ports up (`seed.ts`),
- * which writes them into the store as the engine would.
+ * which writes them into the store as the engine would. It also speaks for
+ * a project chat's agent (`chats.ts`).
  *
  * Three ports up, an HTTPS proxy with a throwaway certificate stands in for
  * `tailscale serve`; its address is the engine's `web_url` (§13.2).
@@ -32,9 +33,10 @@ import { FakeRuntime, type FakeTerminal } from "../../../test/fake-runtime/runti
 // on the engine without a cycle in the workspace's node_modules.
 import { httpsProxy } from "../../engine/api/https-proxy.test-helpers.ts";
 import { selfSignedCertificate } from "../../engine/api/tls.test-helpers.ts";
-import { NodesService, Store, startServer, Topology } from "../../engine/index.ts";
+import { ChatService, NodesService, Store, startServer, Topology } from "../../engine/index.ts";
 import { GlobalSettings } from "../../engine/settings/global.ts";
 import { buildWebBundle } from "../bundle.ts";
+import { chatHandler, chatStarter } from "./chats.ts";
 import { type FixtureRun, type FixtureTerminal, fixturePort, proxyPort } from "./fixture.ts";
 import { seedHandler } from "./seed.ts";
 import { E2E_TOKEN, seedPort } from "./token.ts";
@@ -80,6 +82,12 @@ const settings = await GlobalSettings.open({
   running: global,
   onError: () => {},
 });
+// Chats run on fake terminals, without a checkout; the tests act as their agents (`chats.ts`).
+const chats: ChatService = new ChatService({
+  store,
+  runtime,
+  starter: chatStarter(store, runtime, (run) => chats.started(run, Promise.resolve())),
+});
 const server = startServer({
   settings,
   store,
@@ -89,7 +97,9 @@ const server = startServer({
   webUrl: `https://localhost:${proxyPort(port)}`,
   web: await buildWebBundle(),
   runtime,
+  chats,
 });
+chats.start();
 const proxy = await httpsProxy(
   await selfSignedCertificate(configDir),
   () => server.port,
@@ -98,7 +108,7 @@ const proxy = await httpsProxy(
 const seeder = Bun.serve({
   hostname: "127.0.0.1",
   port: seedPort(port),
-  fetch: seedHandler(store),
+  fetch: seedHandler(store, chatHandler(store, runtime, chats)),
 });
 console.log(`web board e2e server on ${server.url.href}`);
 
@@ -169,6 +179,7 @@ const fixture = Bun.serve({
 
 async function shutdown(): Promise<void> {
   nodes.stop();
+  await chats.stop();
   await settings.close();
   fixture.stop(true);
   proxy.stop();

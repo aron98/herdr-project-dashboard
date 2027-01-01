@@ -275,6 +275,8 @@ export function attachWebSocket(options: AttachOptions): WebSocketHandler<Attach
       type: "attached",
       run: run.id,
       ticket: run.ticket,
+      project: run.project,
+      chat: chatOf(run),
       terminal: run.terminal,
       history: lines,
     };
@@ -289,6 +291,11 @@ export function attachWebSocket(options: AttachOptions): WebSocketHandler<Attach
       ws.data.endReason = "the terminal ended";
       ws.close(ATTACH_CLOSE.ended, "the terminal ended");
     });
+  };
+
+  const chatOf = ({ chat }: Run): AttachReady["chat"] => {
+    const record = chat === undefined ? undefined : options.store.chats.get(chat)?.record;
+    return record === undefined ? null : { id: record.id, title: record.title };
   };
 
   const logAttach = (ws: ServerWebSocket<AttachSocket>, run: Run) => {

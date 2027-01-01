@@ -3,6 +3,7 @@ import { NEW_SCHEDULE } from "@herdr-board/core/view-actions";
 import {
   agentPath,
   boardPath,
+  chatPagePath,
   draftPath,
   homePath,
   NEW_PROJECT_PATH,
@@ -47,6 +48,12 @@ describe("parseRoute", () => {
     for (const id of ["new", NEW_SCHEDULE]) {
       expect(route(schedulesPagePath("dash", id))).toEqual({ ...schedules, id });
     }
+    expect(route(chatPagePath("dash"))).toEqual({ page: "chat", project: "dash", id: null });
+    expect(route(chatPagePath("dash", "c_1"))).toEqual({
+      page: "chat",
+      project: "dash",
+      id: "c_1",
+    });
     expect(route(schedulesPagePath("dash", "a&b"))).toEqual({ ...schedules, id: "a&b" });
   });
 

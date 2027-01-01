@@ -14,6 +14,7 @@ import {
 import { inboxRunActions } from "@herdr-board/core/run-actions";
 import { useState } from "preact/hooks";
 import { ApiFailure, post } from "./api.ts";
+import { EndWaitingChat } from "./chat.tsx";
 import { Elevation } from "./elevation.tsx";
 import {
   age,
@@ -33,6 +34,7 @@ import { useResource } from "./resource.ts";
 import {
   ACCOUNTS_SECTION_PATH,
   boardPath,
+  chatPagePath,
   homePath,
   NEW_PROJECT_PATH,
   ticketPath,
@@ -277,8 +279,8 @@ function InboxList({ items, project, now, reload, onSessionEnded }: InboxListPro
 
 /**
  * What an `accounts_exhausted` item lists (§3.1): the earliest reset and
- * each thing that waits, opening its ticket; a planning run, which has no
- * ticket, offers Cancel run here.
+ * each thing that waits, opening its ticket or chat; a planning run, which
+ * has neither, offers Cancel run here, and a chat End chat (§9.3).
  */
 function Waiting({
   item,
@@ -299,7 +301,11 @@ function Waiting({
       <ul>
         {waitLines(item, now).map((line) => (
           <li key={line.id}>
-            {line.ticket === null ? (
+            {line.chat !== null ? (
+              <a class="subject" href={chatPagePath(projectOf(item, line.chat), line.chat)}>
+                {line.subject}
+              </a>
+            ) : line.ticket === null ? (
               <span class="subject">{line.subject}</span>
             ) : (
               <a class="subject" href={ticketPath(line.ticket, line.tab)}>
@@ -308,6 +314,18 @@ function Waiting({
             )}
             {line.title !== "" && <span>{line.title}</span>}
             <span class="muted">{line.text}</span>
+            {line.chat !== null && (
+              <EndWaitingChat
+                chat={{
+                  id: line.chat,
+                  project: projectOf(item, line.chat),
+                  title: line.title || line.subject,
+                }}
+                onMessage={onMessage}
+                reload={reload}
+                onSessionEnded={onSessionEnded}
+              />
+            )}
             {line.cancel !== null && (
               <RunActions
                 run={line.cancel}
@@ -324,6 +342,11 @@ function Waiting({
       </ul>
     </div>
   );
+}
+
+/** The project of a chat an `accounts_exhausted` item lists. */
+function projectOf(item: InboxEntry, chat: string): string {
+  return item.waiting?.find((wait) => wait.chat === chat)?.project ?? "";
 }
 
 /** Offers browser notifications over HTTPS until the person answers (§3.4). */

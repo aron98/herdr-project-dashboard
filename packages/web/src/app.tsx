@@ -14,6 +14,7 @@ import { ApiFailure, api } from "./api.ts";
 import { BoardPage } from "./board-page.tsx";
 import { Boundary } from "./boundary.tsx";
 import { Breadcrumb, CrumbFactsContext } from "./breadcrumb.tsx";
+import { ChatPage } from "./chat.tsx";
 import {
   addFacts,
   BASE_TITLE,
@@ -465,12 +466,7 @@ function Board({
       <Boundary reset={route} fallback={() => <PageFailed />}>
         {route.page === "agent" ? (
           // Full screen: the terminal takes the whole page, outside `Page`.
-          <AgentPage
-            key={route.run}
-            run={route.run}
-            feedReady={revision > 0}
-            onSessionEnded={onSessionEnded}
-          />
+          <AgentPage key={route.run} run={route.run} onSessionEnded={onSessionEnded} />
         ) : (
           <Page>
             {route.page === "home" ? (
@@ -511,6 +507,16 @@ function Board({
                 project={route.project}
                 id={route.id}
                 revision={revision}
+                navigate={navigate}
+                onSessionEnded={onSessionEnded}
+              />
+            ) : route.page === "chat" ? (
+              <ChatPage
+                key={route.project}
+                project={route.project}
+                id={route.id}
+                revision={revision}
+                now={now}
                 navigate={navigate}
                 onSessionEnded={onSessionEnded}
               />

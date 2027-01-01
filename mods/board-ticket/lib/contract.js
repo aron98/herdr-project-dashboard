@@ -88,6 +88,8 @@
  * @property {"attached"} type
  * @property {string} run
  * @property {string | null} ticket
+ * @property {string} [project]
+ * @property {{ id: string; title: string } | null} [chat]
  * @property {string} terminal
  * @property {number} history
  */

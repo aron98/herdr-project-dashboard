@@ -20,6 +20,8 @@ export type Route =
   | { page: "project-settings"; project: string }
   /** `id`: the schedule open in the editor, `NEW_SCHEDULE` for a new one. */
   | { page: "schedules"; project: string; id: string | null }
+  /** `id`: the chat shown; `null` for the open one, else the newest. */
+  | { page: "chat"; project: string; id: string | null }
   | { page: "new-ticket"; project: string }
   | { page: "new-project" }
   | { page: "unknown"; path: string };
@@ -65,6 +67,12 @@ export function schedulesPagePath(project: string, id: string | null = null): st
   return id === null ? path : `${path}?id=${encodeURIComponent(id)}`;
 }
 
+/** The Chat page: the chat given, or else the open one or the newest (§3.4). */
+export function chatPagePath(project: string, id: string | null = null): string {
+  const path = `/projects/${encodeURIComponent(project)}/chat`;
+  return id === null ? path : `${path}?id=${encodeURIComponent(id)}`;
+}
+
 export function newTicketPagePath(project: string): string {
   return `/projects/${encodeURIComponent(project)}/tickets/new`;
 }
@@ -88,6 +96,9 @@ export function parseRoute(pathname: string, search: string): Route {
     }
     if (parts.length === 3 && third === "schedules") {
       return { page: "schedules", project: second, id: query.get("id") || null };
+    }
+    if (parts.length === 3 && third === "chat") {
+      return { page: "chat", project: second, id: query.get("id") || null };
     }
     if (parts.length === 4 && third === "tickets" && fourth === "new") {
       return { page: "new-ticket", project: second };

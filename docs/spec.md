@@ -694,6 +694,17 @@ large screen; the web shows the same graph to look at.
   where the project part is in the overflow, a phone has no switcher on
   the page: the project's link in the overflow leads to its board, whose
   project part has the switcher (D92).
+- **Chat** works as the board mod's Chat (§3.1), from the board's toolbar:
+  the list beside the chat, above it on phones, and the same questions,
+  waits and refusals. The input stays in reach while the messages scroll;
+  ⌘Enter or Ctrl+Enter sends. What is typed for a chat stays when the person
+  looks at another one of the project, and leaving the project's chats with
+  it unsent asks first. While another chat is open, New chat and Reopen ask:
+  go to that one, or end it first, which then goes on with the new or
+  reopened chat. A question is about the chat it names: when that chat ends,
+  is reopened or deleted, or another one is shown, the question is taken
+  back. An answer that comes once the person is at another chat or project
+  neither shows there nor takes them away from it.
 - **Live:** every page follows the change feed (`/v1/events/ws`) and updates
   in place. When the connection drops, a thin bar says so and the page
   reconnects with backoff. The backoff (here and on the Agent page's
@@ -3287,7 +3298,8 @@ flowchart LR
   message over 4 KiB, the first or a later one, closes it with 1009
   (§13.2): clients send a long paste in pieces of up to 4 KiB.
 - On connect, the engine answers with one text message,
-  `{"type": "attached", "run", "ticket", "terminal", "history"}`, then sends the
+  `{"type": "attached", "run", "ticket", "project", "chat", "terminal",
+  "history"}` (`chat` is a chat run's `{ id, title }`, §9.3, else `null`), then sends the
   recent history (`read`, default 2,000 lines) and the live stream as binary
   messages. The stream opens before the history is read, and what it shows
   meanwhile follows the history, so no output is lost (some may come twice). The client sends keys as binary messages (or
