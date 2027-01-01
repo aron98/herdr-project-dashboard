@@ -79,6 +79,8 @@ export interface SettingsEditor {
   save(): Promise<void>;
   closeSheet(): void;
   discard(): void;
+  /** Drops the edits of a table's settings (`sync`), with what was said of them. */
+  drop(table: string): void;
   keepMine(): void;
   takeTheirs(): void;
   dismissSaved(): void;
@@ -247,6 +249,22 @@ export function useSettingsEditor({
     }
   }, [sheet, path, refused, reload]);
 
+  const drop = useCallback((table: string) => {
+    const within = (path: string | undefined) => path?.startsWith(`${table}.`) === true;
+    if (!Object.keys(latest.current.edits).some(within)) return;
+    setEdits((current) =>
+      Object.fromEntries(Object.entries(current).filter(([unit]) => !within(unit))),
+    );
+    setProblems((current) => current.filter((p) => !within(p.field)));
+    setMessage(null);
+    setConflict((current) => {
+      const list = current?.list.filter((c) => !within(c.setting)) ?? [];
+      return current === null || list.length === 0 ? null : { ...current, list };
+    });
+    // The review was of the dropped edits too.
+    setSheet(null);
+  }, []);
+
   return {
     file,
     data,
@@ -271,6 +289,7 @@ export function useSettingsEditor({
       setMessage(null);
       setConflict(null);
     },
+    drop,
     keepMine: () => {
       if (conflict) setEdits((current) => keepMine(current, conflict.settings));
       setConflict(null);

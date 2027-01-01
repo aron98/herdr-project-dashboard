@@ -7,7 +7,7 @@
  */
 import type { SettingInfo } from "@herdr-board/core";
 import { isSettingsTable } from "@herdr-board/core/settings-editor";
-import { useState } from "preact/hooks";
+import { useCallback, useState } from "preact/hooks";
 import { useResource } from "./resource.ts";
 import { SYNC_SECTION } from "./routes.ts";
 import { Field, RestartNotices, SaveBar, Section, useSettingsEditor } from "./settings-editor.tsx";
@@ -32,6 +32,9 @@ export function ProjectSettingsPage({
     revision,
     onSessionEnded,
   });
+  // Saved after Unlink, an edit of a `[sync]` setting would link the project again.
+  const { drop } = editor;
+  const dropSyncEdits = useCallback(() => drop("sync"), [drop]);
   const schema = useResource<{ settings: SettingInfo[] }>(
     "/v1/settings/schema",
     revision > 0 ? 1 : 0,
@@ -86,6 +89,7 @@ export function ProjectSettingsPage({
                 revision={revision}
                 onSessionEnded={onSessionEnded}
                 onDirty={setLinking}
+                onUnlinked={dropSyncEdits}
               >
                 {rows}
               </SyncSection>

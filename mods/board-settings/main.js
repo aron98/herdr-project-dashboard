@@ -55,6 +55,7 @@ import {
   closeAction,
   confirmText,
   createEditor,
+  dropSyncEdits,
   editField,
   editorKey,
   editText,
@@ -232,7 +233,10 @@ export default class SettingsViewMod extends View {
     });
 
     /** The shown project's issue sync (§14); its link form is kept too. */
-    this.syncPanel = new SyncPanel(this.client, { handle: this.handle });
+    this.syncPanel = new SyncPanel(this.client, {
+      handle: this.handle,
+      unlinked: (slug, cx) => this.dropSyncEdits(slug, cx),
+    });
 
     if (checking()) {
       this.preview();
@@ -245,11 +249,7 @@ export default class SettingsViewMod extends View {
       if (this.page.kind === "accounts") cx.notify();
     });
     // A sync's start, progress and end aren't in the feed either.
-    cx.timer.every(1000, (cx) => {
-      void this.syncPanel.poll(new Date()).then((asked) => {
-        if (asked) cx.notify();
-      });
-    });
+    cx.timer.every(1000, (cx) => void this.pollSync(new Date(), cx));
     // The files' text, for the line of a setting that stays in files (§12.5):
     // read again when a file's version changes. Only an engine on this
     // machine has files here; elsewhere the view names the file only.
@@ -629,6 +629,30 @@ export default class SettingsViewMod extends View {
     this.editing = null;
     this.editors[key] = revertEditor(editor);
     delete this.files[key];
+    cx.notify();
+  }
+
+  /** Asks for the sync's status when it is time to, and follows an unlink made elsewhere. */
+  async pollSync(now, cx) {
+    const asked = await this.syncPanel.poll(now);
+    const { slug } = this.syncPanel;
+    if (slug !== null && this.syncPanel.sync()?.linked === false) this.dropSyncEdits(slug, cx);
+    if (asked) cx.notify();
+  }
+
+  /** Drops the edits of a project's `[sync]` settings: it isn't linked any more. */
+  dropSyncEdits(slug, cx) {
+    const key = editorKey({ kind: "project", slug });
+    const isSync = (path) => path?.startsWith("sync.") === true;
+    if (this.editing?.key === key && isSync(this.editing.path)) this.editing = null;
+    const state = this.fileState(key);
+    state.problems = state.problems.filter((p) => !isSync(p.field));
+    const editor = this.editors[key];
+    if (editor === undefined) return;
+    const kept = dropSyncEdits(editor);
+    if (kept === editor) return;
+    this.editors[key] = kept;
+    this.validate(key, cx);
     cx.notify();
   }
 

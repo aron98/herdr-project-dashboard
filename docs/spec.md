@@ -564,7 +564,9 @@ Its pages, in a side list:
   dry run of exactly what the form says; it asks what the engine wants
   confirmed, and Unlink asks first. A confirmation sends the very link that
   was asked about, and a question goes once the form, or the linked
-  repository, is another one. A sync's start, progress and end aren't
+  repository, is another one. Unlinked, here or elsewhere, the page drops
+  its unsaved edits of the `[sync]` settings: saving them would link the
+  project again. A sync's start, progress and end aren't
   in the change feed, so both views ask for the status again every 3 s
   while it links or syncs and every 30 s otherwise, also when a request
   failed or the project isn't linked. A `sync_failed` item

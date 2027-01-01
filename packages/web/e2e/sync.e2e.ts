@@ -172,6 +172,37 @@ test("a confirmation sends the link it asked about; a question goes with its rep
   await expect(section.getByRole("alertdialog")).toHaveCount(0);
 });
 
+test("Unlink drops the unsaved edits of the sync's settings, and no others", async ({
+  page,
+  request,
+}) => {
+  const { slug } = await setUp(request);
+  await link(request, slug);
+  await signIn(page);
+  await quietInbox(page);
+  await openQuiet(page, `/projects/${slug}/settings`);
+  const section = page.getByTestId("section-sync");
+  const bar = page.getByTestId("save-bar");
+  const edit = () =>
+    section.getByTestId("field-sync.direction").getByRole("combobox").selectOption("export");
+  await edit();
+  await page.getByTestId("field-name").getByRole("textbox").fill("Renamed");
+  await expect(bar).toContainText("2 settings changed");
+  await section.getByRole("button", { name: "Unlink" }).click();
+  await section.getByRole("button", { name: "Unlink", exact: true }).click();
+  await expect(section.getByText("Not linked.")).toBeVisible();
+  await expect(bar).toContainText("1 setting changed");
+
+  // Unlinked elsewhere, they go too.
+  await link(request, slug);
+  await edit();
+  await expect(bar).toContainText("2 settings changed");
+  const unlinked = await request.post(`/v1/projects/${slug}/sync/unlink`, { headers: AUTH });
+  expect(unlinked.ok(), await unlinked.text()).toBe(true);
+  await expect(section.getByText("Not linked.")).toBeVisible();
+  await expect(bar).toContainText("1 setting changed");
+});
+
 test("the status is asked for every 30 s, also after a failure and while not linked", async ({
   page,
   request,

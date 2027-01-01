@@ -163,6 +163,72 @@ describe("a linked project", () => {
     expect(having(draw(view), "id", "sync-now")).toHaveLength(1);
   });
 
+  describe("unsaved edits of its [sync] settings", () => {
+    /** Linked, with an edit of Direction, which changed elsewhere too, and one of the name. */
+    async function edited() {
+      const dash = engine.answers["/v1/projects/dash"] as { settings: object };
+      const settings = { ...dash.settings, sync: { repo: "example/dash" } };
+      engine.answers["/v1/projects/dash"] = { ...dash, settings };
+      const view = await open();
+      view.setField("sync.direction", "export", cx);
+      view.setField("name", "Dashboard", cx);
+      const sync = { repo: "example/dash", direction: "import" };
+      engine.answers["/v1/projects/dash"] = {
+        ...dash,
+        version: "v2",
+        settings: { ...settings, sync },
+      };
+      await view.project.reload();
+      view.sync();
+      expect(view.editors["project:dash"].conflicts).toHaveLength(1);
+      await cx.settle();
+      engine.sent = [];
+      return view;
+    }
+    /** Saving sends the name only. */
+    async function expectDropped(view: Awaited<ReturnType<typeof open>>) {
+      expect(view.editors["project:dash"].conflicts).toEqual([]);
+      view.review(cx);
+      await cx.settle();
+      const patches = engine.sent.filter((s) => s.method === "PATCH").map((s) => s.body);
+      expect(patches.length).toBeGreaterThan(0);
+      for (const body of patches) expect(body).toMatchObject({ patch: { name: "Dashboard" } });
+      expect(JSON.stringify(patches)).not.toContain("sync");
+    }
+
+    test("go with Unlink; the others stay", async () => {
+      const view = await edited();
+      // Typed, and not taken yet.
+      view.startEdit("project:dash", { path: "sync.import", info: { type: "string" } }, "all", cx);
+      click(draw(view), "sync-unlink", cx);
+      // A status that can't be read doesn't keep them.
+      engine.onWrite = () => {
+        engine.answers[SYNC] = undefined;
+        return {};
+      };
+      click(draw(view), "unlink-confirm", cx);
+      await cx.settle();
+      await expectDropped(view);
+    });
+
+    test("go when it is unlinked elsewhere, and stay when Unlink is refused", async () => {
+      const view = await edited();
+      click(draw(view), "sync-unlink", cx);
+      engine.onWrite = () => {
+        throw refusal("forbidden", "no");
+      };
+      click(draw(view), "unlink-confirm", cx);
+      await cx.settle();
+      await view.pollSync(new Date(), cx);
+      expect(view.editors["project:dash"].draft.sync.direction).toBe("export");
+      engine.onWrite = () => ({});
+      engine.sent = [];
+      engine.answers[SYNC] = { sync: UNLINKED };
+      await view.pollSync(new Date(Date.now() + 31_000), cx);
+      await expectDropped(view);
+    });
+  });
+
   test('opened with section "sync", the page starts with it', async () => {
     const order = async (props: Record<string, unknown>) => {
       const all = texts(draw(await open(props)));

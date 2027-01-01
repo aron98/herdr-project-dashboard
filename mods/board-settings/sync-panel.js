@@ -56,10 +56,11 @@ const SMALL = 12;
 export class SyncPanel {
   /**
    * @param {import("./lib/board-client.js").BoardClient} client
-   * @param {{ handle: any }} host
+   * @param {{ handle: any; unlinked: (slug: string, cx: any) => void }} host `unlinked`: Unlink is done.
    */
   constructor(client, host) {
     this.client = client;
+    this.host = host;
     /** @type {string | null} */
     this.slug = null;
     /** When `poll` last asked, answered or not; at first, when the project was shown. */
@@ -238,6 +239,7 @@ export class SyncPanel {
       try {
         await this.client.request("POST", syncPath(slug, action));
         form.message = action === "now" ? syncNowDone(slug) : unlinkDone(slug);
+        if (action === "unlink") this.host.unlinked(slug, cx);
       } catch (error) {
         form.message = syncFailed(action === "now" ? "Not synced" : "Not unlinked", error);
       }

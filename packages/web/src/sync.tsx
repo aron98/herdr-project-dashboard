@@ -71,6 +71,8 @@ interface SyncSectionProps {
   onSessionEnded: () => void;
   /** Says whether the link form holds edits, for the question on leaving. */
   onDirty: (dirty: boolean) => void;
+  /** The project isn't linked, here or by someone else: edits of `[sync]` go (§12.5). */
+  onUnlinked: () => void;
   /** The `[sync]` settings to edit, while the project is linked. */
   children: ComponentChildren;
 }
@@ -80,6 +82,7 @@ export function SyncSection({
   revision,
   onSessionEnded,
   onDirty,
+  onUnlinked,
   children,
 }: SyncSectionProps) {
   const { data, error, reload } = useResource<{ sync: SyncStatusView }>(
@@ -96,6 +99,11 @@ export function SyncSection({
     const timer = setTimeout(reload, syncPollMs(sync));
     return () => clearTimeout(timer);
   }, [sync, error, reload]);
+
+  const unlinked = sync?.linked === false;
+  useEffect(() => {
+    if (unlinked) onUnlinked();
+  }, [unlinked, onUnlinked]);
 
   // `/projects/<slug>/settings#sync`, where a `sync_failed` item opens.
   const section = useRef<HTMLDivElement>(null);
@@ -132,6 +140,7 @@ export function SyncSection({
               project={project}
               repo={sync.settings?.repo ?? ""}
               onMessage={setMessage}
+              onUnlinked={onUnlinked}
               reload={reload}
               onSessionEnded={onSessionEnded}
             />
@@ -195,9 +204,10 @@ function LinkedActions({
   project,
   repo,
   onMessage,
+  onUnlinked,
   reload,
   onSessionEnded,
-}: ActionProps & { project: string; repo: string }) {
+}: ActionProps & { project: string; repo: string; onUnlinked: () => void }) {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const act = async (action: "now" | "unlink") => {
@@ -205,6 +215,7 @@ function LinkedActions({
     setBusy(true);
     try {
       await post(syncPath(project, action));
+      if (action === "unlink") onUnlinked();
       onMessage(action === "now" ? syncNowDone(project) : unlinkDone(project));
     } catch (error) {
       if (error instanceof ApiFailure && error.signedOut) onSessionEnded();

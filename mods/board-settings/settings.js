@@ -493,6 +493,25 @@ export function revertEditor(editor) {
   return createEditor(editor.file, editor.base);
 }
 
+/**
+ * The editor without its edits of the `[sync]` settings: once the project
+ * isn't linked, saving one would link it again (§12.5). The same editor when
+ * it has none.
+ *
+ * @param {SettingsEditor} editor
+ * @returns {SettingsEditor}
+ */
+export function dropSyncEdits(editor) {
+  const { sync } = editor.base.settings ?? {};
+  if (sameValue(editor.draft.sync, sync)) return editor;
+  const { sync: _edited, ...draft } = editor.draft;
+  return {
+    ...editor,
+    draft: sync === undefined ? draft : { ...draft, sync: copy(sync) },
+    conflicts: editor.conflicts.filter((c) => !c.setting.startsWith("sync.")),
+  };
+}
+
 // ── Where a value comes from ──────────────────────────────────────────────────
 
 /** @typedef {"builtin" | "global" | "project"} Source */
