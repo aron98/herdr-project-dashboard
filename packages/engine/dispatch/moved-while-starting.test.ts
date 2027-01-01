@@ -302,6 +302,55 @@ test("a ticket moved away while its first run is restarted offers the stopped ru
   expect(await e.dispatcher.restart(store.run("r_impl") as Run)).toMatchObject({ started: true });
 });
 
+test("a run under way whose restart is dropped as its ticket moved can be restarted once it is moved back", async () => {
+  await open("refined");
+  const e = engine();
+  const [first] = await e.dispatcher.pass();
+  const run = first?.run as Run;
+  expect(run.state).toBe("working");
+  let moved = false;
+  e.runtime.onExec(async (...call) => {
+    if (!moved) {
+      moved = true;
+      await move("todo");
+    }
+    return answers(...call);
+  });
+  clock = new Date(clock.getTime() + 60_000);
+  const restarted = await e.dispatcher.restart(run);
+  expect(restarted.run).toMatchObject({ state: "cancelled", dropped: true });
+  expect(store.run(run.id)?.state).toBe("stopped");
+  expect(live(e)).toEqual([]);
+  await move("in_progress");
+  expect(inboxItems(store, clock).map((i) => [i.kind, i.run])).toEqual([["agent_stopped", run.id]]);
+  expect(await e.dispatcher.restart(store.run(run.id) as Run)).toMatchObject({ started: true });
+  expect(live(e)).toHaveLength(1);
+});
+
+test("a rework run is dropped when its ticket is set to agent: never during its start", async () => {
+  await STARTS.rework.prepare();
+  const e = engine();
+  await e.nodes.check();
+  const agent = (value: "never" | "auto") =>
+    store.updateTicket("dash", "DASH-1", (t) => ({ ...t, agent: value }), "human");
+  let set = false;
+  e.runtime.onExec(async (...call) => {
+    if (!set) {
+      set = true;
+      await agent("never");
+    }
+    return answers(...call);
+  });
+  await e.dispatcher.pass();
+  expect(newRuns().map((r) => [r.state, r.dropped])).toEqual([["cancelled", true]]);
+  expect(await e.dispatcher.pass()).toEqual([]);
+  expect(live(e)).toEqual([]);
+  clock = new Date(clock.getTime() + 60_000);
+  await agent("auto");
+  await e.dispatcher.pass();
+  expect(live(e)).toHaveLength(1);
+});
+
 describe("a ticket file changed by hand during the start", () => {
   const path = () => join(dir, "projects/dash/tickets/DASH-1.md");
 

@@ -307,6 +307,11 @@ describe("reworkNeeded (§8.3)", () => {
     // The rework run started for it is the round's.
     expect(needed(stopped, dropped, impl("2026-12-01T12:15:00.000Z"))).toBe(false);
     expect(needed(stopped, { ...dropped, handed_off_from: "r_1" })).toBe(false);
+    // One that ended to ask for sets stands for itself, whatever was dropped after it (§7.12).
+    const asked = { ...stopped, elevation_requested: { sets: ["mail"], reason: "Mail" } };
+    expect(needed(asked, dropped)).toBe(false);
+    const after = { ...impl("2026-12-01T12:07:00.000Z"), state: "stopped" as const };
+    expect(needed(asked, after, dropped)).toBe(true);
     // Another ticket's dropped run says nothing about this one.
     expect(needed(stopped, { ...dropped, ticket: "DASH-2" })).toBe(false);
   });

@@ -253,6 +253,31 @@ describe("inbox kinds", () => {
     expect(items).toEqual([]);
   });
 
+  test("agent_stopped: a run at a usage limit on a ticket set to agent: never has no hand-off (§7.11)", () => {
+    const ended = "2026-11-30T11:00:00Z";
+    const limit = { account: "company", reason: "session" as const, until: "2026-12-01T15:00:00Z" };
+    const never = { agent: "never" as const };
+    const items = inbox([
+      project({
+        tickets: [
+          { ...ticket("DASH-1", "in_progress"), ...never },
+          { ...ticket("DASH-2", "refined"), ...never },
+        ],
+        runs: [
+          run("r1", "DASH-1", { state: "stopped", ended_at: ended, limit }),
+          run("r2", "DASH-2", { state: "stopped", ended_at: ended, limit }),
+        ],
+      }),
+    ]);
+    expect(items.map((i) => [i.kind, i.run, i.reason])).toEqual([
+      [
+        "agent_stopped",
+        "r1",
+        "the run stopped at a usage limit, and its ticket is set to agent: never",
+      ],
+    ]);
+  });
+
   test("agent_stopped: a run whose hand-off was refused is the person's (§7.12)", () => {
     const ended = "2026-11-30T11:00:00Z";
     const limit = { account: "company", reason: "session" as const, until: "2026-12-01T15:00:00Z" };

@@ -921,27 +921,10 @@ describe("hand-offs of review and planning runs (§7.11)", () => {
     return result?.run as Run;
   }
 
-  test.each(["first", "rework"])(
+  test.each(["first", "rework"] as const)(
     "the hand-off of a %s run, dropped as its ticket moved, starts once the ticket is moved back",
     async (kind) => {
-      await open({ "DASH-1": [] });
-      const e = await engine();
-      let [started] = await e.dispatcher.pass();
-      if (kind === "rework") {
-        await store.updateRun(started?.run.id as string, (r) => ({
-          ...r,
-          state: "submitted",
-          submitted_at: clock.toISOString(),
-          ended_at: clock.toISOString(),
-        }));
-        later(1);
-        await addFix();
-        later(1);
-        [started] = await e.dispatcher.pass();
-      }
-      const old = started?.run as Run;
-      await rests(e, old, LIMIT);
-      later(1);
+      const { e, old } = await limitedRun(kind);
       const dropped = await passMoving(e, "human_review");
       expect(dropped.handed_off_from).toBe(old.id);
       expect(pending()).toEqual([]);
@@ -961,6 +944,123 @@ describe("hand-offs of review and planning runs (§7.11)", () => {
       expect(store.run(old.id)?.handed_off_to).toBe(next?.run.id as string);
       expect(pending()).toEqual([]);
       expect(await e.dispatcher.pass()).toEqual([]);
+    },
+  );
+
+  /** DASH-1's first run, or the rework run after it, out of usage: its hand-off waits. */
+  async function limitedRun(kind: "first" | "rework"): Promise<{ e: Engine; old: Run }> {
+    await open({ "DASH-1": [] });
+    const e = await engine();
+    let [started] = await e.dispatcher.pass();
+    if (kind === "rework") {
+      await store.updateRun(started?.run.id as string, (r) => ({
+        ...r,
+        state: "submitted",
+        submitted_at: clock.toISOString(),
+        ended_at: clock.toISOString(),
+      }));
+      later(1);
+      await addFix();
+      later(1);
+      [started] = await e.dispatcher.pass();
+    }
+    const old = started?.run as Run;
+    await rests(e, old, LIMIT);
+    later(1);
+    expect(pending()).toEqual([old.id]);
+    return { e, old };
+  }
+
+  const setAgent = (agent: "never" | "auto") =>
+    store.updateTicket("dash", "DASH-1", (t) => ({ ...t, agent }), "human");
+  const working = () => store.runs().filter((r) => r.state === "working" || r.state === "starting");
+
+  /** How the person says that the stopped run's work shall not go on by itself. */
+  const STOPS = {
+    "a take over": (e: Engine, run: Run) =>
+      takeOver({ store, runtime: e.runtime, now: () => clock }, store.run(run.id) as Run),
+    "agent: never": () => setAgent("never"),
+    "a cancel": (e: Engine, run: Run) =>
+      cancelRun({ store, runtime: e.runtime, now: () => clock }, store.run(run.id) as Run),
+  };
+  const TABLE = (["first", "rework"] as const).flatMap((kind) =>
+    (Object.keys(STOPS) as (keyof typeof STOPS)[]).flatMap((by) =>
+      (["before its start", "during it", "after it was dropped"] as const).map(
+        (when) => [by, when, kind] as const,
+      ),
+    ),
+  );
+
+  test.each(TABLE.filter(([by, when]) => by !== "a take over" || when !== "during it"))(
+    "%s %s: the hand-off of a %s run doesn't start, also once the ticket is in progress",
+    async (by, when, kind) => {
+      const { e, old } = await limitedRun(kind);
+      if (when === "during it") {
+        let acted = false;
+        e.runtime.onExec(async (...call) => {
+          if (!acted) {
+            acted = true;
+            await STOPS[by](e, old);
+          }
+          return answers(...call);
+        });
+        const [result] = await e.dispatcher.pass();
+        expect(acted).toBe(true);
+        expect(result?.run).toMatchObject({
+          state: "cancelled",
+          dropped: true,
+          handed_off_from: old.id,
+        });
+      } else {
+        if (when === "after it was dropped") {
+          await passMoving(e, "human_review");
+          await moveTo("in_progress");
+        }
+        await STOPS[by](e, old);
+      }
+      later(1);
+      await moveTo("in_progress");
+      later(1);
+      expect(pending()).toEqual([]);
+      expect(await e.dispatcher.pass()).toEqual([]);
+      expect(working()).toEqual([]);
+      // Without a hand-off the stopped run is the person's, unless they cancelled it.
+      expect(inboxItems(store, clock).map((i) => [i.kind, i.run])).toEqual(
+        by === "a cancel" ? [] : [["agent_stopped", old.id]],
+      );
+
+      // Once agents may take the ticket again, the work goes on.
+      await setAgent("auto");
+      expect(pending()).toEqual(by === "a cancel" ? [] : [old.id]);
+      const results = await e.dispatcher.pass();
+      expect(results.map((r) => r.run.handed_off_from)).toEqual(by === "a cancel" ? [] : [old.id]);
+    },
+  );
+
+  test.each(["first", "rework"] as const)(
+    "a take over during the start of the hand-off of a %s run is refused; one of the new run isn't",
+    async (kind) => {
+      const { e, old } = await limitedRun(kind);
+      const codes: string[] = [];
+      e.runtime.onExec(async (...call) => {
+        if (codes.length === 0) {
+          const starting = working()[0] as Run;
+          for (const run of [old, starting]) {
+            await STOPS["a take over"](e, run).catch((error: RunActionError) => {
+              codes.push(error.code);
+            });
+          }
+        }
+        return answers(...call);
+      });
+      const [next] = await e.dispatcher.pass();
+      expect(codes).toEqual(["not_latest", "run_starting"]);
+      expect(next?.run).toMatchObject({ state: "working", handed_off_from: old.id });
+      await STOPS["a take over"](e, next?.run as Run);
+      later(1);
+      await moveTo("in_progress");
+      expect(await e.dispatcher.pass()).toEqual([]);
+      expect(working()).toEqual([]);
     },
   );
 

@@ -18,7 +18,7 @@ import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxEntries, inboxItems } from "../views/inbox.ts";
 import { ticketDetail } from "../views/tickets.ts";
-import { RunActionError } from "./actions.ts";
+import { cancelRun, RunActionError, takeOver } from "./actions.ts";
 import { Dispatcher } from "./dispatcher.ts";
 import { approveSets, ElevationError, refuseSets, requestSets } from "./elevation.ts";
 import type { StartRunResult } from "./start.ts";
@@ -478,6 +478,101 @@ describe("an agent asks for more", () => {
     expect(next?.run).toMatchObject({ state: "working", worktree: run.worktree });
     expect(next?.run.permissions?.elevation?.sets).toEqual(["mail"]);
   });
+
+  const setAgent = (agent: "never" | "auto") =>
+    store.updateTicket("dash", "DASH-1", (t) => ({ ...t, agent }), "human");
+  const moveTo = (status: string) =>
+    store.updateTicket("dash", "DASH-1", (t) => ({ ...t, status }), "human");
+  const actions = () => ({ store, runtime, now });
+  /** How the person says that the stopped run's work shall not go on by itself. */
+  const STOPS = {
+    "a take over": (run: Run) => takeOver(actions(), store.run(run.id) as Run),
+    "agent: never": () => setAgent("never"),
+    "a cancel": (run: Run) => cancelRun(actions(), store.run(run.id) as Run),
+  };
+
+  /** DASH-1's first run, or the rework run after it, ended to ask for the pre-approved `mail`. */
+  async function asking(kind: "first" | "rework"): Promise<Run> {
+    let run = await working([], '[permissions]\napproved = ["mail"]\n');
+    if (kind === "rework") {
+      const at = now().toISOString();
+      await store.updateRun(run.id, (r) => ({
+        ...r,
+        state: "submitted",
+        submitted_at: at,
+        ended_at: at,
+      }));
+      await store.addFixRequest(
+        "dash",
+        "DASH-1",
+        (number) => ({
+          ticket: "DASH-1",
+          number,
+          reason: "conflict",
+          pr: "https://github.com/example/dash/pull/1",
+          head: "board/DASH-1@9e8d7b6",
+          base: "main@3f2c1a0",
+          checks: [],
+          at: now().toISOString(),
+        }),
+        "system",
+      );
+      const [rework] = await dispatcher().pass();
+      run = rework?.run as Run;
+      expect(run.state).toBe("working");
+    }
+    await request(run, ["mail"]);
+    return run;
+  }
+
+  const TABLE = (["first", "rework"] as const).flatMap((kind) =>
+    (Object.keys(STOPS) as (keyof typeof STOPS)[]).flatMap((by) =>
+      (["before its start", "during it", "after it was dropped"] as const).map(
+        (when) => [by, when, kind] as const,
+      ),
+    ),
+  );
+
+  test.each(TABLE)(
+    "%s %s: the follow-up of a %s run doesn't start, also once the ticket is in progress",
+    async (by, when, kind) => {
+      const run = await asking(kind);
+      if (when === "during it") {
+        let acted = false;
+        let refused: string | undefined;
+        runtime.onExec(async (...call) => {
+          if (!acted && store.runs().some((r) => r.state === "starting")) {
+            acted = true;
+            if (by === "a take over") refused = await codeOf(STOPS[by](run));
+            else await STOPS[by](run);
+          }
+          return answers(...call);
+        });
+        const [result] = await dispatcher().pass();
+        expect(acted).toBe(true);
+        if (by === "a take over") {
+          // Refused, as for any run still starting: the new run is the one to take over.
+          expect(refused).toBe("not_latest");
+          expect(result?.run.state).toBe("working");
+          await STOPS[by](result?.run as Run);
+        } else expect(result?.run).toMatchObject({ state: "cancelled", dropped: true });
+      } else {
+        if (when === "after it was dropped") await passMoving("todo");
+        await STOPS[by](run);
+      }
+      await moveTo("in_progress");
+      const before = store.runs().length;
+      expect(await dispatcher().pass()).toEqual([]);
+      expect(store.runs()).toHaveLength(before);
+      if (by === "a take over" && when === "during it") return;
+      expect(items().map(([kind]) => kind)).toEqual(by === "a cancel" ? [] : ["agent_stopped"]);
+
+      // Once agents may take the ticket again, the work goes on.
+      await setAgent("auto");
+      const results = await dispatcher().pass();
+      expect(results.map((r) => r.run.state)).toEqual(by === "a cancel" ? [] : ["working"]);
+    },
+  );
 
   test("sets it has are answered at once; the run goes on", async () => {
     const run = await working(["permissions: [mail]"], '[permissions]\napproved = ["mail"]\n');
