@@ -12,6 +12,7 @@ import { Topology } from "../nodes/topology.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxItems } from "../views/inbox.ts";
+import { cancelRun } from "./actions.ts";
 import { Dispatcher } from "./dispatcher.ts";
 import { planReview, startReviewRun } from "./review.ts";
 import { submitRun } from "./submit.ts";
@@ -243,7 +244,8 @@ test("a rejected ticket moved away during its rework run's start gets one when i
   expect(live(e)).toHaveLength(1);
 });
 
-test("a rejected ticket moved away while its stopped rework run is restarted gets one when it is moved back", async () => {
+/** A rejected ticket whose stopped rework run `r_rework` was restarted, and dropped as it moved. */
+async function droppedRestart(): Promise<ReturnType<typeof engine>> {
   await STARTS.rework.prepare();
   // The round's rework run stopped: it isn't started again by itself.
   await store.writeRun({
@@ -257,7 +259,6 @@ test("a rejected ticket moved away while its stopped rework run is restarted get
   const e = engine();
   await e.nodes.check();
   await e.dispatcher.pass();
-  const since = () => newRuns().filter((r) => r.id !== "r_rework");
   expect(since()).toEqual([]);
 
   let moved = false;
@@ -270,14 +271,44 @@ test("a rejected ticket moved away while its stopped rework run is restarted get
   });
   await e.dispatcher.restart(store.run("r_rework") as Run);
   expect(since().map((r) => [r.state, r.dropped])).toEqual([["cancelled", true]]);
-
   clock = new Date(clock.getTime() + 60_000);
+  return e;
+}
+const since = () => newRuns().filter((r) => r.id !== "r_rework");
+
+test("a rejected ticket moved away while its stopped rework run is restarted gets one when it is moved back", async () => {
+  const e = await droppedRestart();
   await move("in_progress");
   await e.dispatcher.pass();
   await e.dispatcher.pass();
   expect(since().map((r) => r.state)).toEqual(["cancelled", "working"]);
   expect(live(e)).toHaveLength(1);
 });
+
+test.each(["before it is moved back", "during the next run's start"] as const)(
+  "a stopped rework run cancelled after its restart was dropped, %s: no other starts by itself",
+  async (when) => {
+    const e = await droppedRestart();
+    const cancel = () =>
+      cancelRun({ store, runtime: e.runtime, now: () => clock }, store.run("r_rework") as Run);
+    if (when === "before it is moved back") await cancel();
+    await move("in_progress");
+    let acted = when === "before it is moved back";
+    e.runtime.onExec(async (...call) => {
+      if (!acted) {
+        acted = true;
+        await cancel();
+      }
+      return answers(...call);
+    });
+    await e.dispatcher.pass();
+    await e.dispatcher.pass();
+    expect(store.run("r_rework")?.state).toBe("cancelled");
+    expect(since().every((r) => r.dropped)).toBe(true);
+    expect(since()).toHaveLength(when === "before it is moved back" ? 1 : 2);
+    expect(live(e)).toEqual([]);
+  },
+);
 
 test("a ticket moved away while its first run is restarted offers the stopped run again when it is moved back", async () => {
   await STARTS.restart.prepare();

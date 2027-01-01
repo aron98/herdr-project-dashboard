@@ -48,7 +48,7 @@ export interface ReworkCandidate extends DispatchCandidate {
    * starts there.
    */
   replaced: Run[];
-  /** The run that ended to ask for more sets (§7.12), when it is that one's work that goes on. */
+  /** The ticket's stopped or failed run, when it is that one's work that goes on. */
   continues?: Run;
 }
 
@@ -78,8 +78,7 @@ export function planRework(
     const fix = latestFixRequest(fixes, ticket.key);
     const { maxRounds } = settings;
     const rework = reworkNeeded(ticket, project.workflow, runs, latest, maxRounds, decision, fix);
-    const continues = rework ? undefined : continuedRun(store, project, ticket, runs);
-    if (!rework && continues === undefined) continue;
+    if (!rework && continuedRun(store, project, ticket, runs) === undefined) continue;
     const own = runs.filter((r) => r.ticket === ticket.key && isRunInProgress(r));
     const replaced = own.filter((r) => r.kind === "implement" && r.submitted_at !== undefined);
     // Another run under way (one not yet submitted, or one still starting) waits.
@@ -95,13 +94,14 @@ export function planRework(
     if (capacityFor(store, topology, project, "implement", node.name, ids) !== true) continue;
     const profile = implementation?.profile ?? dispatchProfile(project.workflow, ticket.status);
     if (waitsForAccount(store, project, ticket, "implement", profile, options)) continue;
+    const ended = implementation?.state === "stopped" || implementation?.state === "failed";
     return {
       ticket,
       to: ticket.status,
       node,
       profile,
       replaced,
-      ...(continues !== undefined ? { continues } : {}),
+      ...(ended ? { continues: implementation } : {}),
     };
   }
   return undefined;
@@ -169,10 +169,11 @@ export async function startReworkRun(
   const { to, continues } = candidate;
   const calledOff = (ticket: Ticket): boolean | string => {
     if (ticket.status !== to) return true;
-    if (!agentsGoOn(ticket, "active")) return `${ticket.key} was set to agent: never meanwhile`;
-    return continues !== undefined && store.run(continues.id)?.state === "cancelled"
-      ? `run ${continues.id}, which it continues, was cancelled meanwhile`
-      : false;
+    const from = continues && store.run(continues.id);
+    if (agentsGoOn(ticket, "active", from)) return false;
+    return from?.state === "cancelled"
+      ? `run ${from.id}, which it continues, was cancelled meanwhile`
+      : `${ticket.key} was set to agent: never meanwhile`;
   };
   const dropped = (run: Run) => movedAway(store, run, calledOff);
   return startRun({ ...options, restart: true, dropped }, project, {

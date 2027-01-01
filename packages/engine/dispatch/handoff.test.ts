@@ -947,6 +947,37 @@ describe("hand-offs of review and planning runs (§7.11)", () => {
     },
   );
 
+  test("a rework run's restart dropped as its ticket moved: only its hand-off is due, also while it waits", async () => {
+    const { e, old } = await limitedRun("rework");
+    let moved = false;
+    e.runtime.onExec(async (...call) => {
+      if (!moved) {
+        moved = true;
+        await moveTo("human_review");
+      }
+      return answers(...call);
+    });
+    const restarted = await e.dispatcher.restart(store.run(old.id) as Run);
+    expect(restarted.run).toMatchObject({ state: "cancelled", dropped: true });
+    later(1);
+    await moveTo("in_progress");
+    expect(pending()).toEqual([old.id]);
+
+    // The reset was misread as now: the hand-off still avoids the account that just ran out
+    // for a while, but a rework run would start on it at once.
+    const at = clock.toISOString();
+    await store.updateRun(old.id, (r) => ({ ...r, limit: { ...r.limit, until: at } }) as Run);
+    await store.accounts.clear("company", clock);
+    const until = new Date(clock.getTime() + 3_600_000).toISOString();
+    await store.accounts.mark({ account: "personal", reason: "session", until, at }, clock);
+    expect(await e.dispatcher.pass()).toEqual([]);
+    expect(store.accounts.waiting().map((w) => w.run)).toEqual([old.id]);
+
+    later(20);
+    const results = await e.dispatcher.pass();
+    expect(results.map((r) => r.run.handed_off_from)).toEqual([old.id]);
+  });
+
   /** DASH-1's first run, or the rework run after it, out of usage: its hand-off waits. */
   async function limitedRun(kind: "first" | "rework"): Promise<{ e: Engine; old: Run }> {
     await open({ "DASH-1": [] });

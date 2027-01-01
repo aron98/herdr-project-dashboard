@@ -2908,19 +2908,22 @@ sequenceDiagram
   the agent, so none is started, and one launched in that very moment is
   killed. A rework run (§8.3), or one that continues a run after a request
   for permission sets (§7.12), is also dropped when its ticket is set to
-  `agent: never` during its start, and the latter when the run it continues
-  is cancelled. A hand-off has its own rule (§7.11). A run cancelled so is marked
+  `agent: never` during its start, or when the stopped or failed run whose
+  work it goes on with is cancelled. A hand-off has its own rule (§7.11). A run cancelled so is marked
   `dropped` and doesn't count as its round's rework run (§8.3), and neither
   does a run it was to replace (the person's restart of a stopped rework
-  run): a ticket moved back gets one. A run that ended to ask for permission
+  run): a ticket moved back gets one, unless the person cancelled the
+  stopped run since, or that run stopped at a usage limit, whose hand-off is
+  then due instead, also while it waits (§7.11). A run that ended to ask for permission
   sets is not replaced so: its request stands, or the person refused or
   cancelled it. Nor is a dropped run ever the ticket's latest run
   while there is another: the run before it still stands, with the actions
   and the inbox item its state offers (§7.8, §11), its waiting hand-off
   (§7.11) or its request for permission sets (§7.12). A run under way that
   the person restarted was ended for the dropped one: it is left `stopped`,
-  not `cancelled`, so once the ticket is moved back the person can restart
-  it. Once the ticket moved, a
+  not `cancelled`. Once the ticket is moved back, a first run stays with the
+  person, who can restart it, while for a round's rework run a new one
+  starts by itself (§8.3). Once the ticket moved, a
   failure of the checkout, the template or `hc run` makes the run `failed`
   with the reason in its `error`; the ticket stays in its `active` state and
   the inbox shows `agent_stopped` (§7.8). So does an `omac` run whose node

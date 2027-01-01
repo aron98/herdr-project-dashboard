@@ -212,7 +212,7 @@ export function awaitsElevation(
 ): boolean {
   if (run.kind !== "implement" || run.state !== "stopped") return false;
   if (run.elevation_requested === undefined) return false;
-  if (!agentsGoOn(ticket, category)) return false;
+  if (!agentsGoOn(ticket, category, run)) return false;
   const asks = permissionRequests(ticket).map((r) => r.set);
   if (asks.some((set) => !defined.includes(set))) return false;
   return run.elevation_requested.sets.some((set) => asks.includes(set));

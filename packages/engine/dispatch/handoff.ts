@@ -203,7 +203,7 @@ export function waitsForHandoff(
   if (run.kind === "implement") {
     if (latestImplementationRun(runs)?.id !== run.id) return false;
     const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
-    return agentsGoOn(ticket, category) && !reworkAsked(store, project, ticket, runs);
+    return agentsGoOn(ticket, category, run) && !reworkAsked(store, project, ticket, runs);
   }
   if (reviewProfile(project.workflow, ticket.status) === undefined) return false;
   if (Date.parse(run.started_at) < Date.parse(reviewSince(store, project, ticket))) return false;

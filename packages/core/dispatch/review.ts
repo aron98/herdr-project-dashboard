@@ -318,20 +318,30 @@ export function reworkReason(
  * round's stopped run is (§7.8). A dropped hand-off replaces nothing: the run
  * it came from waits for another one (§7.11). Nor does the dropped run after
  * one that ended to ask for permission sets: that one's request still stands,
- * or the person refused or cancelled it (§7.12).
+ * or the person refused or cancelled it (§7.12). Nor one after a run that
+ * the person cancelled, or that stopped at a usage limit: that one's hand-off
+ * is due instead, unless it was refused (§7.11).
  */
 export function reworkNeeded(
   ticket: Pick<Ticket, "key" | "status"> & Partial<Pick<Ticket, "agent">>,
   workflow: Pick<Workflow, "states">,
   runs: readonly (Pick<Run, "kind" | "ticket" | "started_at"> &
-    Partial<Pick<Run, "dropped" | "handed_off_from" | "elevation_requested">>)[],
+    Partial<
+      Pick<
+        Run,
+        | "state"
+        | "dropped"
+        | "handed_off_from"
+        | "elevation_requested"
+        | "limit"
+        | "handoff_refused"
+      >
+    >)[],
   latest: TriggerReview | null | undefined,
   maxRounds: number,
   decision?: TriggerDecision | null,
   fix?: TriggerFix | null,
 ): boolean {
-  const category = workflow.states.find((s) => s.id === ticket.status)?.category;
-  if (!agentsGoOn(ticket, category)) return false;
   const reason = reworkReason(ticket.key, latest, maxRounds, decision, fix);
   if (!reason) return false;
   const own = runs.filter((r) => r.kind === "implement" && r.ticket === ticket.key);
@@ -339,7 +349,10 @@ export function reworkNeeded(
     .filter((r) => !r.dropped && !(Date.parse(r.started_at) < Date.parse(reason.since)))
     .sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at))
     .at(-1);
+  const category = workflow.states.find((s) => s.id === ticket.status)?.category;
+  if (!agentsGoOn(ticket, category, last)) return false;
   if (last?.elevation_requested !== undefined) return false;
+  if (last?.state === "stopped" && last.limit && last.handoff_refused === undefined) return false;
   const since = Math.max(
     Date.parse(reason.since),
     ...own
