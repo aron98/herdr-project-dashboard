@@ -90,7 +90,9 @@ export interface InboxTicketSync {
 
 /** The run fields the inbox reads; a full `Run` fits. */
 export type InboxRun = Pick<Run, "id" | "kind" | "ticket" | "state" | "started_at" | "ended_at"> &
-  Partial<Pick<Run, "error" | "limit" | "chat" | "handoff_refused" | "elevation_requested">>;
+  Partial<
+    Pick<Run, "error" | "dropped" | "limit" | "chat" | "handoff_refused" | "elevation_requested">
+  >;
 
 /** A ticket whose next run waits for the person's sign-off (§7.12). */
 export interface InboxElevation {

@@ -10,6 +10,7 @@ import {
   combineRequirements,
   DEFAULT_PERMISSION_SET,
   deriveInbox,
+  latestImplementationRun,
   latestReview,
   missingCapabilities,
   type NodeChoice,
@@ -630,13 +631,9 @@ export function worktreeNode(
   project: Project,
   ticket: Pick<Ticket, "key">,
 ): NodeSpec | undefined {
-  const latest = store
-    .runs()
-    .filter((r) => r.kind === "implement" && r.project === project.slug && r.ticket === ticket.key)
-    .reduce<Run | undefined>(
-      (best, r) => (best === undefined || r.started_at >= best.started_at ? r : best),
-      undefined,
-    );
+  const latest = latestImplementationRun(
+    store.runs().filter((r) => r.project === project.slug && r.ticket === ticket.key),
+  );
   return latest === undefined ? undefined : findNode(topology, latest.node);
 }
 

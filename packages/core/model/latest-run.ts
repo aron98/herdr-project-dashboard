@@ -1,16 +1,23 @@
 /**
  * Which of a ticket's runs is its latest (§7.8): the last one started, and
- * on a tie in `started_at` the greater id. One rule for the inbox, the Runs
+ * on a tie in `started_at` the greater id. A run dropped during its start
+ * (§7.6) never had an agent at work, so it doesn't hide the run before it:
+ * what that one waits for, or offers the person, still stands. One rule for the inbox, the Runs
  * tab, `board run <KEY>` and the engine's run actions, so they all pick the
  * same run whatever the order they list the runs in. No zod here: the mods
  * bundle it.
  */
 import type { Run } from "./run.ts";
 
-type Started = Pick<Run, "id" | "started_at">;
+type Started = Pick<Run, "id" | "started_at"> & Partial<Pick<Run, "dropped">>;
 
-/** Whether `run` started after `than`; on a tie in `started_at`, whether its id is greater. */
+/**
+ * Whether `run` started after `than`; on a tie in `started_at`, whether its
+ * id is greater. A dropped run comes before every other.
+ */
 export function isLaterRun(run: Started, than: Started): boolean {
+  const dropped = run.dropped === true;
+  if (dropped !== (than.dropped === true)) return !dropped;
   const a = Date.parse(run.started_at);
   const b = Date.parse(than.started_at);
   return a > b || (a === b && run.id > than.id);

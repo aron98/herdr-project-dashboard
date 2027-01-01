@@ -314,7 +314,8 @@ export function reworkReason(
  * or stops isn't started again by itself (§7.8). One the engine dropped
  * during its start (`dropped`, §7.6) doesn't count, and neither do the runs
  * before it: it was to do their work again, as the person's restart of the
- * round's stopped run is (§7.8). A dropped hand-off replaces nothing (§7.11).
+ * round's stopped run is (§7.8). A dropped hand-off replaces nothing: the run
+ * it came from waits for another one (§7.11).
  */
 export function reworkNeeded(
   ticket: Pick<Ticket, "key" | "status"> & Partial<Pick<Ticket, "agent">>,

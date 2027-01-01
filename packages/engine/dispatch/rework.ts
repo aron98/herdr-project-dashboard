@@ -13,6 +13,7 @@ import {
   isRunInProgress,
   latestDecision,
   latestFixRequest,
+  latestImplementationRun,
   latestReview,
   latestRun,
   type Project,
@@ -77,12 +78,7 @@ export function planRework(
     // Another run under way (one not yet submitted, or one still starting) waits.
     if (own.some((r) => r.submitted_at === undefined)) continue;
     if (replaced.some((r) => r.terminal === null)) continue;
-    const implementation = runs
-      .filter((r) => r.kind === "implement" && r.ticket === ticket.key)
-      .reduce<Run | undefined>(
-        (best, r) => (best === undefined || r.started_at >= best.started_at ? r : best),
-        undefined,
-      );
+    const implementation = latestImplementationRun(runs.filter((r) => r.ticket === ticket.key));
     const ids = new Set(replaced.map((r) => r.id));
     const node = runNode(store, project, ticket, options, "implement", ids);
     if (!node) continue;
@@ -107,7 +103,8 @@ export function planRework(
  * Whether the ticket's latest run ended to ask for more sets (§7.12), so a
  * new run continues it as a rework run would: same profile, node and
  * worktree. It starts once the ticket's sets allow it, without another
- * sign-off when all it lacked was pre-approved.
+ * sign-off when all it lacked was pre-approved. One dropped during its start
+ * (§7.6) doesn't count as the latest.
  */
 function continuesRequest(
   store: Store,

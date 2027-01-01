@@ -2887,7 +2887,11 @@ sequenceDiagram
   killed. A hand-off has its own rule (§7.11). A run cancelled so is marked
   `dropped` and doesn't count as its round's rework run (§8.3), and neither
   does a run it was to replace (the person's restart of a stopped rework
-  run): a ticket moved back gets one. Once the ticket moved, a
+  run): a ticket moved back gets one. Nor is it ever the ticket's latest run
+  while there is another: the run before it still stands, with the actions
+  and the inbox item it offers (§7.8, §11), its waiting hand-off (§7.11) or
+  its request for permission sets (§7.12), so that work goes on once the
+  ticket is moved back. Once the ticket moved, a
   failure of the checkout, the template or `hc run` makes the run `failed`
   with the reason in its `error`; the ticket stays in its `active` state and
   the inbox shows `agent_stopped` (§7.8). So does an `omac` run whose node
@@ -3652,7 +3656,12 @@ once, without the stop grace:
    it ends the new run as `cancelled`, and no agent works on. A take over
    during the start is refused, as for any run still starting (§13.3).
 
-   A dropped hand-off stays dropped when its ticket comes back for new work:
+   An implementation run's hand-off dropped because its ticket was moved,
+   before its start or during it, waits again once the ticket is back in an
+   `active` state, unless the person cancelled the stopped run meanwhile:
+   the next start is a new run, which `handed_off_to` then names.
+
+   It stays dropped when its ticket comes back for new work:
    a rework or fix run asked for since the stopped run started (§8.3–§8.5)
    starts as a run of its own, not as the hand-off, and a ticket that enters
    its review state again gets a new review of the new commit.
@@ -4089,7 +4098,11 @@ doesn't end the run when all are granted to it; one from a run that has
 submitted, has ended or is still starting is a 409 (`already_submitted`,
 `run_over`, `run_starting`); one for a pre-approved set
 it lacks ends the run the same way and a new run starts with it without
-sign-off. A planning, review or chat run can't ask (403 `run_token_refused`).
+sign-off. When that new run is dropped during its start because the ticket
+was moved (§7.6), the request stands again once the ticket is moved back:
+another run starts, and for a set that needs sign-off the person is asked
+again, as the approval went with the dropped run. A planning, review or chat
+run can't ask (403 `run_token_refused`).
 
 **Placement.** A set's `requires` adds to the run's requirements (§7.3) as
 soon as the ticket asks for the set, approved or not, so the ticket waits

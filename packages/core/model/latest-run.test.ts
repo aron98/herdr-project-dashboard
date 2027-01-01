@@ -31,12 +31,22 @@ describe("latest run", () => {
     expect(latestImplementationRun([review])).toBeUndefined();
   });
 
+  test("one dropped during its start doesn't hide the run before it", () => {
+    const stopped = at("r_1", "2026-12-01T10:00:00.000Z");
+    const dropped = { ...at("r_2", "2026-12-01T11:00:00.000Z"), dropped: true as const };
+    const again = { ...at("r_3", "2026-12-01T12:00:00.000Z"), dropped: true as const };
+    expect(latestRun([stopped, dropped])?.id).toBe("r_1");
+    expect(latestImplementationRun([again, stopped, dropped])?.id).toBe("r_1");
+    expect(latestRun([dropped, again])?.id).toBe("r_3");
+  });
+
   test("the same run whatever the order", () => {
     const runs = fc.array(
       fc.record({
         id: fc.stringMatching(/^r_[a-c]{1,2}$/),
         kind: fc.constantFrom<RunKind>("implement", "review"),
         started_at: fc.constantFrom("2026-12-01T10:00:00.000Z", "2026-12-01T11:00:00.000Z"),
+        dropped: fc.constantFrom(undefined, true as const),
       }),
       { maxLength: 8 },
     );
@@ -44,8 +54,9 @@ describe("latest run", () => {
       fc.property(runs, (list) => {
         const reversed = [...list].reverse();
         // Runs with the same id and start are the same run; compare by value.
-        const pick = (r: { id: string; started_at: string } | undefined) =>
-          r && `${r.id}@${r.started_at}`;
+        const pick = (
+          r: { id: string; started_at: string; dropped?: true | undefined } | undefined,
+        ) => r && `${r.id}@${r.started_at}${r.dropped ? " dropped" : ""}`;
         expect(pick(latestRun(reversed))).toBe(pick(latestRun(list)));
         expect(pick(latestImplementationRun(reversed))).toBe(pick(latestImplementationRun(list)));
       }),

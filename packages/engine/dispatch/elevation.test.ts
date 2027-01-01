@@ -435,6 +435,50 @@ describe("an agent asks for more", () => {
     expect(next?.run.permissions).toMatchObject({ pre_approved: ["mail"] });
   });
 
+  /** Passes once, moving DASH-1 to `status` at the first command of the start, and back. */
+  async function passMoving(status: string): Promise<void> {
+    const moveTo = (to: string) =>
+      store.updateTicket("dash", "DASH-1", (t) => ({ ...t, status: to }), "human");
+    let moved = false;
+    runtime.onExec(async (...call) => {
+      if (!moved && store.runs().some((r) => r.state === "starting")) {
+        moved = true;
+        await moveTo(status);
+      }
+      return answers(...call);
+    });
+    const [result] = await dispatcher().pass();
+    expect(moved).toBe(true);
+    expect(result?.run).toMatchObject({ state: "cancelled", dropped: true });
+    await moveTo("in_progress");
+  }
+
+  test("its follow-up dropped as the ticket moved: moved back, a new run continues it", async () => {
+    const run = await working([], '[permissions]\napproved = ["mail"]\n');
+    await request(run, ["mail"]);
+    await passMoving("todo");
+    expect(items()).toEqual([]);
+    const [next] = await dispatcher().pass();
+    expect(next?.run).toMatchObject({ state: "working", worktree: run.worktree });
+    expect(next?.run.permissions).toMatchObject({ pre_approved: ["mail"] });
+    expect(await taskOf(next as StartRunResult)).toContain("Continuing after a permission request");
+    expect(await dispatcher().pass()).toEqual([]);
+  });
+
+  test("its approved follow-up dropped so: moved back, the person is asked again, then it goes on", async () => {
+    const run = await working();
+    await request(run, ["mail"]);
+    await approve();
+    await passMoving("todo");
+    // The sign-off went with the dropped run (D144).
+    expect(items()).toEqual([["elevation", "DASH-1", "asks for mail"]]);
+    expect(await dispatcher().pass()).toEqual([]);
+    await approve();
+    const [next] = await dispatcher().pass();
+    expect(next?.run).toMatchObject({ state: "working", worktree: run.worktree });
+    expect(next?.run.permissions?.elevation?.sets).toEqual(["mail"]);
+  });
+
   test("sets it has are answered at once; the run goes on", async () => {
     const run = await working(["permissions: [mail]"], '[permissions]\napproved = ["mail"]\n');
     expect(await request(run, ["mail"])).toMatchObject({ granted: true, requested: [] });

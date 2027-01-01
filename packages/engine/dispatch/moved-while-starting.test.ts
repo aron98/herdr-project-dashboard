@@ -279,6 +279,29 @@ test("a rejected ticket moved away while its stopped rework run is restarted get
   expect(live(e)).toHaveLength(1);
 });
 
+test("a ticket moved away while its first run is restarted offers the stopped run again when it is moved back", async () => {
+  await STARTS.restart.prepare();
+  const e = engine();
+  await e.nodes.check();
+  const stopped = [["agent_stopped", "r_impl"]];
+  const items = () => inboxItems(store, clock).map((i) => [i.kind, i.run]);
+  expect(items()).toEqual(stopped);
+  let moved = false;
+  e.runtime.onExec(async (...call) => {
+    if (!moved) {
+      moved = true;
+      await move("todo");
+    }
+    return answers(...call);
+  });
+  await e.dispatcher.restart(store.run("r_impl") as Run);
+  expect(newRuns().map((r) => [r.state, r.dropped])).toEqual([["cancelled", true]]);
+  expect(items()).toEqual([]);
+  await move("in_progress");
+  expect(items()).toEqual(stopped);
+  expect(await e.dispatcher.restart(store.run("r_impl") as Run)).toMatchObject({ started: true });
+});
+
 describe("a ticket file changed by hand during the start", () => {
   const path = () => join(dir, "projects/dash/tickets/DASH-1.md");
 
