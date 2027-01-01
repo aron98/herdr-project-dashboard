@@ -41,6 +41,7 @@
  */
 
 import { ACCEPTANCE_WAIT, awaitsAcceptance } from "../discovery/index.ts";
+import { agentsGoOn } from "../dispatch/going-on.ts";
 import { unblockCounts } from "../graph/index.ts";
 import { durationMs } from "../model/common.ts";
 import type { Draft } from "../model/draft.ts";
@@ -90,7 +91,9 @@ export interface InboxTicketSync {
 
 /** The run fields the inbox reads; a full `Run` fits. */
 export type InboxRun = Pick<Run, "id" | "kind" | "ticket" | "state" | "started_at" | "ended_at"> &
-  Partial<Pick<Run, "error" | "limit" | "chat" | "handoff_refused" | "elevation_requested">>;
+  Partial<
+    Pick<Run, "error" | "dropped" | "limit" | "chat" | "handoff_refused" | "elevation_requested">
+  >;
 
 /** A ticket whose next run waits for the person's sign-off (§7.12). */
 export interface InboxElevation {
@@ -460,10 +463,17 @@ function projectCandidates(
       );
     } else if (run.kind !== "chat" && (run.state === "stopped" || run.state === "failed")) {
       // Its hand-off, or the accounts_exhausted item while that waits, stands for it (§7.11).
-      if (run.limit !== undefined && run.handoff_refused === undefined) continue;
+      // An implementation run has none while its ticket is `agent: never`: it is the person's.
+      const c = ticket && category(ticket);
+      const held =
+        run.kind === "implement" &&
+        c === "active" &&
+        ticket !== undefined &&
+        !agentsGoOn(ticket, c);
+      const limited = run.limit !== undefined && run.handoff_refused === undefined;
+      if (limited && !held) continue;
       if (ticket) {
         if (latestRun.get(ticket.key) !== run) continue;
-        const c = category(ticket);
         if (c !== "active" && c !== "review") continue;
         // It ended to ask for more sets: the `elevation` item, or the run
         // that continues it, stands for it (§7.12).
@@ -487,7 +497,9 @@ function projectCandidates(
                 : "the run failed"
               : run.handoff_refused !== undefined
                 ? `its hand-off can't start: ${run.handoff_refused}`
-                : "the run stopped without submitting",
+                : limited
+                  ? "the run stopped at a usage limit, and its ticket is set to agent: never"
+                  : "the run stopped without submitting",
         },
         run.ended_at ?? run.started_at,
       );

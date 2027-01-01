@@ -8,11 +8,13 @@
  * the person's comment and the fix request (§7.5, §7.7).
  */
 import {
+  agentsGoOn,
   awaitsAcceptance,
   awaitsElevation,
   isRunInProgress,
   latestDecision,
   latestFixRequest,
+  latestImplementationRun,
   latestReview,
   latestRun,
   type Project,
@@ -29,7 +31,13 @@ import { killAgent } from "./actions.ts";
 import { SignOffError, signOffWait } from "./elevation.ts";
 import { capacityFor, type DispatchCandidate } from "./placement.ts";
 import { type ReviewPlanOptions, runNode, waitsForAccount } from "./review.ts";
-import { dispatchProfile, type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
+import {
+  dispatchProfile,
+  movedAway,
+  type StartRunOptions,
+  type StartRunResult,
+  startRun,
+} from "./start.ts";
 
 /** A ticket whose rework run can start now, where and with which profile. */
 export interface ReworkCandidate extends DispatchCandidate {
@@ -40,6 +48,8 @@ export interface ReworkCandidate extends DispatchCandidate {
    * starts there.
    */
   replaced: Run[];
+  /** The ticket's stopped or failed run, when it is that one's work that goes on. */
+  continues?: Run;
 }
 
 /**
@@ -66,23 +76,15 @@ export function planRework(
     const latest = latestReview(reviews, ticket.key);
     const decision = latestDecision(decisions, ticket.key);
     const fix = latestFixRequest(fixes, ticket.key);
-    if (
-      !reworkNeeded(ticket, project.workflow, runs, latest, settings.maxRounds, decision, fix) &&
-      !continuesRequest(store, project, ticket, runs)
-    ) {
-      continue;
-    }
+    const { maxRounds } = settings;
+    const rework = reworkNeeded(ticket, project.workflow, runs, latest, maxRounds, decision, fix);
+    if (!rework && continuedRun(store, project, ticket, runs) === undefined) continue;
     const own = runs.filter((r) => r.ticket === ticket.key && isRunInProgress(r));
     const replaced = own.filter((r) => r.kind === "implement" && r.submitted_at !== undefined);
     // Another run under way (one not yet submitted, or one still starting) waits.
     if (own.some((r) => r.submitted_at === undefined)) continue;
     if (replaced.some((r) => r.terminal === null)) continue;
-    const implementation = runs
-      .filter((r) => r.kind === "implement" && r.ticket === ticket.key)
-      .reduce<Run | undefined>(
-        (best, r) => (best === undefined || r.started_at >= best.started_at ? r : best),
-        undefined,
-      );
+    const implementation = latestImplementationRun(runs.filter((r) => r.ticket === ticket.key));
     const ids = new Set(replaced.map((r) => r.id));
     const node = runNode(store, project, ticket, options, "implement", ids);
     if (!node) continue;
@@ -92,34 +94,37 @@ export function planRework(
     if (capacityFor(store, topology, project, "implement", node.name, ids) !== true) continue;
     const profile = implementation?.profile ?? dispatchProfile(project.workflow, ticket.status);
     if (waitsForAccount(store, project, ticket, "implement", profile, options)) continue;
+    const ended = implementation?.state === "stopped" || implementation?.state === "failed";
     return {
       ticket,
       to: ticket.status,
       node,
       profile,
       replaced,
+      ...(ended ? { continues: implementation } : {}),
     };
   }
   return undefined;
 }
 
 /**
- * Whether the ticket's latest run ended to ask for more sets (§7.12), so a
+ * The ticket's latest run, when it ended to ask for more sets (§7.12), so a
  * new run continues it as a rework run would: same profile, node and
  * worktree. It starts once the ticket's sets allow it, without another
- * sign-off when all it lacked was pre-approved.
+ * sign-off when all it lacked was pre-approved. One dropped during its start
+ * (§7.6) doesn't count as the latest.
  */
-function continuesRequest(
+function continuedRun(
   store: Store,
   project: Project,
   ticket: Ticket,
   runs: readonly Run[],
-): boolean {
+): Run | undefined {
   const latest = latestRun(runs.filter((r) => r.ticket === ticket.key));
   const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
-  return (
-    latest !== undefined && awaitsElevation(latest, ticket, category, requestableSets(store.global))
-  );
+  return latest && awaitsElevation(latest, ticket, category, requestableSets(store.global))
+    ? latest
+    : undefined;
 }
 
 /**
@@ -130,6 +135,9 @@ function continuesRequest(
  * marked since the plan), {@link requireAccount} throws before anything is
  * ended, so the replaced runs stay as they were; so does a set asked for
  * since that needs sign-off (a {@link SignOffError}).
+ *
+ * It is dropped during its start (§7.6) when its ticket is moved or set to
+ * `agent: never`, or the run it continues is cancelled.
  */
 export async function startReworkRun(
   options: StartRunOptions,
@@ -158,7 +166,17 @@ export async function startReworkRun(
         : undefined,
     );
   }
-  return startRun({ ...options, restart: true }, project, {
+  const { to, continues } = candidate;
+  const calledOff = (ticket: Ticket): boolean | string => {
+    if (ticket.status !== to) return true;
+    const from = continues && store.run(continues.id);
+    if (agentsGoOn(ticket, "active", from)) return false;
+    return from?.state === "cancelled"
+      ? `run ${from.id}, which it continues, was cancelled meanwhile`
+      : `${ticket.key} was set to agent: never meanwhile`;
+  };
+  const dropped = (run: Run) => movedAway(store, run, calledOff);
+  return startRun({ ...options, restart: true, dropped }, project, {
     ...candidate,
     ...(routing !== undefined ? { routing } : {}),
   });

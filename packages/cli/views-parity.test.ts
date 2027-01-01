@@ -25,8 +25,7 @@ const FORMS: Readonly<Record<string, readonly string[]>> = {
 type Code = readonly [file: string, text: string];
 interface Counterpart {
   web: Code;
-  /** Or the issue that brings the mods' half. */
-  mods: Code | { pending: string };
+  mods: Code;
 }
 
 const scheduleEditor: Counterpart = {
@@ -49,9 +48,6 @@ const elevation: Counterpart = {
   web: ["elevation.tsx", "post(elevationPath(ticket, action), { sets })"],
   mods: ["board-inbox/main.js", '"POST", elevationPath(key, action), { sets }'],
 };
-
-/** The mods' half of the chat (§9.3), until the issue puts its code here. */
-const CHAT_MODS = { pending: "#216" };
 
 const syncAction: Counterpart = {
   web: ["sync.tsx", "post(syncPath(project, action))"],
@@ -100,11 +96,26 @@ const COUNTERPARTS: Readonly<Record<string, Counterpart>> = {
     web: ["draft.tsx", 'send("DELETE", draftApiPath(stored.id))'],
     mods: ["board-ticket/draft-panel.js", '"DELETE", draftPath(this.id)'],
   },
-  chat: { web: ["chat.tsx", "sendRequest(chat, text)"], mods: CHAT_MODS },
-  "chat list": { web: ["chat.tsx", "}>(chatsPath(project), revision,"], mods: CHAT_MODS },
-  "chat end": { web: ["chat.tsx", "setQuestion(endQuestion(chat))"], mods: CHAT_MODS },
-  "chat rename": { web: ["chat.tsx", "rename(renameRequest(chat, title))"], mods: CHAT_MODS },
-  "chat delete": { web: ["chat.tsx", "setQuestion(deleteQuestion(chat))"], mods: CHAT_MODS },
+  chat: {
+    web: ["chat.tsx", "sendRequest(chat, text)"],
+    mods: ["board-view/chat-panel.js", "sendRequest(chat, text)"],
+  },
+  "chat list": {
+    web: ["chat.tsx", "}>(chatsPath(project), revision,"],
+    mods: ["board-view/chat-panel.js", "client.resource(slug === null ? null : chatsPath(slug)"],
+  },
+  "chat end": {
+    web: ["chat.tsx", "setQuestion(endQuestion(chat))"],
+    mods: ["board-view/chat-panel.js", "this.ask(endQuestion(chat)"],
+  },
+  "chat rename": {
+    web: ["chat.tsx", "rename(renameRequest(chat, title))"],
+    mods: ["board-view/chat-panel.js", "renameRequest(this.renaming, title)"],
+  },
+  "chat delete": {
+    web: ["chat.tsx", "setQuestion(deleteQuestion(chat))"],
+    mods: ["board-view/chat-panel.js", "this.ask(deleteQuestion(chat)"],
+  },
   "schedule list": scheduleList,
   "schedule show": scheduleList,
   "schedule new": scheduleEditor,
@@ -277,12 +288,8 @@ describe("every CLI command in the views", () => {
   });
 
   for (const [command, { web, mods }] of Object.entries(COUNTERPARTS)) {
-    const pending = "pending" in mods;
-    const who = pending
-      ? `the web board does it, the mods with ${mods.pending}`
-      : "both views do it";
-    test(`board ${command}: ${who}`, async () => {
-      const halves = [[WEB, web] as const, ...(pending ? [] : [[MODS, mods] as const])];
+    test(`board ${command}: both views do it`, async () => {
+      const halves = [[WEB, web] as const, [MODS, mods] as const];
       for (const [dir, [file, text]] of halves) {
         const code = await readFile(join(ROOT, dir, file), "utf8");
         // However the formatter broke the line.

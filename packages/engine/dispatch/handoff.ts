@@ -15,6 +15,7 @@ import {
   ACCEPTANCE_WAIT,
   type AccountMark,
   accountPool,
+  agentsGoOn,
   awaitsAcceptance,
   type DetectedLimit,
   detectLimit,
@@ -162,6 +163,12 @@ export async function checkLimit(
  * started before the ticket entered its review state again is not resumed
  * at its old commit. A chat run's goes once its chat is ended (§9.3).
  *
+ * An implementation run's hand-off waits only while agents go on with its
+ * ticket ({@link agentsGoOn}): not while it is `agent: never`, which a take
+ * over sets too. One dropped during its own start, as the ticket moved or was
+ * set so (§7.6), leaves the run waiting as before that start, so the work
+ * goes on when the ticket is moved back.
+ *
  * With `by`, the run taking over, whose start is under way: whether it may
  * still go on, by the same rules, as if that run weren't there yet.
  */
@@ -174,8 +181,14 @@ export function waitsForHandoff(
   if (run.state !== "stopped" || run.limit === undefined) return false;
   // Refused for its sets (§7.12): the run is the person's to restart or cancel.
   if (run.handoff_refused !== undefined) return false;
-  if (run.handed_off_to !== undefined && run.handed_off_to !== by?.id) return false;
-  const others = store.runs().filter((r) => r.id !== by?.id);
+  // An implementation run's hand-off dropped during its start did no work: another is due.
+  const counts = (r: Run) => r.id !== by?.id && !(run.kind === "implement" && r.dropped === true);
+  const to = run.handed_off_to;
+  if (to !== undefined && to !== by?.id) {
+    const taker = store.run(to);
+    if (taker === undefined || counts(taker)) return false;
+  }
+  const others = store.runs().filter(counts);
   // A run that took over is written before the link back to it: if the engine
   // stopped between the two, `handed_off_to` is missing, but it isn't due again.
   if (others.some((r) => r.handed_off_from === run.id)) return false;
@@ -190,7 +203,7 @@ export function waitsForHandoff(
   if (run.kind === "implement") {
     if (latestImplementationRun(runs)?.id !== run.id) return false;
     const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
-    return category === "active" && !reworkAsked(store, project, ticket, runs);
+    return agentsGoOn(ticket, category, run) && !reworkAsked(store, project, ticket, runs);
   }
   if (reviewProfile(project.workflow, ticket.status) === undefined) return false;
   if (Date.parse(run.started_at) < Date.parse(reviewSince(store, project, ticket))) return false;

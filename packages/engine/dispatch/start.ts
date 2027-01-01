@@ -292,12 +292,13 @@ export async function whileDue<T>(
  * Why a run that is starting is dropped: its ticket is gone or `left` the
  * state the run is for, moved by the person while the start was under way.
  * A ticket the run itself moved by submitting (an agent can be that quick)
- * hasn't left: its submission is on the run before the ticket moves.
+ * hasn't left: its submission is on the run before the ticket moves. `left`
+ * may give another reason than a move to drop the run for.
  */
 export function movedAway(
   store: Store,
   run: Run,
-  left: (ticket: Ticket) => boolean,
+  left: (ticket: Ticket) => boolean | string,
 ): string | undefined {
   const latest = store.run(run.id) ?? run;
   if (latest.submitted_at !== undefined) return undefined;
@@ -305,7 +306,9 @@ export function movedAway(
   const ticket = store.ticket(run.project, run.ticket as string);
   // Deleted: a file that is only invalid for now keeps its last valid version (§5.6).
   if (ticket === undefined) return `${run.ticket} no longer exists`;
-  return left(ticket) ? `${ticket.key} was moved to ${ticket.status} meanwhile` : undefined;
+  const why = left(ticket);
+  if (why === true) return `${ticket.key} was moved to ${ticket.status} meanwhile`;
+  return why === false ? undefined : why;
 }
 
 /**

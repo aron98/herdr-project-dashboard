@@ -514,7 +514,19 @@ first, with their titles and whether one is open, and **New chat**.
   `accounts_exhausted`, a node that can't take it) is shown with its
   reason.
 - It follows the change feed (`kind: "chat"`, §13.1) and reads only the
-  messages it doesn't have.
+  messages it doesn't have. A read that fails is tried again every 15
+  seconds.
+- A long chat shows its latest 300 messages, with **Show earlier** above
+  them, which goes back through the others, and **Show later** below them
+  on the way back: never more at once, since the app interrupts a draw that
+  takes too long.
+- It stays on the chat it shows, also when that chat ends or another opens,
+  and keeps what is typed and not sent per chat, while the tab is open.
+  Opened from the palette ("Board: chat"), without a project, it asks for
+  one first.
+- **Go to agent** works when the app shows the run's terminal; otherwise it
+  says so and names `board nodes connect` and the web board, since a chat
+  run has no ticket for `board attach` (§7.10).
 
 #### Schedules
 
@@ -608,7 +620,7 @@ problems show under the fields. The new project's board opens.
 
 The mods register palette entries ("Board: open project…", "Board: inbox",
 "Board: new ticket", "Board: new from prompt", "Board: new project",
-"Board: schedules", "Board: settings"). Default keys are suggested in
+"Board: schedules", "Board: chat", "Board: settings"). Default keys are suggested in
 a `keys.json` that ships with the mods. The installer merges it and asks
 before taking a key the person already uses. The suggested keys use `cmd-`;
 on systems other than macOS the installer binds them with `ctrl-`.
@@ -2924,10 +2936,24 @@ sequenceDiagram
   starting, of any kind of start (a new ticket, a rework run, a restart, a
   review run): the engine looks again after every step up to the launch of
   the agent, so none is started, and one launched in that very moment is
-  killed. A hand-off has its own rule (§7.11). A run cancelled so is marked
+  killed. A rework run (§8.3), or one that continues a run after a request
+  for permission sets (§7.12), is also dropped when its ticket is set to
+  `agent: never` during its start, or when the stopped or failed run whose
+  work it goes on with is cancelled. A hand-off has its own rule (§7.11). A run cancelled so is marked
   `dropped` and doesn't count as its round's rework run (§8.3), and neither
   does a run it was to replace (the person's restart of a stopped rework
-  run): a ticket moved back gets one. Once the ticket moved, a
+  run): a ticket moved back gets one, unless the person cancelled the
+  stopped run since, or that run stopped at a usage limit, whose hand-off is
+  then due instead, also while it waits (§7.11). A run that ended to ask for permission
+  sets is not replaced so: its request stands, or the person refused or
+  cancelled it. Nor is a dropped run ever the ticket's latest run
+  while there is another: the run before it still stands, with the actions
+  and the inbox item its state offers (§7.8, §11), its waiting hand-off
+  (§7.11) or its request for permission sets (§7.12). A run under way that
+  the person restarted was ended for the dropped one: it is left `stopped`,
+  not `cancelled`. Once the ticket is moved back, a first run stays with the
+  person, who can restart it, while for a round's rework run a new one
+  starts by itself (§8.3). Once the ticket moved, a
   failure of the checkout, the template or `hc run` makes the run `failed`
   with the reason in its `error`; the ticket stays in its `active` state and
   the inbox shows `agent_stopped` (§7.8). So does an `omac` run whose node
@@ -3034,7 +3060,8 @@ Profiles can point to their own template (§12.3).
   other kinds don't count; on a tie in start time, the one with the greater
   id, the same run for the engine, the views and `board run`):
   - **restart**: a run still under way is ended (its terminal killed, the run
-    `cancelled`, or `stopped` if the restart is refused only then, §7.12);
+    `cancelled`, or `stopped` if the restart is refused only then, §7.12, or
+    the new run is dropped as the ticket moved, §7.6);
     a stopped run's agent, which still rests in the worktree,
     is killed; then a new run starts for the ticket on the same node, in the
     same worktree, with the profile of the ticket's state. The ticket must
@@ -3362,7 +3389,9 @@ engine's `t7`). If that terminal is among the app's agents (`agents()`),
 they use the native path (D66). "Go to agent" is offered on the inbox's
 `agent_blocked` items, on a double-click of a card with a run in progress,
 and on the ticket dialog's Runs tab, which also peeks at a terminal the app
-shows (`terminal.peek`).
+shows (`terminal.peek`). A planning or chat run has no ticket, so `board
+attach <KEY>` can't reach it: for one the app doesn't show, the mods say so
+and name `board nodes connect` and the web board instead (D151).
 
 **Security:**
 - Attaching is a **human-only** action: run tokens can never attach, because
@@ -3641,7 +3670,8 @@ notices when an agent says its account is out.
 **Hand-off.** A run that hit a limit before it submitted is handed off at
 once, without the stop grace:
 1. Its agent is killed and the run ends as `stopped`, recording the `limit`
-   (account, reason, reset time). It raises no `agent_stopped` item.
+   (account, reason, reset time). It raises no `agent_stopped` item, unless
+   its ticket is `agent: never` (below).
 2. A new run of the same kind starts for the ticket, on the same node, with
    the same profile, routed again (the marked account is now skipped): an
    implementation run in the same worktree and branch, a review run in the
@@ -3696,8 +3726,22 @@ once, without the stop grace:
    hand-off or this one is starting. The engine checks that it still waits
    right before its start and after every step of it, up to the launch of its
    agent: one dropped before its start leaves no new run, one dropped during
-   it ends the new run as `cancelled`, and no agent works on. A take over
-   during the start is refused, as for any run still starting (§13.3).
+   it ends the new run as `cancelled`, and no agent works on. They drop it
+   with a cancel of the stopped run, a take over, or, for an implementation
+   run, by setting the ticket to `agent: never` or moving it. Once the new
+   run is recorded, a take over is refused until its agent works, as for any
+   run still starting (§13.3); a cancel of the stopped run and
+   `agent: never` still drop the hand-off then.
+
+   An implementation run's hand-off waits only while its ticket is in an
+   `active` state and isn't `agent: never`, which a take over sets too. So
+   one dropped because the ticket was moved or set so, before its start or
+   during it, waits again once agents may go on with the ticket: the next
+   start is a new run, which `handed_off_to` then names. It doesn't after a
+   cancel of the stopped run, nor while the ticket is `agent: never`, also
+   when the person moves it to an `active` state to work on it themselves;
+   the stopped run then has its `agent_stopped` item there, as no hand-off
+   stands for it.
 
    A dropped hand-off stays dropped when its ticket comes back for new work:
    a rework or fix run asked for since the stopped run started (§8.3–§8.5)
@@ -4153,7 +4197,12 @@ doesn't end the run when all are granted to it; one from a run that has
 submitted, has ended or is still starting is a 409 (`already_submitted`,
 `run_over`, `run_starting`); one for a pre-approved set
 it lacks ends the run the same way and a new run starts with it without
-sign-off. A planning, review or chat run can't ask (403 `run_token_refused`).
+sign-off. When that new run is dropped during its start because the ticket
+was moved or set to `agent: never` (§7.6), the request stands again once
+agents may go on with the ticket, unless the person cancelled the stopped
+run: another run starts, and for a set that needs sign-off the person is asked
+again, as the approval went with the dropped run. A planning, review or chat
+run can't ask (403 `run_token_refused`).
 
 **Placement.** A set's `requires` adds to the run's requirements (§7.3) as
 soon as the ticket asks for the set, approved or not, so the ticket waits
@@ -5572,7 +5621,7 @@ cause is resolved:
 | `review_exhausted` | The same, when the latest review rejected and no rounds are left | The ticket stays in that state |
 | `triage` | A ticket in any other state whose `on_enter` has `notify` (D32), or that waits for the person to accept an outsider's text (`from_outside`, §14.7), in any state that isn't `done` or `cancelled` | The ticket stays in that state, or waits |
 | `agent_blocked` | A run in state `blocked`, also a planning run | The run is blocked |
-| `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it, until that hand-off is refused (`handoff_refused`, §7.12); never a chat run, whose chat shows how it ended (§9.3) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
+| `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it, until that hand-off is refused (`handoff_refused`, §7.12) or, for an implementation run, while the ticket is `agent: never`; never a chat run, whose chat shows how it ended (§9.3) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |
 | `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a project or ticket (`project: null`), giving the earliest reset (`until`) and what waits (`waiting`: each one's project, ticket and title, run kind, whether it waits for a hand-off and of which run, its reset and since when) | Something waits for an account |

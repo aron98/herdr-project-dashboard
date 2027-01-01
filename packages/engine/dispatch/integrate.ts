@@ -18,7 +18,15 @@
  * doesn't integrate leaves the ticket in human review with an inbox item
  * `integration_failed` instead of closing it (§8.5).
  */
-import type { InboxNotice, IntegrateMode, Project, Run, Ticket, Workflow } from "@herdr-board/core";
+import {
+  type InboxNotice,
+  type IntegrateMode,
+  latestImplementationRun,
+  type Project,
+  type Run,
+  type Ticket,
+  type Workflow,
+} from "@herdr-board/core";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
 import { integrationOf, pushesBase } from "../forge/integration.ts";
 import { integratePullRequest } from "../forge/pull-requests.ts";
@@ -105,19 +113,11 @@ export function integrationPlan(
 ): IntegrationPlan | undefined {
   const mode = integrationOf(project, store.global).effective;
   if (mode === "none") return undefined;
-  const latest = store
-    .runs()
-    .filter(
-      (r) =>
-        r.kind === "implement" &&
-        r.project === project.slug &&
-        r.ticket === ticket.key &&
-        r.branch !== null,
-    )
-    .reduce<Run | undefined>(
-      (best, r) => (best === undefined || r.started_at >= best.started_at ? r : best),
-      undefined,
-    );
+  const latest = latestImplementationRun(
+    store
+      .runs()
+      .filter((r) => r.project === project.slug && r.ticket === ticket.key && r.branch !== null),
+  );
   if (latest === undefined) return undefined;
   return { mode, node: latest.node, run: latest };
 }

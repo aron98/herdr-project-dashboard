@@ -171,6 +171,10 @@ async function syncLink(argv: readonly string[], context: CliContext): Promise<n
         throw new CliError(`not linked: ${confirmationWhy(asked)}; pass --yes to agree`);
       }
       confirm = [...new Set([...confirm, ...(settings as string[])])];
+      // The very link that was asked about, whatever the project's own repository is by now.
+      const { repo, people: named } = asked.details ?? {};
+      if (typeof repo === "string") body.repo = repo;
+      if (Array.isArray(named)) body.people = named;
     }
   }
 }

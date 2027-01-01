@@ -16,6 +16,7 @@ import {
   extractAcceptanceCriteria,
   grantedPermissions,
   isRunInProgress,
+  latestImplementationRun,
   latestReview,
   type Project,
   type Review,
@@ -194,10 +195,7 @@ function implementations(store: Store, project: Project, ticket: Ticket): Run[] 
 }
 
 function latestImplementation(store: Store, project: Project, ticket: Ticket): Run | undefined {
-  return implementations(store, project, ticket).reduce<Run | undefined>(
-    (best, r) => (best === undefined || r.started_at >= best.started_at ? r : best),
-    undefined,
-  );
+  return latestImplementationRun(implementations(store, project, ticket));
 }
 
 /**

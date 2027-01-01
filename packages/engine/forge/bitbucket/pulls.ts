@@ -87,6 +87,8 @@ export class BitbucketPulls implements ForgePulls {
   private readonly path: string;
   /** The token's account, as Bitbucket's latest answer named it. */
   private account: string | undefined;
+  /** The pull requests' addresses, as Bitbucket's latest answers gave them. */
+  private readonly urls = new Map<number, string>();
 
   constructor(
     private readonly call: Call,
@@ -210,14 +212,19 @@ export class BitbucketPulls implements ForgePulls {
    * another diff. The findings come before the body, so a review cut short
    * goes on where it stopped. A finding whose place Bitbucket refuses is
    * posted without it. Its address is that of the comment with its body.
+   * Without `comments` nothing depends on the head, so it isn't read.
    */
   async review(number: number, review: PullReview, key: string): Promise<string | undefined> {
-    const { head, url } = await this.get(number);
-    if (review.comments !== undefined && head !== review.commit) {
-      throw new ForgeError(`the pull request's head is ${head}, not ${review.commit}`, 422);
+    if (review.comments !== undefined) {
+      const { head } = await this.get(number);
+      if (head !== review.commit) {
+        throw new ForgeError(`the pull request's head is ${head}, not ${review.commit}`, 422);
+      }
     }
     const address = (id: number | undefined) =>
-      id === undefined ? undefined : `${url}/overview?commentId=${id}`;
+      id === undefined
+        ? undefined
+        : `${this.urls.get(number) ?? this.urlOf(number)}/overview?commentId=${id}`;
     const comments = review.comments ?? [];
     const posted = await this.posted(number);
     if (posted.has(key)) return address(posted.get(key));
@@ -592,6 +599,8 @@ export class BitbucketPulls implements ForgePulls {
     const ended = typeof raw.closedDate === "number" ? new Date(raw.closedDate) : undefined;
     const at = ended !== undefined && !Number.isNaN(ended.getTime()) ? ended.toISOString() : null;
     const self = isObject(raw.links) ? objects(raw.links.self)[0]?.href : undefined;
+    const url = typeof self === "string" && /^https?:\/\//.test(self) ? self : this.urlOf(id);
+    this.urls.set(id, url);
     const base = typeof to.id === "string" ? to.id.replace(/^refs\/heads\//, "") : undefined;
     return {
       version,
@@ -599,10 +608,7 @@ export class BitbucketPulls implements ForgePulls {
       pull: {
         number: id,
         id: String(id),
-        url:
-          typeof self === "string" && /^https?:\/\//.test(self)
-            ? self
-            : `${this.repo.url}/${this.path}/pull-requests/${id}`,
+        url,
         state: known,
         draft: raw.draft === true,
         merged_at: known === "merged" ? at : null,
@@ -615,6 +621,11 @@ export class BitbucketPulls implements ForgePulls {
           : {}),
       },
     };
+  }
+
+  /** A pull request's address where no answer gave one. */
+  private urlOf(number: number): string {
+    return `${this.repo.url}/${this.path}/pull-requests/${number}`;
   }
 
   private get api_(): string {
