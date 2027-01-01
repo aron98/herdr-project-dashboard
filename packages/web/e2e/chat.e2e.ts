@@ -238,7 +238,7 @@ test("a new chat refused once the open one was ended says both", async ({ page, 
   await button(page, "New chat").click();
   await button(page, "End it and start a new one").click();
   await expect(page.getByTestId("chat-outcome")).toHaveText(
-    "Ended “Open talk”. Couldn't open a chat: no node has room.",
+    "Ended “Open talk”. Couldn't open a chat: No node has room.",
   );
   await expect(status(page)).toHaveText("You ended this chat.");
   expect(await isOpen(request, slug, now)).toBe(false);
