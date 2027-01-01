@@ -18,6 +18,12 @@
  * - `POST /pr` `{ project, key, record, fixes? }`: stores the ticket's pull
  *   request as the engine last saw it (`runtime/prs.json`, §8.5) and
  *   `fixes` fix requests from it (failing checks named by `fixes`).
+ * - `POST /repo` `{ name, issues? }`: a repository of the person's on the
+ *   fake GitHub, with these issues.
+ * - `POST /issue` `{ name, number, title?, body?, addLabels? }`: the person
+ *   changes an issue there.
+ * - `POST /sync-pass` `{ project, down? }`: a pass of the project's issue
+ *   sync that polls (§14.6), GitHub failing for its repository while `down`.
  */
 import {
   type DraftTicket,
@@ -29,9 +35,26 @@ import {
   type RunKind,
   type RunState,
 } from "@herdr-board/core";
+import type { FakeGitHub } from "../../../test/fake-github/github.ts";
+import type { IssueEdit, IssueSeed } from "../../../test/fake-github/issues.ts";
 import type { Store } from "../../engine/index.ts";
+import type { SyncService } from "../../engine/sync/service.ts";
 
-export function seedHandler(store: Store): (request: Request) => Promise<Response> {
+/** Whose repositories the fake GitHub has: the person, in `[sync] people` by default. */
+export const SYNC_OWNER = "octo";
+
+/** The issue sync and what it syncs with. */
+interface SyncParts {
+  github: FakeGitHub;
+  sync: SyncService;
+  /** Repositories (by name) GitHub fails for. */
+  down: Set<string>;
+}
+
+export function seedHandler(
+  store: Store,
+  parts: SyncParts,
+): (request: Request) => Promise<Response> {
   return async (request) => {
     try {
       const url = new URL(request.url);
@@ -48,11 +71,41 @@ export function seedHandler(store: Store): (request: Request) => Promise<Respons
       if (request.method === "POST" && url.pathname === "/draft") {
         return Response.json(await seedDraft(store, body as unknown as DraftSeed));
       }
+      if (request.method === "POST" && url.pathname === "/repo") {
+        return Response.json(seedRepo(parts, body as unknown as RepoSeed));
+      }
+      if (request.method === "POST" && url.pathname === "/issue") {
+        const { name, number, ...change } = body as unknown as IssueEdit & {
+          name: string;
+          number: number;
+        };
+        const repo = parts.github.knownRepo(`${SYNC_OWNER}/${name}`);
+        parts.github.issues.edit(repo, number, SYNC_OWNER, change);
+        return Response.json({});
+      }
+      if (request.method === "POST" && url.pathname === "/sync-pass") {
+        const { project, down } = body as unknown as { project: string; down?: boolean };
+        if (down === true) parts.down.add(project);
+        else parts.down.delete(project);
+        await parts.sync.pass(project, { poll: true });
+        return Response.json({});
+      }
       return new Response("not found", { status: 404 });
     } catch (error) {
       return new Response(String(error), { status: 500 });
     }
   };
+}
+
+interface RepoSeed {
+  name: string;
+  issues?: IssueSeed[];
+}
+
+function seedRepo({ github }: SyncParts, seed: RepoSeed): { issues: number[] } {
+  const fullName = `${SYNC_OWNER}/${seed.name}`;
+  github.repo(fullName);
+  return { issues: (seed.issues ?? []).map((issue) => github.issue(fullName, issue).number) };
 }
 
 interface PrSeed {

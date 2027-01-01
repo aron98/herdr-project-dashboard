@@ -83,6 +83,12 @@ describe("links", () => {
     expect(openPath(item({ kind: "triage" }))).toBe("/tickets/DASH-41");
   });
 
+  test("a failed sync opens its project's Issue sync (§3.1)", () => {
+    expect(openPath(item({ kind: "sync_failed", ticket: null }))).toBe(
+      "/projects/dash/settings#sync",
+    );
+  });
+
   test("a draft opens its page; a planning run its project's inbox", () => {
     expect(openPath(item({ kind: "draft", ticket: null, draft: "d1" }))).toBe("/drafts/d1");
     expect(openPath(item({ kind: "agent_blocked", ticket: null, run: "r9" }))).toBe(

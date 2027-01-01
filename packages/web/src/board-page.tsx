@@ -17,6 +17,7 @@ import {
   type BoardView,
   badges,
   boardView,
+  cardIssueBadge,
   collapsedKey,
   GLYPHS,
   type LaneView,
@@ -756,26 +757,36 @@ function CardFace({ card, now }: { card: Card; now: Date }) {
 }
 
 /**
- * The card's pull request badge (§3.1 Level 2): a link that opens the pull
- * request in a new tab, outside the card's own link, and that starts no drag.
+ * The card's pull request and issue badges (§3.1 Level 2): links that open
+ * them in a new tab, outside the card's own link, and that start no drag.
  */
-function PrLink({ card }: { card: Card }) {
-  const pr = prBadge(card);
-  if (pr === null) return null;
+function CardLinks({ card }: { card: Card }) {
+  const links = [
+    { id: "pr", badge: prBadge(card) },
+    { id: "issue", badge: cardIssueBadge(card) },
+  ];
+  if (links.every(({ badge }) => badge === null)) return null;
   return (
-    <span class="card-pr">
-      <a
-        class={`badge card-pr-link tone-${pr.tone}`}
-        href={pr.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        title={pr.tip}
-        draggable={false}
-        data-testid={`pr-${card.key}`}
-        onPointerDown={(event) => event.stopPropagation()}
-      >
-        {pr.text}
-      </a>
+    <span class="card-links">
+      {links.map(
+        ({ id, badge }) =>
+          badge !== null && (
+            <a
+              key={id}
+              class={`badge card-badge-link tone-${badge.tone}`}
+              href={badge.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={badge.tip}
+              aria-label={id === "issue" ? `Issue ${badge.text}` : undefined}
+              draggable={false}
+              data-testid={`${id}-${card.key}`}
+              onPointerDown={(event) => event.stopPropagation()}
+            >
+              {badge.text}
+            </a>
+          ),
+      )}
     </span>
   );
 }
@@ -823,7 +834,7 @@ function CardItem({
       <a class="card-link" href={ticketPath(card.key)} draggable={false}>
         <CardFace card={card} now={now} />
       </a>
-      <PrLink card={card} />
+      <CardLinks card={card} />
       <button
         type="button"
         class="card-menu-button"

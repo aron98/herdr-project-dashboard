@@ -47,6 +47,7 @@ function card(key: string, overrides: Partial<Card> = {}): Card {
     run: null,
     node_warning: null,
     pr: null,
+    issue: null,
     ...overrides,
   };
 }
