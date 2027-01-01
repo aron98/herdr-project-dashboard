@@ -20,6 +20,7 @@ import {
 } from "@herdr-board/engine";
 import { specInboxGlyphs } from "../../test/docs/inbox-glyphs.test-helpers.ts";
 import { FakeRuntime } from "../../test/fake-runtime/runtime.ts";
+import { goToAgent } from "../shared/board-agent.js";
 import { BoardClient, type ClientIo } from "../shared/board-client.js";
 import { type InboxEntry, inboxToastHook, subject, type Toast } from "../shared/board-toasts.js";
 import {
@@ -570,9 +571,17 @@ describe("go to agent", () => {
       address: "homelab/t3",
       command: { name: "agent.focus", args: { terminal: "homelab/t3" } },
     });
-    expect(agentRouteWithoutTicket("r_plan", { ...app, agents: [] })).toEqual({
+    // The ways out are named, in the same words as in the chat (§7.10).
+    const unshown = agentRouteWithoutTicket("r_plan", { ...app, agents: [] });
+    expect(unshown).toEqual(
+      goToAgent(
+        { id: "r_plan", ticket: null, terminal: "homelab/t3", state: "blocked" },
+        { ...app, agents: [] },
+      ),
+    );
+    expect(unshown).toMatchObject({
       kind: "none",
-      reason: "This app doesn't show the run's terminal.",
+      reason: expect.stringMatching(/`board nodes connect`.*web board/),
     });
     expect(agentRouteWithoutTicket("r_other", app).kind).toBe("none");
   });

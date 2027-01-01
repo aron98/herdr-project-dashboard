@@ -32,6 +32,10 @@ export const PROJECT_LABEL = "board.project";
 export const CONNECT_HINT =
   "This app doesn't show the worker's agents: run `board nodes connect` to reach them natively.";
 
+/** Said of a planning or chat run the app doesn't show: `board attach` takes a ticket's key, and it has none. */
+export const NOT_SHOWN_WITHOUT_TICKET =
+  "This app doesn't show the run's terminal: run `board nodes connect` to reach the workers' agents here, or open it in the web board.";
+
 /**
  * A terminal as `terminals()` reports it: its address and labels.
  *
@@ -114,12 +118,7 @@ export function goToAgent(run, app) {
     };
   }
   if (run.ticket === null) {
-    // `board attach` takes a ticket's key: a planning or chat run has none.
-    return {
-      kind: "none",
-      reason:
-        "This app doesn't show the run's terminal: run `board nodes connect` to reach the workers' agents here, or open it in the web board.",
-    };
+    return { kind: "none", reason: NOT_SHOWN_WITHOUT_TICKET };
   }
   return {
     kind: "attach",

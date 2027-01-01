@@ -6,7 +6,7 @@
  */
 
 import { earliestReset, exhaustedReason, waitLines } from "./lib/account-views.js";
-import { nativeAddress } from "./lib/board-agent.js";
+import { NOT_SHOWN_WITHOUT_TICKET, nativeAddress } from "./lib/board-agent.js";
 import { ticketTab } from "./lib/board-toasts.js";
 import { endQuestion } from "./lib/chat-views.js";
 import { DISMISSIBLE_INBOX_KINDS } from "./lib/contract.js";
@@ -125,7 +125,7 @@ export function canGoToAgent(item) {
 export function agentRouteWithoutTicket(run, app) {
   const address = nativeAddress({ id: run, terminal: null }, app);
   if (address === null) {
-    return { kind: "none", reason: "This app doesn't show the run's terminal." };
+    return { kind: "none", reason: NOT_SHOWN_WITHOUT_TICKET };
   }
   return { kind: "native", address, command: { name: "agent.focus", args: { terminal: address } } };
 }
