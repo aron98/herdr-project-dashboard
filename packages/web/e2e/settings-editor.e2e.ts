@@ -362,9 +362,10 @@ test.describe("project settings", () => {
     const statuses = writeStatuses(page, `/v1/projects/${slug}`);
     await openProjectSettings(page, slug);
     await input(page, "review.max_rounds").fill("5");
-    await review(page);
+    const sheet = await review(page);
+    // A change that came before the review would be a conflict at once, without a sheet.
+    await expect(sheet).toContainText("review.max_rounds: not set → 5");
     await patchProject(request, slug, { review: { max_rounds: 7 } });
-    const sheet = page.getByRole("dialog");
     await sheet.getByRole("button", { name: "Save", exact: true }).click();
     const conflict = page.getByTestId("conflict");
     await expect(conflict).toContainText("review.max_rounds: now 7; yours 5");

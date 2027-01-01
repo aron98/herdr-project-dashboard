@@ -539,6 +539,25 @@ describe("a review", () => {
     expect(texts()).toHaveLength(1);
   });
 
+  test("without findings to place doesn't read the pull request, and keeps its address", async () => {
+    await open();
+    const plain = { commit: HEAD, body: "Approved", event: "COMMENT" as const };
+    const reads = () =>
+      bitbucket.requests.filter((r) => r.method === "GET" && /pull-requests\/1$/.test(r.path));
+    const it = pulls();
+    const before = reads().length;
+    const unread = await it.review(1, plain, "DASH-1 approve 1");
+    expect(reads().length).toBe(before);
+    expect(unread).toEndWith(
+      `/pull-requests/1/overview?commentId=${bitbucket.pull().comments.at(-1)?.id}`,
+    );
+    // Once read, its address is the one Bitbucket gives.
+    const { url } = await it.get(1);
+    const known = await it.review(1, plain, "DASH-1 review 1");
+    expect(reads().length).toBe(before + 1);
+    expect(known).toBe(`${url}/overview?commentId=${bitbucket.pull().comments.at(-1)?.id}`);
+  });
+
   test("a place Bitbucket refuses goes in the text; a failure isn't a refusal", async () => {
     await open();
     let status = 400;

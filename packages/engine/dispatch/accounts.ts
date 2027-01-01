@@ -236,9 +236,11 @@ export function handoffNote(from: Run): string {
  * as the new run is written, so it is never started twice.
  */
 export async function linkHandoff(store: Store, from: Run, to: Run): Promise<void> {
-  await store.updateRun(from.id, (current) =>
-    current.handed_off_to !== undefined ? undefined : { ...current, handed_off_to: to.id },
-  );
+  await store.updateRun(from.id, (current) => {
+    const earlier = current.handed_off_to;
+    if (earlier !== undefined && store.run(earlier)?.dropped !== true) return undefined;
+    return { ...current, handed_off_to: to.id };
+  });
 }
 
 /**

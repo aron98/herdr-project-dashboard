@@ -4,6 +4,7 @@
  * that starts is elevated to, and when a run that ended to ask for more goes
  * on.
  */
+import { agentsGoOn } from "../dispatch/going-on.ts";
 import type { GlobalConfig, ProjectConfig } from "../model/config.ts";
 import type { Grant } from "../model/grants.ts";
 import {
@@ -205,13 +206,13 @@ export function elevationRefusal(
  */
 export function awaitsElevation(
   run: Pick<Run, "kind" | "state" | "elevation_requested">,
-  ticket: Asking & { agent?: string | null | undefined },
+  ticket: Asking & Parameters<typeof agentsGoOn>[0],
   category: StateCategory | undefined,
   defined: readonly string[],
 ): boolean {
   if (run.kind !== "implement" || run.state !== "stopped") return false;
   if (run.elevation_requested === undefined) return false;
-  if (category !== "active" || ticket.agent === "never") return false;
+  if (!agentsGoOn(ticket, category, run)) return false;
   const asks = permissionRequests(ticket).map((r) => r.set);
   if (asks.some((set) => !defined.includes(set))) return false;
   return run.elevation_requested.sets.some((set) => asks.includes(set));

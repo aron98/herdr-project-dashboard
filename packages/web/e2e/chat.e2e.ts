@@ -221,6 +221,29 @@ test("New chat offers to go to the open chat, or to end it first", async ({ page
   expect(await isOpen(request, slug, now)).toBe(false);
 });
 
+test("New chat waits for the chats, so that it asks about the open one", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  await openChat(request, slug, "Open talk");
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(`**/v1/projects/${slug}/chats`, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await signIn(page);
+  await quietInbox(page);
+  await open(page, chatPath(slug));
+  await expect(button(page, "New chat")).toBeDisabled();
+  release();
+  await button(page, "New chat").click();
+  await expect(page.getByRole("alertdialog")).toContainText("“Open talk” is open");
+});
+
 test("a new chat refused once the open one was ended says both", async ({ page, request }) => {
   const slug = await createProject(request);
   const now = await openChat(request, slug, "Open talk");

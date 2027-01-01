@@ -200,7 +200,9 @@ function latestOfTicket(
  * A restart that can't go through is refused before anything is ended. What
  * it depends on may still change while the agent is being killed (a set added
  * to the ticket, §7.12), so it is checked again then; refused only now, the
- * run is left `stopped`, for the person to restart, not `cancelled`.
+ * run is left `stopped`, for the person to restart, not `cancelled`. So is
+ * it when the new run is dropped during its start because the ticket moved
+ * (§7.6): moved back, the ticket's run can be restarted again.
  */
 export function restartRun(options: StartRunOptions, run: Run): Promise<StartRunResult> {
   return inTurn(options.store, run, (current) => restartNow(options, current));
@@ -221,12 +223,14 @@ async function restartNow(options: StartRunOptions, run: Run): Promise<StartRunR
   }
   // Nothing is awaited between the check and the start's own (takeElevation).
   const { project, ticket, node, elevation } = checked;
-  return startRun({ ...options, restart: true }, project, {
+  const result = await startRun({ ...options, restart: true }, project, {
     ticket,
     to: ticket.status,
     node,
     ...(elevation !== undefined ? { elevation } : {}),
   });
+  if (result.run.dropped && isRunInProgress(run)) await leaveStopped(options.store, run);
+  return result;
 }
 
 /**
@@ -236,13 +240,18 @@ async function restartNow(options: StartRunOptions, run: Run): Promise<StartRunR
  */
 async function refusedLate(options: ActionOptions, run: Run, error: unknown): Promise<unknown> {
   if (!(error instanceof RunActionError) || error.code === "not_restartable") return error;
-  await options.store.updateRun(run.id, (current) =>
-    current.state === "cancelled" ? { ...current, state: "stopped" } : undefined,
-  );
+  await leaveStopped(options.store, run);
   return new RunActionError(
     error.code,
     `${error.message} (this changed while its agent was being ended: run ${run.id} has stopped)`,
     { ...error.details, ended: true },
+  );
+}
+
+/** Gives a run that a restart ended for nothing back to the person, as `stopped`. */
+async function leaveStopped(store: Store, run: Run): Promise<void> {
+  await store.updateRun(run.id, (current) =>
+    current.state === "cancelled" ? { ...current, state: "stopped" } : undefined,
   );
 }
 
