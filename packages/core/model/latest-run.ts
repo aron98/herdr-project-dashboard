@@ -2,10 +2,10 @@
  * Which of a ticket's runs is its latest (§7.8): the last one started, and
  * on a tie in `started_at` the greater id. A run dropped during its start
  * (§7.6) never had an agent at work, so it doesn't hide the run before it:
- * what that one waits for, or offers the person, still stands. One rule for the inbox, the Runs
- * tab, `board run <KEY>` and the engine's run actions, so they all pick the
- * same run whatever the order they list the runs in. No zod here: the mods
- * bundle it.
+ * what that one waits for, or offers the person, still stands. One rule for
+ * the inbox, the Runs tab, `board run <KEY>` and the engine's run actions, so
+ * they all pick the same run whatever the order they list the runs in. No zod
+ * here: the mods bundle it.
  */
 import type { Run } from "./run.ts";
 

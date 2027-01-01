@@ -15,6 +15,7 @@ import { NEEDS_LABEL_PREFIX, NODE_LABEL_PREFIX, type Ticket } from "../model/tic
 import { withoutOutsideComments } from "../sync/comments.ts";
 import { canTransition, type TransitionContext } from "../workflow/transitions.ts";
 
+export * from "./going-on.ts";
 export * from "./review.ts";
 export * from "./tracking.ts";
 
