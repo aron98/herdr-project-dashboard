@@ -63,6 +63,15 @@ const SMALL = 12;
 const LIST_W = 220;
 /** Narrower than this, in written px, the list stands above the messages. */
 const NARROW = 620;
+/**
+ * The most messages drawn at once: the app interrupts a draw that takes too
+ * long (at some 2,500 messages), and a chat's length has no limit.
+ */
+const DRAWN = 300;
+/** How many Show earlier and Show later go on by; the rest of {@link DRAWN} stays in view. */
+const STEP = 200;
+/** How often a failed read is tried again. */
+export const CHAT_RETRY_MS = 15_000;
 
 /** What the bar says while a request is under way; opening may take a while. */
 const DOING = {
@@ -112,6 +121,8 @@ export class ChatPanel {
     this.followed = null;
     /** @type {ChatTalk | null} The shown chat and its messages; null while the project has none. */
     this.talk = null;
+    /** @type {number | null} How many messages there are up to the last one drawn; null for the latest. */
+    this.end = null;
     /** The read of the shown chat's messages; replaced with the chat, so an older one is dropped. */
     this.reader = { busy: false, again: false };
     /** @type {string | null} Why the messages couldn't be read. */
@@ -133,7 +144,7 @@ export class ChatPanel {
     this.fields = new FormFields({
       edit: (field, text, cx) => this.edit(field, text, cx),
       submit: (cx) => this.rename(cx),
-      leave: () => this.leaveField(),
+      leave: (field) => this.leaveField(field),
     });
     this.fields.add("message", "Write a message (⌘Enter sends it)", 3);
     this.fields.add("title", "The chat's title");
@@ -146,8 +157,9 @@ export class ChatPanel {
     this.scroll.release();
   }
 
-  /** `herdr-app check` has no engine: two chats, and something of everything. */
+  /** `herdr-app check` has no engine: two chats, one of them very long, and something of everything. */
   preview() {
+    const LONG = 5_000;
     const at = "2026-12-01T08:00:00Z";
     const run = {
       id: "r_check",
@@ -166,8 +178,8 @@ export class ChatPanel {
       open: false,
       agent: null,
       runs: [run],
-      last_seq: 5,
-      queued: [5],
+      last_seq: LONG + 6,
+      queued: [LONG + 5],
       ...more,
     });
     this.slug = "check";
@@ -177,13 +189,17 @@ export class ChatPanel {
     this.show(open.id);
     const message = (seq, from, more) => ({ seq, at, from, text: "Check", run: run.id, ...more });
     const messages = [
-      message(1, "person"),
-      message(2, "agent", { text: "**Check**" }),
-      message(3, "engine", { about: { kind: "draft", draft: "check" } }),
-      message(4, "engine", { about: { kind: "blocked" } }),
-      message(5, "person"),
+      ...Array.from({ length: LONG }, (_, i) => message(i + 1, i % 2 === 0 ? "person" : "agent")),
+      message(LONG + 1, "person"),
+      message(LONG + 2, "agent", { text: "**Check**" }),
+      message(LONG + 3, "engine", { about: { kind: "draft", draft: "check" } }),
+      message(LONG + 4, "engine", { about: { kind: "blocked" } }),
+      message(LONG + 5, "person"),
+      message(LONG + 6, "agent"),
     ];
     this.talk = mergeTalk(newTalk("check", open.id), { chat: open, messages }, 0).talk;
+    // Not the last one, so that Show later is drawn too.
+    this.end = messages.length - 1;
     this.renaming = open;
     this.question = startQuestion(newChatRequest("check"), [open], this.place());
     this.menuOpen = true;
@@ -227,6 +243,7 @@ export class ChatPanel {
   /** @param {string | null} id */
   show(id) {
     this.talk = id === null || this.slug === null ? null : newTalk(this.slug, id);
+    this.end = null;
     this.reader = { busy: false, again: false };
     this.unread = null;
     this.question = null;
@@ -281,7 +298,19 @@ export class ChatPanel {
     await this.read();
   }
 
-  /** Reads the shown chat's messages after the last one held. */
+  /** Every {@link CHAT_RETRY_MS}: a read that failed is tried again. */
+  retry(cx) {
+    if ((this.unread === null && this.list.error === null) || this.reader.busy) return;
+    cx.spawn(async (cx) => {
+      await this.reload();
+      cx.notify();
+    });
+  }
+
+  /**
+   * Reads the shown chat's messages after the last one held; once more when
+   * that was asked for meanwhile, also after a failure.
+   */
   async read() {
     const reader = this.reader;
     if (reader.busy) {
@@ -292,29 +321,35 @@ export class ChatPanel {
     try {
       do {
         reader.again = false;
-        const chat = this.chat();
-        // An invalid file's messages can't be read; the status line says so.
-        if (this.talk === null || chat?.problem !== undefined) return;
-        // One that is gone isn't asked for.
-        if (chat === undefined && this.chats() !== undefined) return;
-        let after = lastSeq(this.talk);
-        for (;;) {
-          const answer = /** @type {import("./lib/chat-views.js").ChatDetail} */ (
-            await this.client.get(talkPath(this.talk.id, after))
-          );
-          // Another chat is shown by now.
-          if (reader !== this.reader || this.talk === null) return;
-          const { talk, reread } = mergeTalk(this.talk, answer, after);
-          this.take(talk);
-          if (!reread || after === 0) break;
-          after = 0;
-        }
-        this.unread = null;
-      } while (reader.again);
-    } catch (error) {
-      if (reader === this.reader) this.unread = textOf(error);
+        await this.readOnce(reader);
+      } while (reader.again && reader === this.reader);
     } finally {
       reader.busy = false;
+    }
+  }
+
+  async readOnce(/** @type {ChatPanel["reader"]} */ reader) {
+    try {
+      const chat = this.chat();
+      // An invalid file's messages can't be read; the status line says so.
+      if (this.talk === null || chat?.problem !== undefined) return;
+      // One that is gone isn't asked for.
+      if (chat === undefined && this.chats() !== undefined) return;
+      let after = lastSeq(this.talk);
+      for (;;) {
+        const answer = /** @type {import("./lib/chat-views.js").ChatDetail} */ (
+          await this.client.get(talkPath(this.talk.id, after))
+        );
+        // Another chat is shown by now.
+        if (reader !== this.reader || this.talk === null) return;
+        const { talk, reread } = mergeTalk(this.talk, answer, after);
+        this.take(talk);
+        if (!reread || after === 0) break;
+        after = 0;
+      }
+      this.unread = null;
+    } catch (error) {
+      if (reader === this.reader) this.unread = textOf(error);
     }
   }
 
@@ -326,8 +361,33 @@ export class ChatPanel {
     const first = lastSeq(/** @type {ChatTalk} */ (this.talk)) === 0;
     const more = lastSeq(talk) !== lastSeq(/** @type {ChatTalk} */ (this.talk));
     this.talk = talk;
-    // The element after the last message (`messages`).
-    if (more && (first || atEnd)) scroll.scroll_to_item(talk.messages.length);
+    if (more && this.end === null && (first || atEnd)) this.toEnd();
+  }
+
+  /** Which of the messages are drawn: from `from`, up to but without `to`. */
+  drawn() {
+    const count = this.talk?.messages.length ?? 0;
+    const to = Math.min(this.end ?? count, count);
+    return { from: Math.max(0, to - DRAWN), to, count };
+  }
+
+  /** Shows the latest messages, scrolled to their end. */
+  toEnd() {
+    this.end = null;
+    const { from, to } = this.drawn();
+    // The element after the last message (`messages`), with Show earlier before the first.
+    this.scroll.scroll_to_item(to - from + (from > 0 ? 1 : 0));
+  }
+
+  /** Show earlier and Show later: what was next to the button stays in view. */
+  move(/** @type {"earlier" | "later"} */ way, cx) {
+    const { from, to, count } = this.drawn();
+    const end = way === "earlier" ? Math.max(DRAWN, to - STEP) : to + STEP;
+    this.end = end < count ? end : null;
+    const now = this.drawn();
+    const kept = way === "earlier" ? from : to - 1;
+    this.scroll.scroll_to_item(kept - now.from + (now.from > 0 ? 1 : 0));
+    cx.notify();
   }
 
   // ── The person's actions ───────────────────────────────────────────────────
@@ -343,9 +403,9 @@ export class ChatPanel {
     if (drawn(before) !== drawn(text)) cx.notify();
   }
 
-  /** Esc in a field: leaves it, and gives up a rename. */
-  leaveField() {
-    this.renaming = null;
+  /** Esc in a field: leaves it; in the title's, it gives up the rename. */
+  leaveField(/** @type {string} */ field) {
+    if (field === "title") this.renaming = null;
     this.handle.focus();
   }
 
@@ -445,7 +505,10 @@ export class ChatPanel {
     if (action !== "send") return;
     const left = leftToSend(this.typed.get(chat) ?? "", String(request.body?.text));
     this.typed.set(chat, left);
-    if (this.talk?.id === chat) this.fields.show("message", left);
+    if (this.talk?.id !== chat) return;
+    this.fields.show("message", left);
+    // What was sent is among the latest.
+    if (this.end !== null) this.toEnd();
   }
 
   /** "Go to agent" (§7.10) on a run of the shown chat. */
@@ -647,7 +710,7 @@ export class ChatPanel {
             )
             .child(
               formButton(t, "chat-rename-cancel", "Cancel", (cx) => {
-                this.leaveField();
+                this.leaveField("title");
                 cx.notify();
               }),
             )
@@ -730,6 +793,12 @@ export class ChatPanel {
 
   messages(t, /** @type {ChatView} */ chat) {
     const now = new Date();
+    const { from, to, count } = this.drawn();
+    const more = (/** @type {"earlier" | "later"} */ way) =>
+      h_flex()
+        .flex_none()
+        .justify_center()
+        .child(formButton(t, `chat-${way}`, `Show ${way}`, (cx) => this.move(way, cx)));
     return (
       v_flex()
         .id(`chat-messages-${chat.id}`)
@@ -739,11 +808,13 @@ export class ChatPanel {
         .overflow_y_scrollbar()
         .p(16)
         .gap(12)
+        .children(from > 0 ? [more("earlier")] : [])
         .children(
-          chatEntries(this.talk?.messages ?? [], chat).map((entry) =>
+          chatEntries(this.talk?.messages.slice(from, to) ?? [], chat).map((entry) =>
             this.entry(t, chat, entry, now),
           ),
         )
+        .children(to < count ? [more("later")] : [])
         // What `take` scrolls to: the end, however long the last message is.
         .child(div().flex_none().h(1))
     );

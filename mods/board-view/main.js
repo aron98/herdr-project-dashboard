@@ -100,7 +100,7 @@ import {
   WORKING_FRAMES,
   zoomOf,
 } from "./board.js";
-import { ChatPanel } from "./chat-panel.js";
+import { CHAT_RETRY_MS, ChatPanel } from "./chat-panel.js";
 import {
   DRAG_THRESHOLD,
   dropAction,
@@ -242,6 +242,7 @@ export default class BoardView extends View {
     this.loadCollapsed();
 
     if (checking()) return;
+    if (this.chat !== null) cx.timer.every(CHAT_RETRY_MS, (cx) => this.chat?.retry(cx));
     // `startBoardClient`, and the board follows its project's notices.
     cx.spawn(async (cx) => {
       await this.client.run({

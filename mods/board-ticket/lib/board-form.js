@@ -18,7 +18,7 @@ export class FormFields {
    * @param {{
    *   edit: (field: string, text: string, cx: any) => void;
    *   submit?: (cx: any) => void;
-   *   leave: () => void;
+   *   leave: (field: string) => void;
    * }} on `submit`: Enter in a one-line field. `leave`: Esc in a field.
    */
   constructor(on) {
@@ -83,7 +83,7 @@ export class FormFields {
       .on_key_down((e, cx) => {
         if (e.key !== "escape") return;
         cx.stop_propagation();
-        this.on.leave();
+        this.on.leave(field);
         cx.notify();
       });
   }

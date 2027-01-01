@@ -4,7 +4,9 @@ import {
   argsOf,
   click,
   commands,
+  descendants,
   draw,
+  type FakeElement,
   having,
   installFakeApp,
   LiveCx,
@@ -128,6 +130,13 @@ const press = (view: View, key: string, modifiers = {}) => {
   (handler as (e: unknown, cx: LiveCx) => void)({ key, modifiers }, cx);
 };
 
+/** Esc in the message field (`Textarea`) or the title's (`Input`). */
+function escapeIn(view: View, kind: "Textarea" | "Input") {
+  const field = descendants(draw(view)).find((el) => el.nested.some((n) => n.kind === kind));
+  const handler = field && argsOf(field, "on_key_down")?.[0];
+  (handler as (e: unknown, cx: LiveCx) => void)({ key: "escape", modifiers: {} }, cx);
+}
+
 test("the props ask for the project's chat, or for one", () => {
   expect(viewFromProps({ project: "dash", view: "chat" })).toBe("chat");
   expect(viewFromProps({ chat: A })).toBe("chat");
@@ -244,6 +253,109 @@ describe("what it shows", () => {
     view.client.get = (path: string) => engine.get(path);
     await change(view);
     expect(text(view)).not.toContain("can't be read");
+  });
+});
+
+describe("a very long chat", () => {
+  const COUNT = 1_000;
+  /** The first and the last message drawn, and how many. */
+  const shown = (view: View) => {
+    const seqs = descendants(draw(view)).flatMap((el) => {
+      const id = /^chat-message-(\d+)$/.exec(String(argsOf(el, "id")?.[0]));
+      return id === null ? [] : [Number(id[1])];
+    });
+    return [seqs[0], seqs.at(-1), seqs.length];
+  };
+  /** `target`: the id of what the view last scrolled to. */
+  async function openLong() {
+    engine.messages[A] = Array.from({ length: COUNT }, (_, i) => message(i + 1, "agent", "Said"));
+    const view = await open();
+    const scrolled: number[] = [];
+    view.chat.scroll.scroll_to_item = (i: number) => scrolled.push(i);
+    const target = () => {
+      const [list] = having(draw(view), "id", `chat-messages-${A}`);
+      return argsOf(list?.nested[scrolled.at(-1) ?? -1] as FakeElement, "id")?.[0];
+    };
+    return { view, target };
+  }
+
+  test("draws its latest messages; Show earlier and Show later go through the others", async () => {
+    const { view, target } = await openLong();
+    expect(shown(view)).toEqual([701, 1_000, 300]);
+    expect(drawn(view, "chat-later")).toBe(false);
+    click(draw(view), "chat-earlier", cx);
+    expect(shown(view)).toEqual([501, 800, 300]);
+    // What was at the top is still in view.
+    expect(target()).toBe("chat-message-701");
+    for (let i = 0; i < 3; i++) click(draw(view), "chat-earlier", cx);
+    expect(shown(view)).toEqual([1, 300, 300]);
+    expect(target()).toBe("chat-message-101");
+    expect(drawn(view, "chat-earlier")).toBe(false);
+    click(draw(view), "chat-later", cx);
+    expect(shown(view)).toEqual([201, 500, 300]);
+    expect(target()).toBe("chat-message-300");
+    for (let i = 0; i < 3; i++) click(draw(view), "chat-later", cx);
+    expect(shown(view)).toEqual([701, 1_000, 300]);
+    expect(drawn(view, "chat-later")).toBe(false);
+  });
+
+  test("a new message leaves the earlier ones in view; sending goes to the latest", async () => {
+    const { view } = await openLong();
+    click(draw(view), "chat-earlier", cx);
+    engine.messages[A]?.push(message(COUNT + 1, "agent", "New"));
+    await change(view);
+    expect(shown(view)).toEqual([501, 800, 300]);
+    typeInto(INPUT, "Why?", cx);
+    engine.onWrite = () => {
+      engine.messages[A]?.push(message(COUNT + 2, "person", "Why?"));
+      return {};
+    };
+    click(draw(view), "chat-send", cx);
+    await cx.settle();
+    expect(shown(view)).toEqual([703, 1_002, 300]);
+  });
+});
+
+describe("a read that fails", () => {
+  /** Reads of messages fail while `down`; each waits for `go`. */
+  function failing(view: View) {
+    const state = { down: true, go: () => {} };
+    const wait = new Promise<void>((resolve) => (state.go = resolve));
+    view.client.get = async (path: string) => {
+      if (path === LIST || !state.down) return engine.get(path);
+      await wait;
+      // Only the first one.
+      state.down = false;
+      throw refusal("unreachable", "can't reach the engine");
+    };
+    return state;
+  }
+
+  test("is followed by the one asked for meanwhile", async () => {
+    const view = await open();
+    const state = failing(view);
+    const first = view.chat.read();
+    engine.messages[A]?.push(message(3, "agent", "Came meanwhile"));
+    await view.chat.read();
+    state.go();
+    await first;
+    expect(text(view)).toContain("Came meanwhile");
+    expect(text(view)).not.toContain("can't be read");
+  });
+
+  test("is tried again after a while, and only then", async () => {
+    const view = await open();
+    const state = failing(view);
+    state.go();
+    await change(view);
+    expect(text(view)).toContain("Its messages can't be read");
+    view.chat.retry(cx);
+    await cx.settle();
+    expect(text(view)).not.toContain("can't be read");
+    engine.reads = [];
+    view.chat.retry(cx);
+    await cx.settle();
+    expect(engine.reads).toEqual([]);
   });
 });
 
@@ -482,6 +594,12 @@ describe("the person's actions", () => {
     expect(engine.sent).toEqual([
       { method: "PATCH", path: `/v1/chats/${A}`, body: { title: "Stuck ones" } },
     ]);
+    expect(drawn(view, "chat-rename-save")).toBe(false);
+    // Esc in the message field leaves a rename alone; in the title's it gives it up.
+    click(draw(view), "chat-rename", cx);
+    escapeIn(view, "Textarea");
+    expect(drawn(view, "chat-rename-save")).toBe(true);
+    escapeIn(view, "Input");
     expect(drawn(view, "chat-rename-save")).toBe(false);
     // Going to another chat gives a rename up.
     click(draw(view), "chat-rename", cx);

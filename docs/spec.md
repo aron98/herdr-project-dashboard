@@ -514,7 +514,12 @@ first, with their titles and whether one is open, and **New chat**.
   `accounts_exhausted`, a node that can't take it) is shown with its
   reason.
 - It follows the change feed (`kind: "chat"`, §13.1) and reads only the
-  messages it doesn't have.
+  messages it doesn't have. A read that fails is tried again every 15
+  seconds.
+- A long chat shows its latest 300 messages, with **Show earlier** above
+  them, which goes back through the others, and **Show later** below them
+  on the way back: never more at once, since the app interrupts a draw that
+  takes too long.
 - It stays on the chat it shows, also when that chat ends or another opens,
   and keeps what is typed and not sent per chat, while the tab is open.
   Opened from the palette ("Board: chat"), without a project, it asks for
