@@ -6,6 +6,7 @@
   "exports": {
     ".": "./index.ts",
     "./account-views": "./accounts/views.ts",
+    "./chat-views": "./chat-views/index.ts",
     "./contract": "./contract/index.ts",
     "./run-actions": "./run-actions/index.ts",
     "./settings-editor": "./settings/edit.ts",

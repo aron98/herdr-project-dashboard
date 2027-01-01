@@ -1,0 +1,237 @@
+/*
+ * The Chat page (§3.4): the list beside the chat, above it on phones. The
+ * messages scroll by themselves, so the input stays in reach; with little
+ * room (a phone's keyboard) the page itself scrolls.
+ */
+.shell:has(.chat-page) {
+  display: flex;
+  flex-direction: column;
+  height: max(var(--viewport-height, 100dvh), 26rem);
+}
+
+.shell:has(.chat-page) > .page {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+}
+
+.chat-page {
+  display: grid;
+  grid-template-columns: 16rem minmax(0, 1fr);
+  gap: 1.5rem;
+  height: 100%;
+}
+
+.chat-list {
+  overflow-y: auto;
+}
+
+.chat-list ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-list li a {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 6px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.chat-list li a:hover,
+.chat-list li a[aria-current="true"] {
+  background: var(--bar);
+}
+
+.chat-list li a[aria-current="true"] {
+  font-weight: 600;
+}
+
+.chat-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-state {
+  flex: none;
+  font-size: 0.8rem;
+  font-weight: normal;
+  color: var(--muted);
+}
+
+.chat-state.open {
+  color: var(--done);
+}
+
+.chat-state.failed,
+.chat-state.unreadable {
+  color: var(--blocked);
+}
+
+.chat-shown {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-height: 0;
+}
+
+.chat-shown > p {
+  margin: 0;
+}
+
+.chat-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+}
+
+.chat-head h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chat-actions,
+.chat-rename {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.chat-rename {
+  flex: 1;
+}
+
+.chat-rename input {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.page .chat-actions button {
+  padding: 0.1rem 0.6rem;
+  font-size: 0.85rem;
+}
+
+.chat-question .confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.chat-question .confirm > span {
+  flex-basis: 100%;
+}
+
+.chat-messages {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-height: 6rem;
+  padding: 0.75rem;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.chat-message {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.chat-message header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.5rem;
+  font-size: 0.85rem;
+}
+
+.chat-message time {
+  color: var(--muted);
+}
+
+.chat-waits {
+  color: var(--working);
+}
+
+.page .chat-text {
+  margin: 0;
+  color: var(--fg);
+  white-space: pre-wrap;
+}
+
+.chat-message.from-person {
+  align-self: flex-end;
+  padding: 0.4rem 0.75rem;
+  border-radius: 6px;
+  background: var(--bar);
+}
+
+.chat-message.from-engine {
+  font-size: 0.85rem;
+}
+
+.page .from-engine .chat-text {
+  color: var(--muted);
+}
+
+.page .chat-status.blocked,
+.page .chat-status.failed {
+  color: var(--blocked);
+}
+
+.page .chat-status.working {
+  color: var(--working);
+}
+
+.chat-composer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+
+/* 16 px: a smaller input makes iOS zoom the page in. */
+.chat-composer textarea,
+.chat-rename input {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 1rem;
+}
+
+.chat-composer textarea {
+  flex: 1;
+  min-width: 0;
+  resize: vertical;
+}
+
+.page .chat-composer p {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+@media (max-width: 639px) {
+  .chat-page {
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+  }
+
+  .chat-list {
+    max-height: 7.5rem;
+  }
+}

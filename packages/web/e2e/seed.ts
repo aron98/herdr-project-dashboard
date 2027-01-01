@@ -18,6 +18,7 @@
  * - `POST /pr` `{ project, key, record, fixes? }`: stores the ticket's pull
  *   request as the engine last saw it (`runtime/prs.json`, §8.5) and
  *   `fixes` fix requests from it (failing checks named by `fixes`).
+ * - `POST /chat` `{ chat, act, … }`: what a project chat's agent does (`chats.ts`).
  * - `POST /repo` `{ name, issues? }`: a repository of the person's on the
  *   fake GitHub, with these issues.
  * - `POST /issue` `{ name, number, title?, body?, addLabels? }`: the person
@@ -54,6 +55,7 @@ interface SyncParts {
 export function seedHandler(
   store: Store,
   parts: SyncParts,
+  chat: (body: Record<string, unknown>) => Promise<unknown>,
 ): (request: Request) => Promise<Response> {
   return async (request) => {
     try {
@@ -70,6 +72,9 @@ export function seedHandler(
       }
       if (request.method === "POST" && url.pathname === "/draft") {
         return Response.json(await seedDraft(store, body as unknown as DraftSeed));
+      }
+      if (request.method === "POST" && url.pathname === "/chat") {
+        return Response.json(await chat(body));
       }
       if (request.method === "POST" && url.pathname === "/repo") {
         return Response.json(seedRepo(parts, body as unknown as RepoSeed));

@@ -9,6 +9,7 @@ import { exhaustedReason } from "@herdr-board/core/account-views";
 import {
   ACCOUNTS_SECTION_PATH,
   agentPath,
+  chatPagePath,
   draftPath,
   homePath,
   SETTINGS_PATH,
@@ -192,7 +193,8 @@ export function ticketTab(kind: InboxKind): TicketTab {
 
 /**
  * Where **Open** goes (§3.1): the ticket on the right tab, a draft's page,
- * for a failing issue sync the project's settings on it, for a planning run the project's inbox, or, for the engine's own update
+ * the chat of a chat run (§9.3), for a failing issue sync the project's settings on it, for a
+ * planning run the project's inbox, or, for the engine's own update
  * items, the Settings page, which shows its update state.
  */
 export function openPath(item: InboxItem): string {
@@ -201,6 +203,7 @@ export function openPath(item: InboxItem): string {
   // The pool's item: the Settings page's Accounts section (§3.1).
   if (item.kind === "accounts_exhausted") return ACCOUNTS_SECTION_PATH;
   if (item.project === null) return SETTINGS_PATH;
+  if (item.chat != null) return chatPagePath(item.project, item.chat);
   if (item.kind === "sync_failed") return syncSectionPath(item.project);
   return homePath(item.project);
 }

@@ -96,6 +96,26 @@ const COUNTERPARTS: Readonly<Record<string, Counterpart>> = {
     web: ["draft.tsx", 'send("DELETE", draftApiPath(stored.id))'],
     mods: ["board-ticket/draft-panel.js", '"DELETE", draftPath(this.id)'],
   },
+  chat: {
+    web: ["chat.tsx", "sendRequest(chat, text)"],
+    mods: ["board-view/chat-panel.js", "sendRequest(chat, text)"],
+  },
+  "chat list": {
+    web: ["chat.tsx", "}>(chatsPath(project), revision,"],
+    mods: ["board-view/chat-panel.js", "client.resource(slug === null ? null : chatsPath(slug)"],
+  },
+  "chat end": {
+    web: ["chat.tsx", "setQuestion(endQuestion(chat))"],
+    mods: ["board-view/chat-panel.js", "this.ask(endQuestion(chat)"],
+  },
+  "chat rename": {
+    web: ["chat.tsx", "rename(renameRequest(chat, title))"],
+    mods: ["board-view/chat-panel.js", "renameRequest(this.renaming, title)"],
+  },
+  "chat delete": {
+    web: ["chat.tsx", "setQuestion(deleteQuestion(chat))"],
+    mods: ["board-view/chat-panel.js", "this.ask(deleteQuestion(chat)"],
+  },
   "schedule list": scheduleList,
   "schedule show": scheduleList,
   "schedule new": scheduleEditor,
@@ -197,13 +217,7 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
 };
 
 /** Commands whose counterparts (the spec's first table) come with another issue. */
-const PENDING: Readonly<Record<string, string>> = {
-  chat: "#215 and #216",
-  "chat list": "#215 and #216",
-  "chat end": "#215 and #216",
-  "chat rename": "#215 and #216",
-  "chat delete": "#215 and #216",
-};
+const PENDING: Readonly<Record<string, string>> = {};
 
 /** Every command of the CLI, as `ticket new`; one with {@link FORMS} once per form. */
 function commandsOf(help: Readonly<Record<string, CommandHelp>>): string[] {
@@ -274,8 +288,9 @@ describe("every CLI command in the views", () => {
   });
 
   for (const [command, { web, mods }] of Object.entries(COUNTERPARTS)) {
-    test(`board ${command}: the web board and the mods do it`, async () => {
-      for (const [dir, [file, text]] of [[WEB, web] as const, [MODS, mods] as const]) {
+    test(`board ${command}: both views do it`, async () => {
+      const halves = [[WEB, web] as const, [MODS, mods] as const];
+      for (const [dir, [file, text]] of halves) {
         const code = await readFile(join(ROOT, dir, file), "utf8");
         // However the formatter broke the line.
         const flat = (s: string) => s.replace(/\s+/g, "");

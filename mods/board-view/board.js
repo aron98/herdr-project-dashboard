@@ -772,15 +772,27 @@ export function projectFromProps(props) {
 }
 
 /**
- * What the view shows (§3.1): the board, or the project's schedules
- * (`{ "view": "schedules" }`).
+ * Which view `props` ask for: the board, the project's schedules
+ * (`view: "schedules"`) or its chat (`view: "chat"`, or `{chat}` for one chat).
  *
  * @param {unknown} props
- * @returns {"board" | "schedules"}
+ * @returns {"board" | "schedules" | "chat"}
  */
 export function viewFromProps(props) {
   const view = /** @type {{ view?: unknown } | null | undefined} */ (props)?.view;
+  if (view === "chat" || chatFromProps(props) !== null) return "chat";
   return view === "schedules" ? "schedules" : "board";
+}
+
+/**
+ * The chat `props` ask for (`{chat: "<id>"}`), or null.
+ *
+ * @param {unknown} props
+ * @returns {string | null}
+ */
+export function chatFromProps(props) {
+  const chat = /** @type {{ chat?: unknown } | null | undefined} */ (props)?.chat;
+  return typeof chat === "string" && chat !== "" ? chat : null;
 }
 
 /**

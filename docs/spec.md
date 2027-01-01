@@ -514,7 +514,19 @@ first, with their titles and whether one is open, and **New chat**.
   `accounts_exhausted`, a node that can't take it) is shown with its
   reason.
 - It follows the change feed (`kind: "chat"`, §13.1) and reads only the
-  messages it doesn't have.
+  messages it doesn't have. A read that fails is tried again every 15
+  seconds.
+- A long chat shows its latest 300 messages, with **Show earlier** above
+  them, which goes back through the others, and **Show later** below them
+  on the way back: never more at once, since the app interrupts a draw that
+  takes too long.
+- It stays on the chat it shows, also when that chat ends or another opens,
+  and keeps what is typed and not sent per chat, while the tab is open.
+  Opened from the palette ("Board: chat"), without a project, it asks for
+  one first.
+- **Go to agent** works when the app shows the run's terminal; otherwise it
+  says so and names `board nodes connect` and the web board, since a chat
+  run has no ticket for `board attach` (§7.10).
 
 #### Schedules
 
@@ -608,7 +620,7 @@ problems show under the fields. The new project's board opens.
 
 The mods register palette entries ("Board: open project…", "Board: inbox",
 "Board: new ticket", "Board: new from prompt", "Board: new project",
-"Board: schedules", "Board: settings"). Default keys are suggested in
+"Board: schedules", "Board: chat", "Board: settings"). Default keys are suggested in
 a `keys.json` that ships with the mods. The installer merges it and asks
 before taking a key the person already uses. The suggested keys use `cmd-`;
 on systems other than macOS the installer binds them with `ctrl-`.
@@ -709,13 +721,26 @@ large screen; the web shows the same graph to look at.
   also opens a quick switcher: a filter (Enter opens the first project
   matching what the filter says, Esc closes it) and every project, each
   opening the same page of that project (its board, workflow, settings,
-  Schedules page or filtered inbox), or its board from a ticket, draft or
+  Schedules page, Chat or filtered inbox), or its board from a ticket, draft or
   agent. It replaces the board's project menu. On phones the breadcrumb shows its last two parts,
   with the rest in an overflow menu (…) of plain links, and the page
   doesn't scroll sideways. So on a ticket's tab and on the Agent page,
   where the project part is in the overflow, a phone has no switcher on
   the page: the project's link in the overflow leads to its board, whose
   project part has the switcher (D92).
+- **Chat** works as the board mod's Chat (§3.1), from the board's toolbar:
+  the list beside the chat, above it on phones, and the same questions,
+  waits and refusals. The input stays in reach while the messages scroll;
+  ⌘Enter or Ctrl+Enter sends. What is typed for a chat stays when the person
+  looks at another one of the project, and leaving the project's chats with
+  it unsent asks first; text whose Send is out is unsent again only when that
+  Send fails. While another chat is open, New chat and Reopen ask:
+  go to that one, or end it first, which then goes on with the new or
+  reopened chat; when that is refused, the message also says that the open
+  chat was ended. A question is about the chat it names: when that chat ends,
+  is reopened or deleted, or another one is shown, the question is taken
+  back. An answer that comes once the person is at another chat or project
+  neither shows there nor takes them away from it.
 - **Live:** every page follows the change feed (`/v1/events/ws`) and updates
   in place. When the connection drops, a thin bar says so and the page
   reconnects with backoff. The backoff (here and on the Agent page's
@@ -3324,7 +3349,8 @@ flowchart LR
   message over 4 KiB, the first or a later one, closes it with 1009
   (§13.2): clients send a long paste in pieces of up to 4 KiB.
 - On connect, the engine answers with one text message,
-  `{"type": "attached", "run", "ticket", "terminal", "history"}`, then sends the
+  `{"type": "attached", "run", "ticket", "project", "chat", "terminal",
+  "history"}` (`chat` is a chat run's `{ id, title }`, §9.3, else `null`), then sends the
   recent history (`read`, default 2,000 lines) and the live stream as binary
   messages. The stream opens before the history is read, and what it shows
   meanwhile follows the history, so no output is lost (some may come twice). The client sends keys as binary messages (or
@@ -3352,7 +3378,9 @@ engine's `t7`). If that terminal is among the app's agents (`agents()`),
 they use the native path (D66). "Go to agent" is offered on the inbox's
 `agent_blocked` items, on a double-click of a card with a run in progress,
 and on the ticket dialog's Runs tab, which also peeks at a terminal the app
-shows (`terminal.peek`).
+shows (`terminal.peek`). A planning or chat run has no ticket, so `board
+attach <KEY>` can't reach it: for one the app doesn't show, the mods say so
+and name `board nodes connect` and the web board instead (D151).
 
 **Security:**
 - Attaching is a **human-only** action: run tokens can never attach, because
