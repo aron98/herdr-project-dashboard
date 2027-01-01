@@ -4,7 +4,7 @@
  * git in a temporary home folder, so the profile, its removal and what the
  * run may write are the real files.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
 import {
   mkdir,
@@ -27,6 +27,9 @@ import { Store } from "../store/store.ts";
 import { removeDir } from "../store/test-support.test-helpers.ts";
 import { OMAC_CHECK } from "./omac.ts";
 import { parseProfileFacts } from "./run-files.ts";
+
+// Some tests start every kind of run with real shells: 3 to 5 s, more on a busy machine.
+setDefaultTimeout(30_000);
 
 const NOW = new Date("2026-12-23T12:00:00Z");
 const READY =
