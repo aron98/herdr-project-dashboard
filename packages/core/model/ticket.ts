@@ -15,14 +15,11 @@ import {
   uniqueItems,
 } from "./common.ts";
 import { PermissionRequestsSchema } from "./permissions.ts";
-import { AGENT_POLICIES } from "./values.ts";
+import { AGENT_POLICIES, NODE_LABEL_PREFIX } from "./values.ts";
 
-export { AGENT_POLICIES };
+export { AGENT_POLICIES, NODE_LABEL_PREFIX };
 export const AgentPolicySchema = z.enum(AGENT_POLICIES);
 export type AgentPolicy = z.infer<typeof AgentPolicySchema>;
-
-/** The label prefix reserved for choosing a node (§7.3). */
-export const NODE_LABEL_PREFIX = "node:";
 
 /** The label prefix for a capability the ticket's runs need on their node (§7.3). */
 export const NEEDS_LABEL_PREFIX = "needs:";

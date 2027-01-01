@@ -33,6 +33,7 @@ import {
 } from "@herdr-board/core";
 import { isNodeNoticeReason } from "../dispatch/placement.ts";
 import type { Store } from "../store/store.ts";
+import { fullSync, issueUrl, linkedNumber } from "../sync/linked.ts";
 import { prContext } from "./pr.ts";
 
 export function board(store: Store, project: Project, now: Date): Board {
@@ -120,10 +121,21 @@ export function board(store: Store, project: Project, now: Date): Board {
         run: run?.id ?? null,
         node_warning: nodeWarnings.get(ticket.key) ?? null,
         pr: cardPr(store.prs?.get(project.slug, ticket.key), context),
+        issue: cardIssue(store, project, ticket),
       });
     }
   }
   return { project: project.slug, columns, lanes: [...lanes.values()] };
+}
+
+/** The issue a linked project's ticket is mirrored as (§14), for its card's badge. */
+function cardIssue(store: Store, project: Project, ticket: Ticket): Card["issue"] {
+  if (project.sync === undefined) return null;
+  const { repo } = fullSync(project);
+  const number = linkedNumber(ticket, repo);
+  if (number === undefined) return null;
+  const waiting = store.ticketSync?.(project.slug, ticket.key)?.conflicts ?? [];
+  return { number, url: issueUrl(repo, number), conflict: waiting.length > 0 };
 }
 
 function cardState(

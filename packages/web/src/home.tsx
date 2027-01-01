@@ -12,6 +12,7 @@ import {
   waitLines,
 } from "@herdr-board/core/account-views";
 import { inboxRunActions } from "@herdr-board/core/run-actions";
+import { offersAccept } from "@herdr-board/core/view-actions";
 import { useState } from "preact/hooks";
 import { ApiFailure, post } from "./api.ts";
 import { EndWaitingChat } from "./chat.tsx";
@@ -40,6 +41,7 @@ import {
   ticketPath,
 } from "./routes.ts";
 import { type RunActionMessage, RunActionNote, RunActions } from "./run-actions.tsx";
+import { Accept, Conflicts } from "./sync.tsx";
 
 export interface HomeProps {
   pulse: Pulse | null;
@@ -254,6 +256,23 @@ function InboxList({ items, project, now, reload, onSessionEnded }: InboxListPro
                     hasTicket={item.ticket !== null}
                     actions={runActions}
                     restartSets={item.restart_sets}
+                    onMessage={setActed}
+                    reload={reload}
+                    onSessionEnded={onSessionEnded}
+                  />
+                )}
+                {item.kind === "sync_conflict" && item.ticket !== null && (
+                  <Conflicts
+                    ticket={item.ticket}
+                    conflicts={item.conflicts}
+                    onMessage={setActed}
+                    reload={reload}
+                    onSessionEnded={onSessionEnded}
+                  />
+                )}
+                {offersAccept(item) && item.ticket !== null && (
+                  <Accept
+                    ticket={item.ticket}
                     onMessage={setActed}
                     reload={reload}
                     onSessionEnded={onSessionEnded}

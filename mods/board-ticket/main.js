@@ -71,8 +71,24 @@ import { draftFromProps, PERMISSIONS_PATH } from "./draft.js";
 import { DraftPanel } from "./draft-panel.js";
 import { goToAgent, peekCommand, runsPath } from "./lib/board-agent.js";
 import { createBoardClient, takeAgentRoute } from "./lib/board-io.js";
+import { acceptRow, conflictRows } from "./lib/board-sync.js";
 import { TICKET_MOD } from "./lib/board-toasts.js";
-import { newTicketPath, PROJECTS_PATH } from "./lib/view-actions.js";
+import {
+  ACCEPT_LABEL,
+  ACCEPT_NOTE,
+  acceptDone,
+  acceptFailed,
+  acceptPath,
+  DIFF_LEGEND,
+  issueLine,
+  localLabelsNote,
+  newTicketPath,
+  PROJECTS_PATH,
+  resolveDone,
+  resolveFailed,
+  resolvePath,
+  TAKE_LABELS,
+} from "./lib/view-actions.js";
 import { PlanPanel } from "./plan-panel.js";
 import { projectChips } from "./project-chips.js";
 import { requestedSet } from "./sets.js";
@@ -167,6 +183,25 @@ const STATUS_TEXT = {
   stopped: "Stopped",
 };
 
+/** The linked ticket whose Issue line `herdr-app check` draws. */
+const CHECK_LINKED = {
+  ticket: { key: "CHECK-1", from_outside: "waiting" },
+  sync: {
+    issue: { number: 1, url: "https://github.com/example/check/issues/1" },
+    last_synced: null,
+    conflicts: [
+      { field: "priority", board: 1, github: 2 },
+      { field: "body", board: "Check\n", github: "Checked\n" },
+    ],
+    outside: ["https://github.com/example/other/issues/2"],
+    github_only: [],
+    left: [],
+    pending: ["parent"],
+    held: false,
+    local_comments: 1,
+  },
+};
+
 export default class BoardTicket extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -251,6 +286,8 @@ export default class BoardTicket extends View {
     this.runConfirming = null;
     /** @type {{ run: string; action: import("./ticket.js").RunAction } | null} The run action under way. */
     this.runActing = null;
+    /** Whether a conflict's choice or Accept is under way (§14.5, §14.7). */
+    this.settling = false;
 
     const draft = draftFromProps(p);
     /** @type {DraftPanel | null} The draft view, when the props name a draft. */
@@ -344,7 +381,8 @@ export default class BoardTicket extends View {
 
   /**
    * `herdr-app check` has no engine: New ticket is drawn, with projects to
-   * pick, permission sets, an edit and a refusal, and New from prompt.
+   * pick, permission sets, an edit and a refusal, New from prompt, and a
+   * linked ticket's Issue line.
    */
   preview() {
     this.creating = { project: null, fixed: false };
@@ -600,7 +638,7 @@ export default class BoardTicket extends View {
       return v_flex()
         .size_full()
         .child(this.ticketView(t))
-        .children([this.planPanel?.render(t)]);
+        .children([this.planPanel?.render(t), ...this.issueRow(t, CHECK_LINKED)]);
     }
     if (this.draftPanel !== null) return this.draftPanel.render(t);
     if (this.planPanel !== null) return this.planPanel.render(t);
@@ -871,10 +909,12 @@ export default class BoardTicket extends View {
       .when(creating === null, (el) =>
         el
           .child(this.row(t, "Status", div().text_color(t.muted).child(ticket.status)))
-          .children(this.pullRequestRow(t, detail)),
+          .children(this.pullRequestRow(t, detail))
+          .children(this.issueRow(t, detail)),
       )
       .child(this.inputRow(t, "parent"))
       .child(this.inputRow(t, "labels"))
+      .children(this.localLabels(t, detail))
       .child(this.choiceRow(t, ticket, "priority"))
       .child(this.choiceRow(t, ticket, "risk"))
       .child(this.choiceRow(t, ticket, "agent"))
@@ -927,6 +967,115 @@ export default class BoardTicket extends View {
         el.child(div().text_size(SMALL).text_color(t.blocked).child(`⚠ ${pr.error}`)),
       );
     return [this.row(t, "Pull request", control)];
+  }
+
+  /**
+   * The Issue line (§3.1, §14): the issue's link, when it was last synced,
+   * what isn't the same on GitHub, the waiting conflicts with Keep board's
+   * and Take GitHub's, and Accept on an outsider's issue (§14.7).
+   */
+  issueRow(t, detail) {
+    const line = issueLine(detail);
+    if (line === null) return [];
+    const { issue } = line;
+    const key = detail.ticket.key;
+    const small = (/** @type {string} */ text) =>
+      div().text_size(SMALL).text_color(t.dim).child(text);
+    const control = v_flex()
+      .gap(4)
+      .child(
+        h_flex()
+          .gap(8)
+          .items_center()
+          .when(issue !== null, (el) =>
+            el.child(linkText(t, "issue-link", issue?.label ?? "", issue?.url)),
+          )
+          .child(small(line.summary).min_w(0)),
+      )
+      .when(line.accept, (el) =>
+        el.child(
+          acceptRow(t, {
+            label: ACCEPT_LABEL,
+            note: ACCEPT_NOTE,
+            busy: this.settling,
+            accept: (cx) =>
+              this.settle({ path: acceptPath(key) }, cx, acceptDone(key), (error) =>
+                acceptFailed(key, error),
+              ),
+          }),
+        ),
+      )
+      .children(
+        conflictRows(t, line.conflicts, {
+          labels: TAKE_LABELS,
+          legend: DIFF_LEGEND,
+          busy: this.settling,
+          resolve: (field, take, cx) =>
+            this.settle(
+              { path: resolvePath(key), body: { field, take } },
+              cx,
+              resolveDone(key, field, take),
+              (error) => resolveFailed(key, field, error),
+            ),
+        }),
+      )
+      .children(line.notes.map(small))
+      .when(line.outside.length > 0, (el) =>
+        el.child(
+          h_flex()
+            .gap(8)
+            .flex_wrap()
+            .text_size(SMALL)
+            .child(div().text_color(t.dim).child("Relates to"))
+            .children(
+              line.outside.map(({ url, label }, i) =>
+                linkText(t, `issue-outside-${i}`, label, url),
+              ),
+            ),
+        ),
+      );
+    return [this.row(t, "Issue", control)];
+  }
+
+  /** Under the labels: those the issue sync keeps on the board (§14.3). */
+  localLabels(t, detail) {
+    const text = localLabelsNote(detail);
+    if (text === null) return [];
+    return [this.row(t, "", div().text_size(SMALL).text_color(t.dim).child(text))];
+  }
+
+  /**
+   * Settles a waiting field (§14.5) or accepts the ticket (§14.7); the
+   * footer says how it went.
+   *
+   * @param {{ path: string; body?: unknown }} what
+   * @param {{ text: string; error: boolean }} done
+   * @param {(error: unknown) => { text: string; error: boolean }} failed
+   */
+  settle(what, cx, done, failed) {
+    const key = this.key;
+    if (this.settling || key === null) return;
+    this.settling = true;
+    this.message = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let said = done;
+      try {
+        await this.client.request("POST", what.path, what.body);
+      } catch (error) {
+        said = failed(error);
+      }
+      try {
+        // Another ticket may be shown by now (Dependencies' links).
+        if (key !== this.key) return;
+        this.message = said;
+        await this.detail.reload();
+        this.sync();
+      } finally {
+        this.settling = false;
+        cx.notify();
+      }
+    });
   }
 
   /** A label, the control, and the engine's problems with that field under it. */
@@ -1668,7 +1817,7 @@ export default class BoardTicket extends View {
         runs.map((r) => {
           const text = runText(r, runs);
           const sets = runSetsText(r);
-          const offer = runTabOffer(r, latest, active, workflowProblem);
+          const offer = runTabOffer(r, latest, active, workflowProblem, this.ticket());
           const route = goToAgent(r, app);
           const peek = peekCommand(r, app);
           return v_flex()

@@ -13,6 +13,7 @@ import {
   draftPath,
   homePath,
   SETTINGS_PATH,
+  syncSectionPath,
   type TicketTab,
   ticketPath,
 } from "./routes.ts";
@@ -24,6 +25,8 @@ export type InboxEntry = InboxItem & {
   elevation?: ElevationView;
   /** For an `agent_stopped` item: the sets a restart grants again (§7.12). */
   restart_sets?: string[];
+  /** When its ticket waits for the person's Accept (§14.7). */
+  awaits_acceptance?: true;
 };
 
 /** The glyph of each kind (§3.1). */
@@ -120,6 +123,7 @@ export function tone(kind: InboxKind): "blocked" | "needs" | "info" {
     kind === "agent_stopped" ||
     kind === "integration_failed" ||
     kind === "pr_failed" ||
+    kind === "sync_failed" ||
     kind === "update_failed"
   ) {
     return "blocked";
@@ -189,7 +193,8 @@ export function ticketTab(kind: InboxKind): TicketTab {
 
 /**
  * Where **Open** goes (§3.1): the ticket on the right tab, a draft's page,
- * the chat of a chat run (§9.3), for a planning run the project's inbox, or, for the engine's own update
+ * the chat of a chat run (§9.3), for a failing issue sync the project's settings on it, for a
+ * planning run the project's inbox, or, for the engine's own update
  * items, the Settings page, which shows its update state.
  */
 export function openPath(item: InboxItem): string {
@@ -199,6 +204,7 @@ export function openPath(item: InboxItem): string {
   if (item.kind === "accounts_exhausted") return ACCOUNTS_SECTION_PATH;
   if (item.project === null) return SETTINGS_PATH;
   if (item.chat != null) return chatPagePath(item.project, item.chat);
+  if (item.kind === "sync_failed") return syncSectionPath(item.project);
   return homePath(item.project);
 }
 

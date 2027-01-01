@@ -14,6 +14,7 @@ import type {
   PrCheckState,
   Progress,
 } from "@herdr-board/core";
+import { issueBadge } from "@herdr-board/core/view-actions";
 
 // ── Glyphs and badges ─────────────────────────────────────────────────────────
 
@@ -139,6 +140,19 @@ export function prBadge(card: Card): PrBadge | null {
           ? "blocked"
           : "muted";
   return { text: parts.join(" "), tone, tip: `${tips.join(", ")} (click to open)`, url: pr.url };
+}
+
+/** A card's issue badge (§3.1 Level 2), in a linked project: marked while a field waits. */
+export function cardIssueBadge(card: Card): (Badge & { url: string }) | null {
+  const badge = issueBadge(card.issue);
+  return (
+    badge && {
+      text: badge.text,
+      tone: badge.conflict ? "blocked" : "muted",
+      tip: badge.tip,
+      url: badge.url,
+    }
+  );
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
