@@ -66,11 +66,12 @@ afterEach(async () => {
 async function board(
   argv: string[],
   ask: (q: string) => Promise<boolean | undefined> = async () => undefined,
+  url = server.url.origin,
 ): Promise<{ code: number; out: string; err: string }> {
   const out: string[] = [];
   const err: string[] = [];
   const code = await main(argv, {
-    env: { BOARD_URL: server.url.origin, BOARD_TOKEN: TOKEN },
+    env: { BOARD_URL: url, BOARD_TOKEN: TOKEN },
     home: dir,
     configDir: join(dir, "config"),
     out: (t) => out.push(t),
@@ -125,6 +126,48 @@ test("sync link --dry-run says what it would do; link asks for the logins in peo
   expect(unlinked.code).toBe(0);
   expect(store.project("dash")?.sync).toBeUndefined();
   expect((await board(["sync", "status"])).out).toBe("No project is linked to GitHub's issues.");
+});
+
+test("sync link sends back the repository and people the question named", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  // An engine that asks twice, as when the repository becomes public meanwhile.
+  const asks = [
+    { settings: ["sync.people"], repo: "octo/dash", people: ["octo"] },
+    { settings: ["sync.repo"], repo: "octo/dash", people: ["octo"] },
+  ];
+  const engine = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const { pathname } = new globalThis.URL(request.url);
+      if (!pathname.endsWith("/sync/link")) {
+        return fetch(new globalThis.URL(pathname, server.url), { headers: request.headers });
+      }
+      bodies.push((await request.json()) as Record<string, unknown>);
+      const details = asks[bodies.length - 1];
+      if (details === undefined)
+        return Response.json({ sync: { settings: { repo: "octo/dash" } } });
+      const error = { code: "confirmation_required", message: "Confirm it. Send it.", details };
+      return Response.json({ error }, { status: 409 });
+    },
+  });
+  try {
+    const linked = await board(
+      ["sync", "link", "dash", "--into", "todo"],
+      async () => true,
+      engine.url.origin,
+    );
+    expect(linked.err).toBe("");
+    expect(linked.code).toBe(0);
+  } finally {
+    await engine.stop(true);
+  }
+  const named = { into: "todo", repo: "octo/dash", people: ["octo"] };
+  expect(bodies).toEqual([
+    { into: "todo", confirm: [] },
+    { ...named, confirm: ["sync.people"] },
+    { ...named, confirm: ["sync.people", "sync.repo"] },
+  ]);
 });
 
 test("sync link --yes confirms without asking", async () => {
