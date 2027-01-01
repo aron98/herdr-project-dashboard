@@ -1454,33 +1454,6 @@ export const CONFIG_DEFAULTS = deepFreeze({
 });
 export const CONTRACT_HEADER = "Board-Contract";
 export const CONTRACT_MISMATCH = "contract_mismatch";
-export const CONTROL_FOLDERS = deepFreeze([
-  {
-    "path": "~/.config",
-    "what": "~/.config",
-    "inside": false
-  },
-  {
-    "path": "~/.config/omac",
-    "what": "omac's config",
-    "inside": true
-  },
-  {
-    "path": "~/.config/omac-herdr",
-    "what": "omac-herdr's config",
-    "inside": true
-  },
-  {
-    "path": "~/.config/herdr-app",
-    "what": "the Herdr app's config",
-    "inside": true
-  },
-  {
-    "path": "~/.local/bin",
-    "what": "~/.local/bin",
-    "inside": true
-  }
-]);
 export const CROSS_SECTION = deepFreeze({
   "sections": [
     "states",
@@ -1914,22 +1887,6 @@ export const HARNESS_EFFORTS = deepFreeze({
     "high",
     "xhigh",
     "max"
-  ]
-});
-export const HARNESS_FOLDERS = deepFreeze({
-  "claude": [
-    "~/.claude",
-    "$CLAUDE_CONFIG_DIR",
-    "~/.local/share/claude"
-  ],
-  "opencode": [
-    "~/.config/opencode",
-    "~/.opencode",
-    "~/.local/share/opencode",
-    "~/.local/share/opentui",
-    "~/.local/state/opencode",
-    "$XDG_DATA_HOME/opencode",
-    "$XDG_DATA_HOME/opentui"
   ]
 });
 export const HEALTH_STATUSES = deepFreeze([

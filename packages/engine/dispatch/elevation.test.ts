@@ -58,7 +58,7 @@ const answers: ExecHandler = (_node, argv) => {
   if (argv[3] === OMAC_CHECK) {
     return {
       stdout:
-        "omac_herdr_path=/home/dev/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes\n",
+        "omac_herdr_path=/home/dev/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nomac_profile=yes\nboard_bridge=yes\n",
     };
   }
   if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };

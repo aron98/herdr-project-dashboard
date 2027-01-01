@@ -68,7 +68,7 @@ const POOL = GlobalConfigSchema.parse({
 
 const omac: AgentProfile = { argv: ["claude"], sandbox: "omac" };
 const READY =
-  "omac_herdr_path=/home/dev/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes\n";
+  "omac_herdr_path=/home/dev/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nomac_profile=yes\nboard_bridge=yes\n";
 
 let dir: string;
 let configDir: string;

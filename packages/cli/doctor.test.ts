@@ -561,7 +561,10 @@ describe("board doctor against the engine", () => {
         if (argv[3] !== READINESS_CHECK) return {};
         readinessChecks++;
         if (node === "gpu-box") {
-          return { stdout: "board_version=0.0.0\nomac_herdr_version=0.4.1\nboard_bridge=no\n" };
+          return {
+            stdout:
+              "board_version=0.0.0\nomac_herdr_version=0.4.1\nomac_profile=no\nboard_bridge=no\n",
+          };
         }
         return { stdout: "board_version=0.0.0\n" };
       });
@@ -607,6 +610,9 @@ describe("board doctor against the engine", () => {
     expect(result.out).toContain(
       "! gpu-box: omac runs can't start: the board-bridge omac skill isn't installed on gpu-box",
     );
+    expect(result.out).toContain(
+      "! gpu-box: omac runs can't start: omac on gpu-box has no start --profile",
+    );
     expect(result.out).toContain("build-vm (worker): unreachable: machine build-vm is unreachable");
     expect(result.out).toContain("1 node(s) with problems");
   });
@@ -615,7 +621,7 @@ describe("board doctor against the engine", () => {
     const result = await board(["--json", "doctor"]);
     const answer = JSON.parse(result.out) as { nodes: { node: string; warnings: string[] }[] };
     expect(answer.nodes.map((n) => n.node)).toEqual(["self", "gpu-box", "build-vm"]);
-    expect(answer.nodes[1]?.warnings).toHaveLength(2);
+    expect(answer.nodes[1]?.warnings).toHaveLength(3);
   });
 
   test("--help prints the usage", async () => {

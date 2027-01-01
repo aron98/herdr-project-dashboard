@@ -253,7 +253,7 @@ export async function startPlanRun(
       worktree: checkout.worktree,
       clone: checkout.clone,
     }));
-    run = await due(prepareRunFiles(options, run, profile, checkout));
+    run = await due(prepareRunFiles(options, run, profile, checkout, routing));
     await due(grantBridgeCode(store, run, credential, now()));
     run = await launch(
       options,

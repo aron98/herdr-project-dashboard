@@ -22,6 +22,7 @@ import type { RunElevation } from "./elevation.ts";
 import { unappliedKeys } from "./omac-profile.ts";
 
 export * from "./elevation.ts";
+export type { HarnessFacts, LookedUp, NodePath, WritablePlace } from "./omac-harness.ts";
 export * from "./omac-profile.ts";
 export * from "./shared-nodes.ts";
 export * from "./views.ts";

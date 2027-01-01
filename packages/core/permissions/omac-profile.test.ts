@@ -39,6 +39,8 @@ const node = (more: Partial<OmacNodeFacts> = {}): OmacNodeFacts => ({
   skills: ["board-bridge"],
   skillFolders: [],
   worktreeSkills: false,
+  worktreeSettings: [],
+  harness: { folders: new Map(), programs: [], searched: [] },
   ...more,
 });
 
@@ -119,7 +121,7 @@ describe("a run's omac profile (§7.12)", () => {
     ]);
     const { global, defaults } = request([]);
     const clones = [{ project: "site", clone: "/srv/site" }];
-    const found = pathsToFind(["default", "registries"], { global, defaults, clones });
+    const found = pathsToFind(["default", "registries"], { global, defaults, clones }, "claude");
     expect(found.slice(0, 2)).toEqual(["~/data/list.txt", "~/.cache/pkg"]);
     // The closed folders too, since they can be links themselves.
     expect(found).toEqual(

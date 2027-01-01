@@ -429,7 +429,7 @@ export async function startReviewRun(
       head: `${checkout.branch}@${checkout.head}`,
     }));
 
-    run = await due(prepareRunFiles(options, run, profile, checkout));
+    run = await due(prepareRunFiles(options, run, profile, checkout, routing));
     await due(grantBridgeCode(store, run, credential, now()));
     const engineUrl =
       typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;

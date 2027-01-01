@@ -359,7 +359,7 @@ async function run(
       clone: checkout.clone,
       ...(profile.task === "send" ? { task_due: true as const } : {}),
     }));
-    run = await due(prepareRunFiles(options, run, profile, checkout));
+    run = await due(prepareRunFiles(options, run, profile, checkout, routing));
     await due(grantBridgeCode(store, run, credential, now()));
     run = await launch(
       options,

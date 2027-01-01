@@ -112,6 +112,10 @@ if [ "$found" = yes ]; then printf 'board_bridge_version=%s\\n' "$bv"; fi
  *   and exits before starting anything, and `--dry-run` keeps one that
  *   didn't from starting a harness. A failing `start --help` counts as too
  *   old. The same help says whether `start` takes `--sandbox-profile`;
+ * - whether the `omac` that omac-herdr runs takes `start --profile`, which
+ *   omac-herdr passes that option on as: its `start --help` lists it on a line
+ *   of its own (`  -profile string`). omac-herdr's wrapper puts three folders
+ *   before the `PATH`, so omac is looked for in those first;
  * - `board-bridge` registered with omac: a snapshot of the skill, with its
  *   built binary, in omac's skill store (`omac register board-bridge`).
  */
@@ -130,6 +134,15 @@ export const OMAC_SCRIPT = `if o=$(command -v ${OMAC_HERDR} 2>/dev/null); then
     echo omac_herdr_options=yes
   else
     echo omac_herdr_options=no
+  fi
+  if om=$(PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; command -v omac 2>/dev/null); then
+    if "$om" start --help </dev/null 2>&1 | grep -Eq '^ {2}--?profile [^ ]'; then
+      echo omac_profile=yes
+    else
+      echo omac_profile=no
+    fi
+  else
+    echo omac=missing
   fi
 else
   echo omac_herdr=missing
@@ -182,7 +195,16 @@ export function omacFacts(
     );
   } else if (facts.get("omac_herdr_sandbox_profile") !== "yes") {
     problems.push(
-      `omac-herdr on ${node} has no start --sandbox-profile, without which nothing holds a run to its permission sets: update omac-herdr and omac there to versions that have it (§7.12)`,
+      `omac-herdr on ${node} has no start --sandbox-profile, without which nothing holds a run to its permission sets: update omac-herdr there to a version that has it (§7.12)`,
+    );
+  }
+  if (facts.get("omac") === "missing") {
+    problems.push(
+      `omac isn't on the PATH herdr-core runs agents with on ${node}, where omac-herdr looks for it: install it there (§7.9)`,
+    );
+  } else if (facts.get("omac_herdr") !== "missing" && facts.get("omac_profile") !== "yes") {
+    problems.push(
+      `omac on ${node} has no start --profile, which omac-herdr needs to hold a run to its permission sets: update omac there to a version that has it (§7.12)`,
     );
   }
   if (facts.get("board_bridge") !== "yes") {

@@ -34,6 +34,18 @@ import {
   type PermissionSet,
   READONLY_PERMISSION_SET,
 } from "../model/permissions.ts";
+import {
+  CONTROL_FOLDERS,
+  HARNESS_FOLDERS,
+  type HarnessFacts,
+  harnessProblems,
+  type NodePath,
+  OMAC_CONFIG,
+  openedFolders,
+  plantedLink,
+  type WritablePlace,
+} from "./omac-harness.ts";
+import { launcherProblems } from "./omac-launcher.ts";
 
 /** The omac profile's fields the engine writes; omac refuses any it doesn't know. */
 export interface OmacProfile {
@@ -87,21 +99,6 @@ const TOOLCHAIN_FOLDERS = [
  * read-only, unlike the harnesses' own, so a link there is the person's.
  */
 const SKILL_BASES = ["~/.agents/skills", "~/.config/agents/skills"];
-
-/**
- * The folders omac makes writable for each run of a harness, its settings
- * and skills included, so a run can put a link anywhere in them.
- */
-const HARNESS_FOLDERS: Readonly<Record<Harness, readonly string[]>> = {
-  claude: ["~/.claude", "~/.local/share/claude"],
-  opencode: [
-    "~/.config/opencode",
-    "~/.opencode",
-    "~/.local/share/opencode",
-    "~/.local/share/opentui",
-    "~/.local/state/opencode",
-  ],
-};
 
 /** The temporary folders omac makes writable for every run on macOS. */
 const SHARED_TEMP_FOLDERS = ["/var/folders", "/private/var/folders"];
@@ -171,16 +168,6 @@ export function unappliedKeys(name: string, set: PermissionSet): string[] {
   return problems;
 }
 
-/** A path as the engine found it on the node, links followed. */
-export interface NodePath {
-  real: string;
-  directory: boolean;
-  /** Where the path itself is, with only the links of its parent folders followed. */
-  place?: string | undefined;
-  /** Where each link followed on the way is; none when left out. */
-  links?: readonly string[] | undefined;
-}
-
 /** The folder of a granted skill, as omac's registry in the node user's config names it. */
 export interface SkillFolder {
   skill: string;
@@ -209,6 +196,12 @@ export interface OmacNodeFacts {
   skillFolders: readonly SkillFolder[];
   /** Whether the worktree has an omac registry of its own that isn't an empty one. */
   worktreeSkills: boolean;
+  /** omac's own settings files in the worktree that set anything. */
+  worktreeSettings: readonly string[];
+  /** The text of omac's `config.yaml`, when there is one. */
+  launcher?: string | undefined;
+  /** What omac opens for the harness, whatever the profile says. */
+  harness: HarnessFacts;
 }
 
 export interface OmacProfileRequest {
@@ -225,6 +218,8 @@ export interface OmacProfileRequest {
   /** omac's own name of the harness (`claude-code`). */
   omacHarness: string;
   model?: string | undefined;
+  /** The config home the run's account sets ({@link OMAC_HOME_ENV}). */
+  configHome?: string | undefined;
   node: OmacNodeFacts;
 }
 
@@ -238,10 +233,16 @@ type ClosedSettings = Pick<OmacProfileRequest, "global" | "defaults" | "clones">
 /**
  * The paths the engine looks up on the node, links followed: the `read` and
  * `write` entries of the granted sets, the closed folders those are held
- * against, the places a run can write, the toolchains and the granted
- * skills' folders outside the harnesses' own.
+ * against, the places a run can write, the toolchains, the granted skills'
+ * folders outside the harnesses' own and the folders omac opens for the
+ * run's harness.
  */
-export function pathsToFind(sets: readonly string[], settings: ClosedSettings): string[] {
+export function pathsToFind(
+  sets: readonly string[],
+  settings: ClosedSettings,
+  harness: Harness,
+  configHome?: string,
+): string[] {
   const entries = grantedSets(sets, settings.global).flatMap(([, set]) => [
     ...(set?.read ?? []),
     ...(set?.write ?? []),
@@ -253,6 +254,9 @@ export function pathsToFind(sets: readonly string[], settings: ClosedSettings): 
       ...writableAsWritten(settings).map((w) => w.path),
       ...TOOLCHAIN_FOLDERS,
       ...grantedSkills(sets, settings.global).flatMap(skillPaths),
+      ...CONTROL_FOLDERS.map((c) => c.path),
+      ...openedFolders(harness, configHome),
+      ...OMAC_CONFIG,
     ]),
   ];
 }
@@ -302,12 +306,16 @@ function closedAsWritten(settings: ClosedSettings, kind: "read" | "write"): Clos
  * followed: each by its name and, when that is or lies behind a link, by
  * where it leads.
  */
-function closedOnNode(request: OmacProfileRequest, kind: "read" | "write"): ClosedPath[] {
+function closedOnNode(
+  request: OmacProfileRequest,
+  kind: "read" | "write",
+  more: readonly ClosedPath[] = [],
+): ClosedPath[] {
   const { node } = request;
   // A home folder outside the usual places isn't read as `~` by its form.
   const inHome = (path: string) => (path.startsWith("~/") ? `${node.home}/${path.slice(2)}` : path);
   return [
-    ...closedAsWritten(request, kind).flatMap((c) => {
+    ...[...closedAsWritten(request, kind), ...more].flatMap((c) => {
       const named = c.path === "~" ? node.home : inHome(c.path);
       const real = node.paths.get(c.path)?.real ?? named;
       return [...new Set([named, real])].map((path) => ({ ...c, path }));
@@ -315,20 +323,6 @@ function closedOnNode(request: OmacProfileRequest, kind: "read" | "write"): Clos
     { path: node.git, what: "the clone's git folder", inside: true },
     { path: node.worktree, what: "the run's worktree", inside: kind === "write" },
   ];
-}
-
-/** A place a run on the node can write, now or in an earlier run. */
-interface WritablePlace {
-  path: string;
-  /** What it is, for the message: "Claude Code's own folder". */
-  what: string;
-  /**
-   * Whether a run can replace the folder itself by a link, too: on macOS
-   * omac lets a run remove and make again a folder it may write.
-   */
-  itself: boolean;
-  /** Whether omac opens it for the harness, so its skills need no more. */
-  harness?: true;
 }
 
 /** The places runs can write, as the config and the spec name them: any run's, not this one's alone. */
@@ -341,20 +335,31 @@ function writableAsWritten(settings: ClosedSettings): WritablePlace[] {
   });
   return [
     ...Object.entries(global?.permissions ?? {}).flatMap(([name, set]) =>
-      (set.write ?? []).map((path) => ({ path, what: `the set ${name}'s ${path}`, itself: true })),
+      (set.write ?? []).map((path) => ({
+        path,
+        what: `the set ${name}'s ${path}`,
+        itself: true,
+        chosen: true as const,
+      })),
     ),
     ...[...Object.values(HARNESS_FOLDERS).flat(), ...homes].map((path) => ({
       path,
       what: `the agents' own ${path}`,
-      itself: false,
+      itself: true,
       harness: true as const,
     })),
     ...[
       global?.worktree_root ?? defaults.worktree_root,
       BOARD_HOME_DIR,
       ...clones.map((c) => c.clone),
-      ...SHARED_TEMP_FOLDERS,
     ].map((path) => ({ path, what: path, itself: false })),
+    // Not the runs' alone: what else is in there is the person's to judge.
+    ...SHARED_TEMP_FOLDERS.map((path) => ({
+      path,
+      what: path,
+      itself: false,
+      chosen: true as const,
+    })),
   ];
 }
 
@@ -362,28 +367,17 @@ function writableAsWritten(settings: ClosedSettings): WritablePlace[] {
 function writableOnNode(request: OmacProfileRequest): WritablePlace[] {
   const { node } = request;
   return writableAsWritten(request).flatMap((w) => {
-    const named = w.path.startsWith("~/") ? `${node.home}/${w.path.slice(2)}` : w.path;
     const found = node.paths.get(w.path);
+    // One named after a variable is known only by where it is.
+    const named = w.path.startsWith("$")
+      ? found?.real
+      : w.path.startsWith("~/")
+        ? `${node.home}/${w.path.slice(2)}`
+        : w.path;
+    if (named === undefined) return [];
     const paths = [named, found?.place ?? named, found?.real ?? named];
     return [...new Set(paths)].map((path) => ({ ...w, path }));
   });
-}
-
-/**
- * Why where `found` leads can't be trusted: a link on the way is in a place
- * a run can write, so a run may have made it, and could so choose what the
- * next one gets. `undefined` when every link is out of the runs' reach.
- */
-function plantedLink(found: NodePath, writable: readonly WritablePlace[]): string | undefined {
-  for (const link of found.links ?? []) {
-    for (const place of writable) {
-      const relation = pathRelation(link, place.path);
-      if (relation === "inside" || (relation === "same" && place.itself)) {
-        return `${link} is a link in a place runs can write (${place.what}), so a run may have made it`;
-      }
-    }
-  }
-  return undefined;
 }
 
 /**
@@ -457,7 +451,7 @@ export function omacProfile(request: OmacProfileRequest): OmacProfileResult {
   const unsafe = (found: NodePath, kind: "read" | "write" = "read") =>
     /[$\n]/.test(found.real)
       ? "omac would expand the $ in the path"
-      : (closedPathReason(found.real, closed[kind]) ?? plantedLink(found, writable));
+      : (closedPathReason(found.real, closed[kind]) ?? plantedLink(found.links, writable));
 
   const skills = new Set(grantedSkills(request.sets, request.global));
   const folders = skillFoldersToRead(request, skills, writable, unsafe);
@@ -468,6 +462,19 @@ export function omacProfile(request: OmacProfileRequest): OmacProfileResult {
     // One that leads somewhere closed, or that omac would misread, is left out.
     if (found?.directory === true && unsafe(found) === undefined) read.push(found.real);
   }
+  problems.push(
+    ...harnessProblems({
+      harness: request.harness,
+      configHome: request.configHome,
+      facts: node.harness,
+      writable,
+      closed: closedOnNode(request, "read", CONTROL_FOLDERS),
+      closedToRead: closed.read,
+    }),
+    ...launcherProblems(node.launcher ?? "", request.harness).map(
+      (p) => `omac's own config on the node (config.yaml): ${p}`,
+    ),
+  );
   const allow: string[] = [];
   if (readonly) {
     read.push(node.worktree);
@@ -537,6 +544,11 @@ export function omacProfile(request: OmacProfileRequest): OmacProfileResult {
   if (node.worktreeSkills) {
     problems.push(
       "the worktree registers skills with omac itself (.opencode/sidecar.json), which a run or the repository can write and omac prefers to the node user's own: remove that file from the worktree, and from the repository if it is committed",
+    );
+  }
+  if (node.worktreeSettings.length > 0) {
+    problems.push(
+      `the worktree has settings for omac itself (${node.worktreeSettings.join(", ")}), which a run or the repository can write: they can give the run a tool cache other runs use, or change a skill outside the sandbox. Move them to omac's config in the node user's ~/.config/omac, and remove the file from the worktree, and from the repository if it is committed`,
     );
   }
   const extra = [...new Set(node.skills)].filter((name) => !skills.has(name));

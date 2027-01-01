@@ -8,8 +8,10 @@ import {
   CONFIG_DEFAULTS,
   grantedSkills,
   type Harness,
+  type LookedUp,
   type NodePath,
   OMAC_HARNESS_NAMES,
+  OMAC_HOME_ENV,
   type OmacNodeFacts,
   type OmacProfile,
   omacProfile,
@@ -22,6 +24,12 @@ import {
 import { guardedScript } from "../dispatch/git.ts";
 import type { ExecResult, NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
+
+/**
+ * What omac reads in a worktree's `.opencode/` besides its skills: its
+ * launcher's settings (where the run's tool cache is) and the skills'.
+ */
+const WORKTREE_SETTINGS = ["oh-my-agentic-coder.yaml", "skill-config.yaml"];
 
 /** The names of these commands in `exec` calls (their `$0`). */
 export const SCRATCH = "board-scratch";
@@ -56,9 +64,12 @@ mkdir -m 700 "$base/$1" && printf '%s\\n' "$base/$1"
 /**
  * Prints of each argument, by its index, `path=<index> <d|f> <real path>`
  * when it is there, `place=<index> <path>`, the path with its parent's links
- * followed, and `link=<index> <path>` for each link on the way; then
- * `end=yes`. A path with a line break in it, which could pass for a line of
- * its own, counts as not there.
+ * followed, and `link=<index> <path>` for each link on the way, the last two
+ * also when nothing is there; then `end=yes`. A path with a line break in
+ * it, which could pass for a line of its own, counts as not there. One that
+ * starts with one of the variables omac goes by is skipped when it isn't
+ * set. `odd=<index>` is one that isn't absolute, or has a `.`, `..` or line
+ * break in it.
  *
  * `walk <path> <index>` follows the links one by one, as the system does, and
  * sets `at` to where they lead.
@@ -73,27 +84,65 @@ walk() {
     case "$c" in "" | .) continue ;; ..) at=\${at%/*}; continue ;; *"$nl"*) return 1 ;; esac
     if [ ! -L "$at/$c" ]; then at=$at/$c; continue; fi
     n=$((n + 1))
-    [ $n -le 40 ] && to=$(readlink "$at/$c") && [ -n "$to" ] || return 1
     [ -z "$2" ] || printf 'link=%s %s\\n' "$2" "$at/$c"
+    [ $n -le 40 ] && to=$(readlink "$at/$c") && [ -n "$to" ] || return 1
     case "$to" in /*) at="" ;; esac
     rest=$to\${rest:+/$rest}
   done
   [ -n "$at" ] || at=/
 }
-i=0
+i=-1
 for p in "$@"; do
+  i=$((i + 1))
+  case "$p" in
+    '$CLAUDE_CONFIG_DIR') p=\${CLAUDE_CONFIG_DIR:-}; [ -n "$p" ] || continue ;;
+    '$XDG_DATA_HOME/'*) [ -n "\${XDG_DATA_HOME:-}" ] || continue; p=$XDG_DATA_HOME/\${p#*/} ;;
+    '$XDG_CONFIG_HOME/'*) [ -n "\${XDG_CONFIG_HOME:-}" ] || continue; p=$XDG_CONFIG_HOME/\${p#*/} ;;
+    '$XDG_CACHE_HOME/'*) [ -n "\${XDG_CACHE_HOME:-}" ] || continue; p=$XDG_CACHE_HOME/\${p#*/} ;;
+  esac
   case "$p" in "~") p=$HOME ;; "~/"*) p=$HOME/\${p#"~/"} ;; esac
+  case "$p/" in / | *"$nl"* | */./* | */../* | [!/]*) [ "$p" = / ] || echo "odd=$i" ;; esac
   case "$p" in
     /*)
       if walk "$p" $i && [ -e "$at" ]; then
         if [ -d "$at" ]; then d=d; else d=f; fi
         printf 'path=%s %s %s\\n' $i $d "$at"
-        walk "$(dirname "$p")" "" && printf 'place=%s %s/%s\\n' $i "\${at%/}" "$(basename "$p")"
-      fi ;;
+      fi
+      case "$p" in
+        *"$nl"*) ;;
+        *) if walk "$(dirname "$p")" ""; then printf 'place=%s %s/%s\\n' $i "\${at%/}" "$(basename "$p")"; fi ;;
+      esac ;;
   esac
-  i=$((i + 1))
 done
 echo end=yes
+`;
+
+/**
+ * Adds to the paths to find the program `$harness` and the folders of the
+ * `PATH`, and prints which they are (`program=<index>`, `script=<index>` when
+ * it starts with `#!`, `searched=<index>`). omac-herdr's wrapper puts three
+ * folders before the `PATH`, and without it they come last: both are looked at.
+ */
+const SEARCH_SCRIPT = `more="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+for all in "$more:$PATH" "$PATH:$more"; do
+  rest=$all:
+  while [ -n "$rest" ]; do
+    d=\${rest%%:*} rest=\${rest#*:}
+    case "$d" in /*) ;; *) continue ;; esac
+    if [ -f "$d/$harness" ] && [ -x "$d/$harness" ]; then
+      echo "program=$#"
+      if [ "$(head -c 2 "$d/$harness" 2>/dev/null | tr -d '\\000')" = '#!' ]; then echo "script=$#"; fi
+      set -- "$@" "$d/$harness"
+      break
+    fi
+  done
+done
+rest=$PATH:
+while [ -n "$rest" ]; do
+  d=\${rest%%:*} rest=\${rest#*:}
+  echo "searched=$#"
+  set -- "$@" "$d"
+done
 `;
 
 /**
@@ -150,7 +199,8 @@ write_git_config() {
 
 /**
  * `$1` {@link PROFILE_FACTS}, `$2` worktree, `$3` clone, `$4` `rw` or `ro`,
- * `$5` the profile's name, then the paths to find. Writes the run's git
+ * `$5` the profile's name, `$6` the harness's program, then the paths to
+ * find. Writes the run's git
  * config and, for a run that commits, makes the files and folders the profile
  * keeps read-only or opens, since omac skips a path that isn't there: a run
  * could create a missing `config.worktree` itself. git removes the empty
@@ -159,6 +209,9 @@ write_git_config() {
  * doesn't take for a branch, stays in it and in its logs. Prints `key=value` lines,
  * the paths as {@link FIND_SCRIPT} does and omac's skill registries in
  * base64: the person's as `skills`, one in the worktree as `worktree_skills`.
+ * `launcher` is the text of omac's own config, in base64, and
+ * `worktree_settings` one of omac's own settings files in the worktree
+ * that isn't blank.
  */
 const FACTS_SCRIPT = `${GIT_CONFIG_SCRIPT}board_guard "$2" "$3"
 [ ! -L "$2" ] || refuse "the worktree $2 is a link, which the board didn't make: remove it"
@@ -171,14 +224,27 @@ write_git_config "${GIT_CONFIGS_DIR}/$5" || { echo "the run's git config can't b
 printf 'home=%s\\nworktree=%s\\ngit=%s\\nadmin=%s\\ngit_config=%s\\n' "$(real "$HOME")" "$bg_dir" "$bg_common" "$bg_git" "$config"
 f="\${XDG_CONFIG_HOME:-$HOME/.config}/omac/sidecar.json"
 if [ -e "$f" ]; then printf 'skills=%s\\n' "$(base64 <"$f" | tr -d '\\n')"; fi
+f="\${XDG_CONFIG_HOME:-$HOME/.config}/omac/config.yaml"
+if [ -e "$f" ]; then
+  text=$(base64 <"$f" | tr -d '\\n') && { [ -n "$text" ] || [ ! -s "$f" ]; } ||
+    { echo "omac's config $f can't be read" >&2; exit 1; }
+  printf 'launcher=%s\\n' "$text"
+fi
 f="$bg_dir/.opencode/sidecar.json"
 if [ -f "$f" ]; then
   printf 'worktree_skills=%s\\n' "$(base64 <"$f" | tr -d '\\n')"
 elif [ -e "$f" ] || [ -L "$f" ]; then
   echo worktree_skills=
 fi
-shift 5
-${FIND_SCRIPT}`;
+for name in ${WORKTREE_SETTINGS.join(" ")}; do
+  f="$bg_dir/.opencode/$name"
+  if [ ! -e "$f" ] && [ ! -L "$f" ]; then continue; fi
+  if [ -f "$f" ] && [ -r "$f" ] && ! LC_ALL=C grep -qv '^[[:space:]]*$' "$f"; then continue; fi
+  echo "worktree_settings=.opencode/$name"
+done
+harness=$6
+shift 6
+${SEARCH_SCRIPT}${FIND_SCRIPT}`;
 
 /** `$1` the profile's name, `$2` its text: written whole, for the node user alone. */
 const WRITE_PROFILE_SCRIPT = `umask 077
@@ -265,26 +331,42 @@ function hasSkills(encoded: string): boolean {
   }
 }
 
-/** Reads what {@link FIND_SCRIPT} printed of `entries`; other lines are left alone. */
-function readPaths(output: string, entries: readonly string[]): Map<string, NodePath> {
-  const paths = new Map<string, NodePath>();
-  const places = new Map<string, string>();
-  const links = new Map<string, string[]>();
+/** Reads what {@link FIND_SCRIPT} printed of each path, by its index; other lines are left alone. */
+function readLookups(output: string): Map<number, LookedUp> {
+  const all = new Map<number, LookedUp & { links: string[] }>();
+  const of = (index: string | undefined) => {
+    const at = all.get(Number(index)) ?? { links: [] };
+    all.set(Number(index), at);
+    return at;
+  };
   for (const line of output.split("\n")) {
-    const found = /^(?:path=(\d+) ([df])|(place|link)=(\d+)) (\/.*)$/.exec(line);
-    const entry = entries[Number(found?.[1] ?? found?.[4])];
-    const path = found?.[5];
-    if (entry === undefined || path === undefined) continue;
-    if (found?.[3] === "place") places.set(entry, path);
-    else if (found?.[3] === "link") links.set(entry, [...(links.get(entry) ?? []), path]);
-    else paths.set(entry, { real: path, directory: found?.[2] === "d" });
+    const [, index, kind, real] = /^path=(\d+) ([df]) (\/.*)$/.exec(line) ?? [];
+    if (real !== undefined) of(index).found = { real, directory: kind === "d" };
+    const [, what, where, path] = /^(place|link)=(\d+) (\/.*)$/.exec(line) ?? [];
+    if (what === "place") of(where).place = path;
+    else if (path !== undefined) of(where).links.push(path);
+    const [, mark, marked] = /^(odd|script)=(\d+)$/.exec(line) ?? [];
+    if (mark !== undefined) of(marked)[mark as "odd" | "script"] = true;
   }
-  for (const [entry, found] of paths) {
-    const place = places.get(entry);
+  for (const { found, place, links } of all.values()) {
+    if (found === undefined) continue;
     if (place !== undefined) found.place = place;
-    if (links.has(entry)) found.links = links.get(entry);
+    if (links.length > 0) found.links = links;
   }
-  return paths;
+  return all;
+}
+
+/** Those of `entries` that are there, by their name. */
+function pathsThere(
+  lookups: ReadonlyMap<number, LookedUp>,
+  entries: readonly string[],
+): Map<string, NodePath> {
+  return new Map(
+    entries.flatMap((entry, i) => {
+      const found = lookups.get(i)?.found;
+      return found === undefined ? [] : [[entry, found] as const];
+    }),
+  );
 }
 
 /** Throws when the output of {@link FIND_SCRIPT} was cut short: a link could be missing. */
@@ -301,6 +383,7 @@ type ProfileFacts = Omit<OmacNodeFacts, "scratch" | "skills" | "skillFolders"> &
 export function parseProfileFacts(output: string, entries: readonly string[]): ProfileFacts {
   const values = new Map<string, string>();
   const skills: RegisteredSkill[] = [];
+  const worktreeSettings: string[] = [];
   for (const line of output.split("\n")) {
     const at = line.indexOf("=");
     if (at <= 0) continue;
@@ -311,6 +394,8 @@ export function parseProfileFacts(output: string, entries: readonly string[]): P
       } catch (error) {
         throw new Error(`omac's list of registered skills can't be read: ${String(error)}`);
       }
+    } else if (key === "worktree_settings") {
+      worktreeSettings.push(value);
     } else {
       values.set(key, value);
     }
@@ -322,15 +407,32 @@ export function parseProfileFacts(output: string, entries: readonly string[]): P
   };
   requireEnd(output);
   const own = values.get("worktree_skills");
+  const lookups = readLookups(output);
+  const listed = (key: string) =>
+    [...output.matchAll(new RegExp(`^${key}=(\\d+)$`, "gm"))].map(
+      (m): LookedUp => lookups.get(Number(m[1])) ?? { links: [] },
+    );
   return {
     home: of("home"),
     worktree: of("worktree"),
     git: of("git"),
     admin: of("admin"),
     gitConfig: of("git_config"),
-    paths: readPaths(output, entries),
+    paths: pathsThere(lookups, entries),
     skills,
     worktreeSkills: own !== undefined && hasSkills(own),
+    worktreeSettings,
+    launcher: Buffer.from(values.get("launcher") ?? "", "base64").toString("utf8"),
+    harness: {
+      folders: new Map(
+        entries.flatMap((entry, i) => {
+          const at = lookups.get(i);
+          return at === undefined ? [] : [[entry, at] as const];
+        }),
+      ),
+      programs: listed("program"),
+      searched: listed("searched"),
+    },
   };
 }
 
@@ -354,7 +456,7 @@ async function skillFolders(
     }),
   );
   requireEnd(output);
-  const paths = readPaths(output, folders);
+  const paths = pathsThere(readLookups(output), folders);
   return skills.flatMap(({ name: skill, folder: path }) =>
     path === undefined ? [] : [{ skill, path, found: paths.get(path) }],
   );
@@ -377,6 +479,8 @@ export async function writeOmacProfile(
   run: Run,
   profile: Pick<ResolvedProfile, "argv" | "model">,
   checkout: { worktree: string; clone: string },
+  /** What the run's account sets in its environment (§7.11). */
+  accountEnv: Readonly<Record<string, string>> = {},
 ): Promise<string> {
   const sets = run.permissions?.sets ?? [];
   const { node } = run;
@@ -390,7 +494,10 @@ export async function writeOmacProfile(
         Object.values(p.nodes ?? {}).map((n) => ({ project: p.slug, clone: n.clone })),
       ),
   };
-  const entries = pathsToFind(sets, settings);
+  const harness = profile.argv[0] as Harness;
+  const homeEnv = OMAC_HOME_ENV[harness];
+  const configHome = homeEnv === null ? undefined : accountEnv[homeEnv] || undefined;
+  const entries = pathsToFind(sets, settings, harness, configHome);
   const facts = parseProfileFacts(
     await must(
       "look up what the run's sandbox needs",
@@ -403,6 +510,7 @@ export async function writeOmacProfile(
           checkout.clone,
           run.kind === "implement" ? "rw" : "ro",
           name,
+          harness,
           ...entries,
         ]),
         { timeoutSeconds: 30 },
@@ -410,7 +518,6 @@ export async function writeOmacProfile(
     ),
     entries,
   );
-  const harness = profile.argv[0] as Harness;
   const granted = grantedSkills(sets, store.global);
   const result = omacProfile({
     run: run.id,
@@ -419,6 +526,7 @@ export async function writeOmacProfile(
     harness,
     omacHarness: OMAC_HARNESS_NAMES[harness],
     model: profile.model,
+    configHome,
     node: {
       ...facts,
       scratch: run.scratch,

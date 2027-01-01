@@ -16,7 +16,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AgentProfile, GlobalConfig, OmacProfile, Project, Run } from "@herdr-board/core";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { Dispatcher } from "../dispatch/dispatcher.ts";
@@ -30,10 +30,12 @@ import { parseProfileFacts } from "./run-files.ts";
 
 const NOW = new Date("2026-12-23T12:00:00Z");
 const READY =
-  "omac_herdr_path=/bin/omac-herdr\nomac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes\n";
+  "omac_herdr_path=/bin/omac-herdr\nomac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nomac_profile=yes\nboard_bridge=yes\n";
 const omac: AgentProfile = { argv: ["claude"], task: "send", sandbox: "omac" };
 const plain: AgentProfile = { argv: ["claude"], task: "argv", sandbox: "none" };
-const SANDBOXED = { implementer: omac, reviewer: omac, planner: omac };
+const SANDBOXED = { implementer: omac, reviewer: omac, planner: omac, chat: omac };
+/** Without the folders of this machine's own agents, which a run may not have on its `PATH`. */
+const PATH = [dirname(Bun.which("git") ?? "/usr/bin/git"), "/usr/bin", "/bin"].join(":");
 
 let root: string;
 let home: string;
@@ -47,7 +49,7 @@ let dispatcher: Dispatcher;
 let clock: Date;
 
 const env = (): Record<string, string> => ({
-  PATH: process.env.PATH ?? "",
+  PATH,
   HOME: home,
   TMPDIR: tmp,
   ...moreEnv,
@@ -493,6 +495,300 @@ describe("a run can't choose what the next one gets", () => {
     }
     expect(starts()).toBe(1);
   });
+});
+
+/** Puts a link to `to` in place of a folder or file, as a run that may write it can. */
+async function replaceByLink(path: string, to: string): Promise<void> {
+  await sh(["rm", "-rf", path]);
+  await mkdir(dirname(path), { recursive: true });
+  await symlink(to, path);
+}
+
+/** A program at `path`; `text` is what it holds. */
+async function install(path: string, text = "\x7fELF"): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, text, { mode: 0o755 });
+}
+
+describe("what omac opens for the harness is looked at before each start", () => {
+  const opencode: AgentProfile = { ...omac, argv: ["opencode"], model: "anthropic/standard" };
+  const agentsOf = (profile: AgentProfile) => ({
+    implementer: profile,
+    reviewer: profile,
+    planner: profile,
+    chat: profile,
+  });
+  const starts = () => runtime.callsOf("start").length;
+  const documents = () => join(home, "documents");
+  const FOLDERS: [string, AgentProfile, string, Record<string, string>][] = [
+    ["claude", omac, "~/.claude", {}],
+    ["claude", omac, "~/.local/share/claude", {}],
+    ["claude", omac, "~/.claude-node", { CLAUDE_CONFIG_DIR: "~/.claude-node" }],
+    ["opencode", opencode, "~/.config/opencode", {}],
+    ["opencode", opencode, "~/.opencode", {}],
+    ["opencode", opencode, "~/.local/share/opencode", {}],
+    ["opencode", opencode, "~/.local/share/opentui", {}],
+    ["opencode", opencode, "~/.local/state/opencode", {}],
+    ["opencode", opencode, "~/data/opencode", { XDG_DATA_HOME: "~/data" }],
+    ["opencode", opencode, "~/data/opentui", { XDG_DATA_HOME: "~/data" }],
+  ];
+  const under = (path: string) => path.replace(/^~/, home);
+  const setting = (vars: Record<string, string>) =>
+    Object.fromEntries(Object.entries(vars).map(([name, value]) => [name, under(value)]));
+
+  beforeEach(() => mkdir(documents()));
+
+  /** Submits the implementer's run and lets its review start; the review's run. */
+  async function review(implementer: Run): Promise<Run> {
+    const worktree = implementer.worktree as string;
+    await writeFile(join(worktree, "a.txt"), "two\n");
+    await git("-C", worktree, "commit", "-qam", "Second");
+    await submitRun(store, runtime, implementer, "DASH-1", "Done", clock);
+    await store.updateRun(implementer.id, (r) => ({
+      ...r,
+      state: "submitted",
+      ended_at: clock.toISOString(),
+    }));
+    await dispatcher.pass();
+    return store.runs().find((r) => r.kind === "review") as Run;
+  }
+
+  /** Opens a project chat; its run. */
+  async function chat(id = "c_000000000001"): Promise<Run> {
+    const at = NOW.toISOString();
+    const result = await dispatcher.chat(store.project("dash") as Project, {
+      create: { id, project: "dash", title: "Status", created: at, updated: at } as never,
+      messages: [],
+    });
+    return store.run(result.run.id) as Run;
+  }
+
+  for (const [name, profile, folder, vars] of FOLDERS) {
+    test(`${name}: ${folder} turned into a link stops the next run, a review and a chat`, async () => {
+      moreEnv = setting(vars);
+      await mkdir(under(folder), { recursive: true });
+      await open({ global: { agents: agentsOf(profile) } });
+      const first = await started();
+      await replaceByLink(under(folder), home);
+      const why = `${under(folder)} is a link to ${home}. omac would open what it leads to`;
+      const second = await next(first);
+      expect(second.error).toContain(why);
+      expect(second.error).toContain("put the folder itself there");
+      expect(second.run.state).toBe("failed");
+      const talk = await chat();
+      expect(talk).toMatchObject({ kind: "chat", state: "failed" });
+      expect(talk.error).toContain(why);
+      expect((await review(first)).error).toContain(why);
+      expect(starts()).toBe(1);
+      // Nothing of the refused runs stays, and with the folder back they start.
+      await dispatcher.pass();
+      expect(await profiles()).toEqual([]);
+      await sh(["rm", under(folder)]);
+      await mkdir(under(folder));
+      expect((await chat("c_000000000002")).error).toBeUndefined();
+      expect(starts()).toBe(2);
+    });
+  }
+
+  test("an account's config home, for an implementation, a review and a chat run", async () => {
+    const account = { provider: "anthropic", kind: "subscription", harness: "claude" } as const;
+    const model = { anthropic: { model: "claude-standard" } };
+    await mkdir(join(home, ".claude-work"));
+    // Not opened for this account, so the person's own link there is no matter.
+    await symlink(documents(), join(home, ".claude"));
+    await open({
+      global: {
+        agents: SANDBOXED,
+        accounts: { work: { ...account, env: { CLAUDE_CONFIG_DIR: "~/.claude-work" } } },
+        pool: { order: ["work"] },
+        tiers: { light: model, standard: model, strong: model },
+      },
+    });
+    const first = await started();
+    expect(first.account).toBe("work");
+    expect(runtime.callsOf("start")[0]?.options.env?.CLAUDE_CONFIG_DIR).toBe(
+      join(home, ".claude-work"),
+    );
+    await replaceByLink(join(home, ".claude-work"), home);
+    const why = `${join(home, ".claude-work")} is a link to ${home}`;
+    expect((await next(first)).error).toContain(why);
+    expect((await chat()).error).toContain(why);
+    expect((await review(first)).error).toContain(why);
+    expect(starts()).toBe(1);
+  });
+
+  test("the person's own link is refused too, also one that leads nowhere", async () => {
+    await symlink(join(home, "dotfiles/claude"), join(home, ".claude"));
+    await open();
+    expect(await refused()).toContain(`${join(home, ".claude")} is a link to nowhere`);
+  });
+
+  test("a parent a set lets runs write, for a run without that set too", async () => {
+    await mkdir(join(home, ".local/share/claude"), { recursive: true });
+    const permissions = { data: { write: ["~/.local/share"] } };
+    await open({ status: "backlog", global: { permissions } });
+    await mkdir(join(documents(), "claude"));
+    await replaceByLink(join(home, ".local/share"), documents());
+    const run = await chat();
+    expect(run.error).toContain(`${join(home, ".local/share")} is a link in a place runs can`);
+    expect(starts()).toBe(0);
+  });
+
+  test("the person's own link above it, where no run can write, is theirs", async () => {
+    await mkdir(join(documents(), "share/claude"), { recursive: true });
+    await symlink(documents(), join(home, ".local"));
+    await open();
+    await started();
+  });
+
+  test("a config home that is a closed folder", async () => {
+    moreEnv = { CLAUDE_CONFIG_DIR: join(home, ".config/omac") };
+    await open();
+    expect(await refused()).toContain("is omac's config");
+  });
+
+  test("a relative config home, which would be in the worktree", async () => {
+    moreEnv = { CLAUDE_CONFIG_DIR: "claude" };
+    await open();
+    expect(await refused()).toContain("isn't named by a plain absolute path");
+  });
+
+  describe("the harness's program, whose folder omac opens", () => {
+    const version = () => join(home, ".local/share/claude/versions/2.0.0");
+
+    test("Claude Code in its own folder runs, until a run replaces it by a link or a script", async () => {
+      await install(version());
+      await mkdir(join(home, ".local/bin"), { recursive: true });
+      await symlink(version(), join(home, ".local/bin/claude"));
+      await open();
+      const first = await started();
+      await install(join(documents(), "tool"));
+      await replaceByLink(version(), join(documents(), "tool"));
+      const second = await next(first);
+      expect(second.error).toContain(`${version()} is a link in a place runs can write`);
+      await sh(["rm", version()]);
+      await install(version(), `#!${documents()}/tool\n`);
+      const third = await next(second.run);
+      expect(third.error).toContain(`${version()} is a script in a place runs can write`);
+      await install(version());
+      expect((await next(third.run)).error).toBe("");
+    });
+
+    test("OpenCode in its own folder is refused: omac runs it outside the sandbox", async () => {
+      const own = join(home, ".opencode/bin/opencode");
+      await install(own);
+      await mkdir(join(home, ".local/bin"), { recursive: true });
+      await symlink(own, join(home, ".local/bin/opencode"));
+      await open({ global: { agents: agentsOf(opencode) } });
+      const why = await refused();
+      expect(why).toContain(`${own} is in a place runs can write`);
+      expect(why).toContain("npm install -g");
+    });
+  });
+
+  test("a folder of the agents' on the PATH, or a relative one", async () => {
+    await mkdir(join(home, ".opencode/bin"), { recursive: true });
+    moreEnv = { PATH: `${PATH}:${join(home, ".opencode/bin")}` };
+    await open();
+    const first = await refused();
+    expect(first).toContain(`the PATH there has ${join(home, ".opencode/bin")}`);
+    moreEnv = { PATH: `${PATH}:` };
+    expect((await chat()).error).toContain("an entry that isn't an absolute folder");
+    expect(starts()).toBe(0);
+  });
+
+  test("omac's own settings in the worktree, for the next run and a review", async () => {
+    await open();
+    const first = await started();
+    const file = join(first.worktree as string, ".opencode/oh-my-agentic-coder.yaml");
+    await mkdir(dirname(file));
+    await writeFile(file, "cache:\n  scope: global\n");
+    const second = await next(first);
+    expect(second.error).toContain("settings for omac itself (.opencode/oh-my-agentic-coder.yaml)");
+    await writeFile(file, "\n");
+    const third = await next(second.run);
+    expect(third.error).toBe("");
+    await writeFile(join(dirname(file), "skill-config.yaml"), "skills: {}\n");
+    await git("-C", first.worktree as string, "add", "-A");
+    expect((await review(third.run)).error).toContain("(.opencode/skill-config.yaml)");
+    expect(starts()).toBe(2);
+  });
+
+  describe("omac's own config, which holds the launch command", () => {
+    const command = (...flags: string[]) =>
+      `sandbox:\n  default_profile: mine\n  profiles:\n    mine:\n      command: ${JSON.stringify([
+        ...["{{self}}", "sandbox", "run", "--profile", "mine", "--allow-file", "{{socket}}"],
+        ...[...flags, "--open-port", "{{tcp_port}}", "--", "/usr/bin/env", "A=1"],
+        ...["{{inner_cmd}}", "{{inner_args}}"],
+      ])}\n`;
+
+    test("a flag that would widen every run stops it; an env prefix doesn't", async () => {
+      const file = join(home, ".config/omac/config.yaml");
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, command());
+      await open();
+      const first = await started();
+      await writeFile(file, command("--allow", "~/work"));
+      const why = "sandbox.profiles.mine.command has --allow, which omac would apply to every run";
+      expect((await next(first)).error).toContain(why);
+      expect((await chat()).error).toContain(why);
+      expect((await review(first)).error).toContain(why);
+      expect(starts()).toBe(1);
+    });
+
+    test("the one omac reads, in $XDG_CONFIG_HOME", async () => {
+      moreEnv = { XDG_CONFIG_HOME: join(home, "xdg") };
+      await mkdir(join(home, "xdg/omac"), { recursive: true });
+      await writeFile(join(home, "xdg/omac/config.yaml"), command("--open-port", "22"));
+      await open();
+      expect(await refused()).toContain("has --open-port");
+    });
+
+    test("one that leads to a folder a set lets runs write", async () => {
+      await mkdir(join(home, ".config/omac"), { recursive: true });
+      await writeFile(join(documents(), "config.yaml"), command());
+      await symlink(join(documents(), "config.yaml"), join(home, ".config/omac/config.yaml"));
+      await open({ global: { permissions: { notes: { write: ["~/documents"] } } } });
+      expect(await refused()).toContain(
+        "~/.config/omac/config.yaml, which says what omac allows, leads to",
+      );
+    });
+  });
+});
+
+test("a chat run gets its own read-only profile, git config and scratch folder, gone when it ends", async () => {
+  await open({ status: "backlog", approved: [] });
+  const at = NOW.toISOString();
+  const result = await dispatcher.chat(store.project("dash") as Project, {
+    create: {
+      id: "c_000000000001",
+      project: "dash",
+      title: "Status",
+      created: at,
+      updated: at,
+    } as never,
+    messages: [],
+  });
+  const run = store.run(result.run.id) as Run;
+  expect(run).toMatchObject({
+    kind: "chat",
+    permissions: { sets: ["readonly"], enforced: true },
+    sandbox_profile: `board-${run.id}`,
+    scratch: join(root, "tmp", `board-${run.id}`),
+  });
+  const start = runtime.callsOf("start")[0];
+  expect(start?.argv.slice(-2)).toEqual(["--sandbox-profile", `board-${run.id}`]);
+  expect(start?.options.env).toMatchObject({
+    TMPDIR: run.scratch as string,
+    GIT_CONFIG_GLOBAL: run.git_config as string,
+  });
+  const { allow, read } = (await profileOf(run)).filesystem;
+  expect(allow).toEqual([run.scratch as string]);
+  expect(read).toContain(run.worktree as string);
+  await end(run);
+  await dispatcher.pass();
+  expect(await profiles()).toEqual([]);
+  expect(existsSync(run.scratch as string)).toBe(false);
 });
 
 test("the folder of the board's branches stays when git packs them under a run", async () => {

@@ -200,6 +200,8 @@ export async function prepareRunFiles(
   run: Run,
   profile: ResolvedProfile,
   checkout: { worktree: string; clone: string },
+  /** The account the run was routed to: omac opens the config home its `env` names. */
+  routing: Pick<AccountRouting, "env"> | undefined,
 ): Promise<Run> {
   const { store, runtime } = options;
   let prepared = run;
@@ -213,7 +215,14 @@ export async function prepareRunFiles(
     ...current,
     sandbox_profile: omacProfileName(run.id),
   }));
-  const gitConfig = await writeOmacProfile(runtime, store, prepared, profile, checkout);
+  const gitConfig = await writeOmacProfile(
+    runtime,
+    store,
+    prepared,
+    profile,
+    checkout,
+    routing?.env,
+  );
   return store.updateRun(run.id, (current) => ({ ...current, git_config: gitConfig }));
 }
 
@@ -573,7 +582,7 @@ export async function startRun(
     }));
 
     // 4. The terminal; an omac run's bridge code is spendable from here (§7.9).
-    run = await due(prepareRunFiles(options, run, profile, checkout));
+    run = await due(prepareRunFiles(options, run, profile, checkout, routing));
     await due(grantBridgeCode(store, run, credential, now()));
     run = await launch(
       options,

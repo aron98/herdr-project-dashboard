@@ -111,7 +111,7 @@ describe("the omac check (§7.9)", () => {
       omacFacts(
         "gpu-box",
         parseFacts(
-          `omac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes\nboard_bridge_version=${bridge}\n`,
+          `omac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nomac_profile=yes\nboard_bridge=yes\nboard_bridge_version=${bridge}\n`,
         ),
         engine,
       )?.problems;
@@ -128,7 +128,7 @@ describe("the omac check (§7.9)", () => {
     // This build's engine serves the bridge of this checkout, and one from before.
     expect(
       facts(
-        "omac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes\nboard_bridge_version=",
+        "omac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nomac_profile=yes\nboard_bridge=yes\nboard_bridge_version=",
       )?.problems,
     ).toEqual([]);
   });
@@ -136,19 +136,22 @@ describe("the omac check (§7.9)", () => {
   test("nothing missing with omac-herdr 0.5.0 and a registered board-bridge", () => {
     expect(
       facts(
-        "omac_herdr_path=/h/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes\n",
+        "omac_herdr_path=/h/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nomac_profile=yes\nboard_bridge=yes\n",
       ),
     ).toEqual({
       problems: [],
       omacHerdrVersion: "0.5.0",
     });
     expect(
-      facts("omac_herdr_version=0.10.1\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes")
-        ?.problems,
+      facts(
+        "omac_herdr_version=0.10.1\nomac_herdr_sandbox_profile=yes\nomac_profile=yes\nboard_bridge=yes",
+      )?.problems,
     ).toEqual([]);
     // A wrapper without a readable version, whose start takes --model and --effort.
     expect(
-      facts("omac_herdr_options=yes\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes")?.problems,
+      facts(
+        "omac_herdr_options=yes\nomac_herdr_sandbox_profile=yes\nomac_profile=yes\nboard_bridge=yes",
+      )?.problems,
     ).toEqual([]);
   });
 
@@ -160,14 +163,18 @@ describe("the omac check (§7.9)", () => {
       expect.stringContaining("omac register board-bridge"),
     ]);
     expect(
-      facts("omac_herdr_version=0.4.1\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes")?.problems,
+      facts(
+        "omac_herdr_version=0.4.1\nomac_herdr_sandbox_profile=yes\nomac_profile=yes\nboard_bridge=yes",
+      )?.problems,
     ).toEqual([
       expect.stringContaining(
         "omac-herdr on gpu-box is version 0.4.1; omac runs need 0.5.0 or newer",
       ),
     ]);
     expect(
-      facts("omac_herdr_options=no\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes")?.problems,
+      facts(
+        "omac_herdr_options=no\nomac_herdr_sandbox_profile=yes\nomac_profile=yes\nboard_bridge=yes",
+      )?.problems,
     ).toEqual([expect.stringContaining("omac-herdr on gpu-box is too old")]);
     expect(facts("board_version=1.0.0")).toBeUndefined();
   });
@@ -187,14 +194,17 @@ describe("the omac check (§7.9)", () => {
     expect(compareVersions("0.5.1-rc1", "0.5.0")).toBeGreaterThan(0);
     expect(compareVersions("0.5.0+build.7", "0.5.0")).toBe(0);
     expect(
-      facts("omac_herdr_version=0.5.0-rc1\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes")
-        ?.problems,
+      facts(
+        "omac_herdr_version=0.5.0-rc1\nomac_herdr_sandbox_profile=yes\nomac_profile=yes\nboard_bridge=yes",
+      )?.problems,
     ).toEqual([expect.stringContaining("is version 0.5.0-rc1; omac runs need 0.5.0 or newer")]);
   });
 
   test("requireOmac runs the check on the node and throws what is missing", async () => {
     const runtime = new FakeRuntime({ topology: Topology.fromConfig(gpuBox) }).onExec(
-      omacAnswers("omac_herdr_version=0.4.1\nomac_herdr_sandbox_profile=yes\nboard_bridge=no\n"),
+      omacAnswers(
+        "omac_herdr_version=0.4.1\nomac_herdr_sandbox_profile=yes\nomac_profile=yes\nboard_bridge=no\n",
+      ),
     );
     await expect(requireOmac(runtime, "gpu-box")).rejects.toThrow(
       /the omac sandbox isn't ready on gpu-box: omac-herdr on gpu-box is version 0.4\.1.*board-bridge omac skill isn't installed/,
@@ -267,8 +277,12 @@ describe("the omac check script (§7.9)", () => {
   });
 
   /** Puts a fake `omac-herdr` on the PATH and runs the check with `sh`. */
-  async function check(omacHerdr: string): Promise<Map<string, string>> {
+  async function check(omacHerdr: string, omac?: string): Promise<Map<string, string>> {
     const bin = join(home, "bin/omac-herdr");
+    if (omac !== undefined) {
+      await mkdir(join(home, ".local/bin"), { recursive: true });
+      await writeFile(join(home, ".local/bin/omac"), `#!/bin/sh\n${omac}`, { mode: 0o755 });
+    }
     await writeFile(bin, `#!/bin/sh\n${omacHerdr}`, { mode: 0o755 });
     const proc = Bun.spawn(["sh", "-c", OMAC_SCRIPT, OMAC_CHECK], {
       env: { PATH: `${join(home, "bin")}:/usr/bin:/bin`, HOME: home, XDG_CONFIG_HOME: home },
@@ -343,12 +357,34 @@ echo started > "${"$"}{HOME}/started"; exit 1
     const old = await check(`ROOT="${root}"\n${recording("[--model M]")}`);
     expect(old.get("omac_herdr_version")).toBe("0.5.2");
     expect(old.get("omac_herdr_sandbox_profile")).toBe("no");
-    expect(omacFacts("gpu-box", new Map([...old, ["board_bridge", "yes"]]))?.problems).toEqual([
-      expect.stringContaining("has no start --sandbox-profile"),
-    ]);
+    expect(
+      omacFacts("gpu-box", new Map([...old, ["board_bridge", "yes"]]))?.problems,
+    ).toContainEqual(expect.stringContaining("has no start --sandbox-profile"));
     expect(await Bun.file(join(home, "started")).exists()).toBe(false);
     const facts = await check(`ROOT="${root}"\n${recording("[--sandbox-profile NAME]")}`);
     expect(facts.get("omac_herdr_sandbox_profile")).toBe("yes");
+  });
+
+  test("omac needs start --profile too: an omac-herdr with the option passes it on", async () => {
+    // As Go prints the options, on stderr; `--sandbox` names a launcher, not a sandbox profile.
+    const omac = (options: string) =>
+      `printf '%s ' "$@" > "$HOME/asked"\nprintf 'Usage: omac start [--profile <name>]\\n${options}' >&2\n`;
+    const old = "  -sandbox string\\n    \\tName of a sandbox profile.\\n  -profiles string\\n";
+    const herdr = recording("[--model M] [--effort E] [--sandbox-profile NAME]");
+    const without = await check(herdr, omac(old));
+    expect(without.get("omac_profile")).toBe("no");
+    expect(await Bun.file(join(home, "asked")).text()).toBe("start --help ");
+    expect(omacFacts("gpu-box", new Map([...without, ["board_bridge", "yes"]]))?.problems).toEqual([
+      expect.stringContaining("omac on gpu-box has no start --profile"),
+    ]);
+    const facts = await check(herdr, omac(`${old}  -profile string\\n    \\tName.\\n`));
+    expect(facts.get("omac_profile")).toBe("yes");
+    expect(omacFacts("gpu-box", new Map([...facts, ["board_bridge", "yes"]]))?.problems).toEqual(
+      [],
+    );
+    expect(
+      omacFacts("gpu-box", parseFacts("omac=missing\nboard_bridge=yes"))?.problems,
+    ).toContainEqual(expect.stringContaining("omac isn't on the PATH"));
   });
 });
 
@@ -375,7 +411,7 @@ const gitAnswers: ExecHandler = (_node, argv) => {
 };
 
 const READY =
-  "omac_herdr_path=/home/dev/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes\n";
+  "omac_herdr_path=/home/dev/.local/bin/omac-herdr\nomac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nomac_profile=yes\nboard_bridge=yes\n";
 
 describe("omac runs (§7.6, §7.9)", () => {
   let dir: string;
@@ -718,12 +754,12 @@ describe("omac runs (§7.6, §7.9)", () => {
     ],
     [
       "omac-herdr is older than 0.5.0",
-      "omac_herdr_version=0.4.1\nomac_herdr_sandbox_profile=yes\nboard_bridge=yes\n",
+      "omac_herdr_version=0.4.1\nomac_herdr_sandbox_profile=yes\nomac_profile=yes\nboard_bridge=yes\n",
       "is version 0.4.1; omac runs need 0.5.0 or newer",
     ],
     [
       "board-bridge isn't installed",
-      "omac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nboard_bridge=no\n",
+      "omac_herdr_version=0.5.0\nomac_herdr_sandbox_profile=yes\nomac_profile=yes\nboard_bridge=no\n",
       "the board-bridge omac skill isn't installed on gpu-box",
     ],
   ])("a run is refused with a clear message when %s", async (_, facts, message) => {
