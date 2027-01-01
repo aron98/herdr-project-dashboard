@@ -387,6 +387,7 @@ function Messages({
 }) {
   const box = useRef<HTMLDivElement>(null);
   const follows = useRef(true);
+  const top = useRef(0);
   const toEnd = useCallback(() => {
     const element = box.current;
     if (element !== null && follows.current) element.scrollTop = element.scrollHeight;
@@ -416,7 +417,10 @@ function Messages({
       tabIndex={0}
       ref={box}
       onScroll={({ currentTarget: b }) => {
-        follows.current = b.scrollHeight - b.scrollTop - b.clientHeight < FOLLOW_PX;
+        // Only scrolling up stops following: the end also goes out of sight when the box shrinks.
+        if (b.scrollHeight - b.scrollTop - b.clientHeight < FOLLOW_PX) follows.current = true;
+        else if (b.scrollTop < top.current) follows.current = false;
+        top.current = b.scrollTop;
       }}
     >
       {loading && <p class="muted">Loading…</p>}

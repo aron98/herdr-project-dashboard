@@ -370,6 +370,33 @@ test("leaving with a message not sent asks first; another chat of the project ke
   await expect(page).toHaveURL(/\/settings$/);
 });
 
+test("the messages follow new ones, also in a box that shrinks, until scrolled up", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const id = await openChat(request, slug, "Tell me a lot");
+  await agent(request, id, "rest");
+  const long = Array.from({ length: 60 }, (_, i) => `Line ${i}`).join("\n\n");
+  await agent(request, id, "reply", { text: `${long}\n\nThe end` });
+  await signIn(page);
+  await quietInbox(page);
+  await open(page, chatPath(slug));
+  await expect(log(page).getByText("The end")).toBeInViewport();
+  await button(page, "End chat…").click();
+  await expect(page.getByRole("alertdialog")).toBeVisible();
+  await expect(log(page).getByText("The end")).toBeInViewport();
+  await button(page, "Keep it open").click();
+
+  await log(page).evaluate((box: HTMLElement) => {
+    box.scrollTop = 0;
+  });
+  await expect(log(page).getByText("Line 0", { exact: true })).toBeInViewport();
+  await agent(request, id, "reply", { text: "One more" });
+  await expect(log(page)).toContainText("One more");
+  await expect(log(page).getByText("Line 0", { exact: true })).toBeInViewport();
+});
+
 test("waits, refusals and an unreadable chat say so", async ({ page, request }) => {
   const slug = await createProject(request);
   const at = "2026-12-01T10:00:00.000Z";
