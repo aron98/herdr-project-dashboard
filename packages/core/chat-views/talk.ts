@@ -15,7 +15,11 @@ export function chatPath(id: string): string {
   return `/v1/chats/${encodeURIComponent(id)}`;
 }
 
-/** What a view shows: a project's chat, or none (`null`) in a project without one. */
+/**
+ * What a view shows: a project's chat, or none (`null`) in a project without
+ * one. A chat the view was asked for by id stays its place once it is gone
+ * from the list, until the view goes elsewhere (`goesTo`).
+ */
 export interface ChatPlace {
   project: string;
   chat: string | null;

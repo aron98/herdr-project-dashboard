@@ -369,6 +369,18 @@ describe("what came of an action", () => {
     expect(chatFailed(newChatRequest("dash"), never, NOW).text).toContain("no account fits.");
   });
 
+  test("a start that is refused after the open chat was ended says both", () => {
+    const question = startQuestion(newChatRequest("dash"), [chat()], at);
+    const [end, start] = question?.requests ?? [];
+    if (!end || !start) throw new Error("no requests");
+    const failed = chatFailed(start, refused("at_capacity", "dash is full"), NOW, end);
+    expect(failed).toMatchObject({
+      text: "Ended “Why is it stuck?”. Couldn't open a chat: dash is full.",
+      error: true,
+      chat: null,
+    });
+  });
+
   test("what worked, unless the chat shows it", () => {
     expect(chatDone(sendRequest(chat(), "Hi"))).toBeNull();
     expect(chatDone(newChatRequest("dash"))).toBeNull();

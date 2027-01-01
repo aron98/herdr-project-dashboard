@@ -218,8 +218,18 @@ export function chatDone(done: ChatRequest): ChatOutcome | null {
   }
 }
 
-/** What a refused or failed request says, with the engine's reason. */
-export function chatFailed(failed: ChatRequest, error: unknown, now: Date): ChatOutcome {
+/**
+ * What a refused or failed request says, with the engine's reason.
+ *
+ * @param before The request of the same {@link ChatQuestion} that had worked
+ *   by then: what it did stands, so the line says that first.
+ */
+export function chatFailed(
+  failed: ChatRequest,
+  error: unknown,
+  now: Date,
+  before?: ChatRequest,
+): ChatOutcome {
   const { action, project, chat, title } = failed;
   const what: Readonly<Record<ChatAction, string>> = {
     new: "Couldn't open a chat",
@@ -229,7 +239,9 @@ export function chatFailed(failed: ChatRequest, error: unknown, now: Date): Chat
     end: `Couldn't end “${title}”`,
     delete: `Couldn't delete “${title}”`,
   };
-  return { text: `${what[action]}: ${refusal(error, now)}`, error: true, project, chat };
+  const done = before === undefined ? null : chatDone(before);
+  const first = done === null ? "" : `${done.text} `;
+  return { text: `${first}${what[action]}: ${refusal(error, now)}`, error: true, project, chat };
 }
 
 function refusal(error: unknown, now: Date): string {

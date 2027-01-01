@@ -479,8 +479,8 @@ export class ChatPanel {
           this.did(request);
         } catch (error) {
           if (requests.length > 1 && alreadyEnded(request, error)) continue;
+          const failed = chatFailed(request, error, new Date(), last?.request);
           last = null;
-          const failed = chatFailed(request, error, new Date());
           // One of several is said where they were asked for, whichever chat it is about.
           this.outcome = requests.length > 1 ? { ...failed, chat: asked.chat } : failed;
           break;

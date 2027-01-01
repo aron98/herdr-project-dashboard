@@ -6,21 +6,14 @@
  * detaches; the agent keeps running.
  */
 import type { AttachReady } from "@herdr-board/core";
-import { ticketPath as ticketApiPath } from "@herdr-board/core/ticket-dialog";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { type AttachClient, type AttachEnd, type AttachState, browserAttach } from "./attach.ts";
 import { useCrumbFacts } from "./breadcrumb.tsx";
 import { BAR_KEYS, barPress, withCtrl } from "./keys.ts";
-import { useResource } from "./resource.ts";
 import type { TerminalView } from "./terminal.ts";
 
 export interface AgentPageProps {
   run: string;
-  /**
-   * The change feed said hello (or its first connection failed): the page
-   * may load. Its ticket's project never changes, so it loads it only once.
-   */
-  feedReady: boolean;
   /** The engine closed the socket for an ended session. */
   onSessionEnded: () => void;
 }
@@ -34,7 +27,7 @@ export const END_MESSAGES: Record<AttachEnd, string> = {
   "signed-out": "The session ended.",
 };
 
-export function AgentPage({ run, feedReady, onSessionEnded }: AgentPageProps) {
+export function AgentPage({ run, onSessionEnded }: AgentPageProps) {
   const box = useRef<HTMLDivElement>(null);
   const view = useRef<TerminalView | null>(null);
   const client = useRef<AttachClient | null>(null);
@@ -113,15 +106,8 @@ export function AgentPage({ run, feedReady, onSessionEnded }: AgentPageProps) {
 
   useVisualViewportHeight();
 
-  // The breadcrumb: the run's ticket, once attached, and that ticket's project.
-  const ticket = info?.ticket ?? null;
-  const detail = useResource<{ project: string }>(
-    ticket === null ? null : ticketApiPath(ticket),
-    // Revision 0 waits for the feed's hello (resource.ts); 1 loads once.
-    feedReady ? 1 : 0,
-    onSessionEnded,
-  );
-  useCrumbFacts(detail.data?.project, ticket);
+  // The breadcrumb: the run's project, and its ticket or chat, once attached.
+  useCrumbFacts(info?.project, info?.ticket, info?.chat);
 
   const press = (key: (typeof BAR_KEYS)[number]["key"]) => {
     const terminal = view.current;
@@ -222,7 +208,7 @@ export function statusText(state: AttachState): string {
  * On phones the keyboard covers part of the page without making it shorter:
  * the page takes the visible height instead (`--viewport-height`).
  */
-function useVisualViewportHeight(): void {
+export function useVisualViewportHeight(): void {
   useEffect(() => {
     const viewport = window.visualViewport;
     if (!viewport) return;

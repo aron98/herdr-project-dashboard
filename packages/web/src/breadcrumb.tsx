@@ -15,11 +15,20 @@ import { type Crumb, type CrumbFacts, matchProjects, splitForPhone } from "./cru
 export const CrumbFactsContext = createContext<(facts: CrumbFacts) => void>(() => {});
 
 /** Reports the page's facts once it has them. */
-export function useCrumbFacts(project: string | null | undefined, ticket?: string | null): void {
+export function useCrumbFacts(
+  project: string | null | undefined,
+  ticket?: string | null,
+  chat?: { id: string; title: string } | null,
+): void {
   const report = useContext(CrumbFactsContext);
+  const { id, title } = chat ?? {};
   useEffect(() => {
-    report({ project: project ?? null, ticket: ticket ?? null });
-  }, [report, project, ticket]);
+    report({
+      project: project ?? null,
+      ticket: ticket ?? null,
+      chat: id === undefined || title === undefined ? null : { id, title },
+    });
+  }, [report, project, ticket, id, title]);
 }
 
 export interface BreadcrumbProps {

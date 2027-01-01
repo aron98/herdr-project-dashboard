@@ -96,6 +96,11 @@ describe("links", () => {
     );
   });
 
+  test("a chat run's item opens its chat (§9.3)", () => {
+    const blocked = item({ kind: "agent_blocked", ticket: null, run: "r9", chat: "c_1" });
+    expect(openPath(blocked)).toBe("/projects/dash/chat?id=c_1");
+  });
+
   test("an update item opens the Settings page, which shows the engine's update state", () => {
     const update = item({ kind: "update_available", project: null, ticket: null });
     expect(openPath(update)).toBe("/settings");

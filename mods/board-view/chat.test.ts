@@ -528,6 +528,20 @@ describe("the person's actions", () => {
     expect(text(view)).toContain("Couldn't end “Title a”: gpu-box can't be reached.");
   });
 
+  test("when the open chat was ended but the new one is refused, it says both", async () => {
+    const view = await open({ project: "dash", chat: B });
+    click(draw(view), "chat-new", cx);
+    engine.onWrite = (sent) => {
+      if (!sent.path.endsWith("/end")) throw refusal("at_capacity", "dash has 2 of 2 agents");
+      engine.chats = [chat(A), chat(B)];
+      return { chat: engine.chats[0] };
+    };
+    click(draw(view), "chat-confirm", cx);
+    await cx.settle();
+    expect(engine.sent.map((s) => s.path)).toEqual([`/v1/chats/${A}/end`, LIST]);
+    expect(text(view)).toContain("Ended “Title a”. Couldn't open a chat: dash has 2 of 2 agents.");
+  });
+
   test("End chat and Delete ask; Enter and Esc keep the chat", async () => {
     const view = await open();
     for (const [action, key] of [

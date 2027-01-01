@@ -44,6 +44,7 @@ herdr-project-dashboard/
 │   │   ├── graph/            dependencies: cycles, order, unblock counts
 │   │   ├── metrics/          pulse rows, progress
 │   │   ├── inbox/            deriving and ranking inbox items
+│   │   ├── chat-views/       the project chat's rules, for the web board and the board mod
 │   │   └── ticket-dialog/    the ticket dialog's and draft view's rules, for the ticket mod and web board
 │   ├── engine/               I/O around the core
 │   │   ├── store/            data folder, atomic writes, git auto-commit, file watching
