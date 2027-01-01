@@ -3,6 +3,7 @@
  * store's tickets, runs, reviews, drafts, notices and dismissals.
  */
 import {
+  awaitsAcceptance,
   deriveInbox,
   type ElevationView,
   type InboxFile,
@@ -68,6 +69,8 @@ export type InboxEntry = InboxItem & {
   elevation?: ElevationView;
   /** For an `agent_stopped` item: the sets a restart of its run grants again (§7.12). */
   restart_sets?: string[];
+  /** When its ticket waits for the person's acceptance (§14.7): no run of it can be restarted. */
+  awaits_acceptance?: true;
 };
 
 /**
@@ -88,7 +91,14 @@ export function inboxEntries(items: readonly InboxItem[], store: Store, now: Dat
     ...item,
     title: titleOf(item, store),
     ...permissionFacts(item, store, now),
+    ...acceptanceFact(item, store),
   }));
+}
+
+function acceptanceFact(item: InboxItem, store: Store): Pick<InboxEntry, "awaits_acceptance"> {
+  if (item.project === null || item.ticket === null) return {};
+  const ticket = store.ticket(item.project, item.ticket);
+  return ticket !== undefined && awaitsAcceptance(ticket) ? { awaits_acceptance: true } : {};
 }
 
 function permissionFacts(

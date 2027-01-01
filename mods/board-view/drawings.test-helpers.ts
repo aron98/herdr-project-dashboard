@@ -34,6 +34,7 @@ export function card(key: string, overrides: Partial<Card> = {}): Card {
     run: null,
     node_warning: null,
     pr: null,
+    issue: null,
     ...overrides,
   };
 }
@@ -108,7 +109,7 @@ export interface BoardViewUnderTest {
   body: { width: number; height: number };
   collapsedLanes: Set<string>;
   hovered: string | null;
-  hoveredPr: boolean;
+  hoveredLink: "pr" | "issue" | null;
   drag: import("./drag.js").Drag | null;
 }
 
@@ -131,7 +132,7 @@ export async function boardDrawings(): Promise<Map<string, BoardViewUnderTest>> 
   const { movePointer, press } = await import("./drag.js");
   const hovered = await boardView();
   hovered.hovered = "D-2";
-  hovered.hoveredPr = true;
+  hovered.hoveredLink = "pr";
   const collapsed = await boardView();
   collapsed.collapsedLanes.add("D-1");
   const dragged = await boardView();

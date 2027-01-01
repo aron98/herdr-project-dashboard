@@ -49,6 +49,11 @@ const elevation: Counterpart = {
   mods: ["board-inbox/main.js", '"POST", elevationPath(key, action), { sets }'],
 };
 
+const syncAction: Counterpart = {
+  web: ["sync.tsx", "post(syncPath(project, action))"],
+  mods: ["board-settings/sync-panel.js", '"POST", syncPath(slug, action)'],
+};
+
 /** What the person does in the views instead of each command. */
 const COUNTERPARTS: Readonly<Record<string, Counterpart>> = {
   "project add": {
@@ -143,6 +148,24 @@ const COUNTERPARTS: Readonly<Record<string, Counterpart>> = {
     web: ["settings-page.tsx", 'post("/v1/nodes/check")'],
     mods: ["board-settings/main.js", '"POST", NODES_CHECK_PATH'],
   },
+  "sync status": {
+    web: ["sync.tsx", "useResource<{ sync: SyncStatusView }>(syncPath(project),"],
+    mods: ["board-settings/sync-panel.js", "slug === null ? null : syncPath(slug)"],
+  },
+  "sync link": {
+    web: ["sync.tsx", 'syncPath(project, "link"), request.body'],
+    mods: ["board-settings/sync-panel.js", '"POST", syncPath(slug, "link"), request.body'],
+  },
+  "sync now": syncAction,
+  "sync unlink": syncAction,
+  "sync resolve": {
+    web: ["sync.tsx", "post(resolvePath(ticket), { field, take })"],
+    mods: ["board-ticket/main.js", "{ path: resolvePath(key), body: { field, take } }"],
+  },
+  "ticket accept": {
+    web: ["sync.tsx", "post(acceptPath(ticket))"],
+    mods: ["board-ticket/main.js", "this.settle({ path: acceptPath(key) }"],
+  },
 };
 
 const MACHINES = "works on machines, over SSH or here; the views reach only the engine";
@@ -175,17 +198,11 @@ const EXCEPTIONS: Readonly<Record<string, string>> = {
 
 /** Commands whose counterparts (the spec's first table) come with another issue. */
 const PENDING: Readonly<Record<string, string>> = {
-  "sync status": "#184",
-  "sync link": "#184",
-  "sync unlink": "#184",
   chat: "#215 and #216",
   "chat list": "#215 and #216",
   "chat end": "#215 and #216",
   "chat rename": "#215 and #216",
   "chat delete": "#215 and #216",
-  "sync now": "#184",
-  "sync resolve": "#184",
-  "ticket accept": "#184",
 };
 
 /** Every command of the CLI, as `ticket new`; one with {@link FORMS} once per form. */

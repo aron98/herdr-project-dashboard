@@ -1,0 +1,88 @@
+/* The issue sync (§14): project settings, the Ticket page's Issue line, Home's inbox items. */
+.sync-section .problem {
+  overflow-wrap: anywhere;
+}
+
+.sync-section .facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.link-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  align-self: stretch;
+}
+
+.would {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sync-conflicts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sync-conflicts li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+  padding: 0.3rem 0;
+}
+
+.sync-conflicts .conflict-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  min-width: 0;
+}
+
+.body-diff {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.body-diff p {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.body-diff pre {
+  max-height: 24rem;
+  margin: 0.25rem 0;
+  padding: 0.5rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+}
+
+.diff-board {
+  color: var(--blocked);
+}
+
+.diff-github {
+  color: var(--done);
+}
+
+.diff-gap {
+  color: var(--muted);
+}
+
+.inbox-item .sync-conflicts,
+.inbox-item .sync-accept {
+  grid-column: 2 / -1;
+  flex-basis: 100%;
+}

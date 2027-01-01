@@ -7,6 +7,9 @@
 import { CONFIG_DEFAULTS } from "../model/config.ts";
 import type { Ticket } from "../model/ticket.ts";
 import type { Workflow } from "../model/workflow.ts";
+import { awaitsAcceptance } from "./acceptance.ts";
+
+export * from "./acceptance.ts";
 
 /**
  * A title reduced to what decides a duplicate: Unicode compatibility forms
@@ -68,20 +71,6 @@ export function discoveryState(workflow: Pick<Workflow, "states">): string | und
   const notifying = todo.find((s) => (s.on_enter ?? []).some((e) => e.effect === "notify"));
   return (notifying ?? todo[0])?.id;
 }
-
-/**
- * Whether a ticket was made of an issue someone outside `[sync] people` wrote
- * and the person hasn't accepted it. Until then no agent runs it or reads its
- * body (§14.7). It goes by what the ticket records, never by its state, which
- * `--into`, the sync and a workflow change set too.
- */
-export function awaitsAcceptance(ticket: { from_outside?: unknown }): boolean {
-  return ticket.from_outside === "waiting" || ticket.from_outside === "unknown";
-}
-
-/** Why a ticket that {@link awaitsAcceptance} has no run. */
-export const ACCEPTANCE_WAIT =
-  "someone outside [sync] people wrote it on GitHub: read it, then move it or accept it";
 
 /** `ticket` with the person's acceptance recorded, if it waited for it. */
 export function accepted(ticket: Ticket): Ticket {
