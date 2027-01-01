@@ -12,6 +12,7 @@ import { join } from "node:path";
 import type { Decision, GlobalConfig, Review, Run } from "@herdr-board/core";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { Dispatcher } from "../dispatch/dispatcher.ts";
+import { plainGit } from "../dispatch/git.ts";
 import { NodesService } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
 import { git } from "../store/git.ts";
@@ -117,7 +118,7 @@ beforeEach(async () => {
 async function openStore(): Promise<void> {
   store = await Store.open({ dataDir: dir, global: GLOBAL, watch: false });
   runtime = new FakeRuntime({ topology }).onExec((_node, argv) => {
-    const line = argv.join(" ");
+    const line = plainGit(argv).join(" ");
     if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
     const commit = /(\S+)\^\{commit\}/.exec(line)?.[1];
     if (commit !== undefined) {
@@ -236,7 +237,7 @@ describe("Request changes", () => {
     // So does `.board/ticket.md`, with the last review's findings.
     const brief = runtime
       .callsOf("exec")
-      .map((c) => c.argv.join(" "))
+      .map((c) => plainGit(c.argv).join(" "))
       .find((l) => l.includes("# DASH-1: Ticket DASH-1"));
     expect(brief).toContain("> Use the event feed, not a timer.");
     expect(brief).toContain("Off by one");

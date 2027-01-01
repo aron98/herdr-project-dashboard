@@ -340,6 +340,7 @@ export default class SettingsViewMod extends View {
       file: "projects/check/project.toml",
       version: "check",
       settings: { name: "Check", key_prefix: "CHK", nodes: { self: { clone: "~/src/check" } } },
+      marks: ["runs unsandboxed: Check"],
     };
     this.previewSync();
     let global = createEditor("global", this.settings.data);
@@ -1645,6 +1646,7 @@ export default class SettingsViewMod extends View {
       .gap(12)
       .child(heading(t, `Project · ${editor.base.settings?.name ?? key.slice("project:".length)}`))
       .child(this.pageHeader(t, editor, state, shown))
+      .children((this.project.data?.marks ?? []).map((mark) => problemLine(t, `⚠ ${mark}`)))
       .children(syncFirst ? sync : [])
       .children(
         sections(fields.filter((field) => !isSync(field))).map(([title, list]) =>

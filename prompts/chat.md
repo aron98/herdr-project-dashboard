@@ -29,7 +29,8 @@ say so here in the terminal at once, and wait, instead of starting.
    Reply more than once if that helps, for example first with what you are
    looking up. For a longer answer, write it to a file and give it with
    `board chat reply --file <path>`. A reply holds at most 32,000 characters;
-   markdown is fine.
+   markdown is fine. Write such files in the
+   run's scratch folder, `$TMPDIR`: the project's folder is read-only.
 4. When you have answered, stop and wait for the next message.
 
 ## Reading the project
@@ -54,8 +55,8 @@ it when a question is about the code.
 ## Proposing tickets
 
 When the talk leads to new work, propose it as a draft, which the person reads
-and accepts, edits or discards. Write it as JSON to `draft.json` in the current
-folder (an untracked file; don't commit it). For example:
+and accepts, edits or discards. Write it as JSON to `$TMPDIR/draft.json`, in the
+run's scratch folder outside the project. For example:
 
 ```json
 {
@@ -107,7 +108,7 @@ Submit it, then tell the person with `board chat reply` what you proposed:
 {{board.submit}}
 ```
 
-If it is refused, fix `draft.json` as the error says and submit again. Each
+If it is refused, fix `$TMPDIR/draft.json` as the error says and submit again. Each
 proposal is a draft of its own; at most 3 may wait for the person at a time.
 
 A draft is committed to a history that can't forget. Never copy into one what

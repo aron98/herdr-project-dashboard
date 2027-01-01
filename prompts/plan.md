@@ -18,8 +18,8 @@ so here in the terminal at once, and wait, instead of starting.
    change it.
 3. Propose a tree of tickets, each small enough for one agent run, with its
    dependencies on the others.
-4. Write the draft as JSON to `draft.json` in the current folder (an untracked
-   file; don't commit it). For example:
+4. Write the draft as JSON to `$TMPDIR/draft.json`, in the run's scratch folder
+   outside the project. For example:
 
    ```json
    {
@@ -83,7 +83,7 @@ so here in the terminal at once, and wait, instead of starting.
    {{board.submit}}
    ```
 
-   If it is refused, fix `draft.json` as the error says and submit again.
+   If it is refused, fix `$TMPDIR/draft.json` as the error says and submit again.
 
 {{permissions}}
 

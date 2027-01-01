@@ -11,6 +11,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { main as board } from "../../packages/cli/main.ts";
 import type { Run } from "../../packages/core/index.ts";
+import { plainGit } from "../../packages/engine/dispatch/git.ts";
 import { defaultConfigDir, type Engine, startEngine } from "../../packages/engine/main.ts";
 import type { Topology } from "../../packages/engine/nodes/topology.ts";
 import { removeDir, tempDir } from "../../packages/engine/store/test-support.test-helpers.ts";
@@ -91,7 +92,7 @@ async function makeHome(options: { maxAgents?: number; tickets?: string[] } = {}
 function fakeRuntime(topology: Topology): FakeRuntime {
   return new FakeRuntime({ topology })
     .onExec((_node, argv) => {
-      const line = argv.join(" ");
+      const line = plainGit(argv).join(" ");
       if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
       if (argv[0] === "test") return { code: 0 };
       if (line.includes("rev-parse refs/heads/board/")) return { stdout: "9e8d7b6\n" };

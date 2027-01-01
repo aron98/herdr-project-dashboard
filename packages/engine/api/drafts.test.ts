@@ -17,6 +17,7 @@ import {
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { Dispatcher } from "../dispatch/dispatcher.ts";
 import { agentEngineUrl } from "../dispatch/engine-url.ts";
+import { plainGit } from "../dispatch/git.ts";
 import { NodesService } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
 import { Store } from "../store/store.ts";
@@ -195,7 +196,7 @@ describe("POST /v1/projects/:slug/plan", () => {
       permissions: { sets: ["readonly"], pre_approved: [], enforced: false },
     });
     expect(token).toMatch(/.{20,}/);
-    const execs = runtime.callsOf("exec").map((c) => c.argv);
+    const execs = runtime.callsOf("exec").map((c) => plainGit(c.argv));
     expect(execs).toContainEqual([
       "git",
       "-C",
@@ -216,7 +217,7 @@ describe("POST /v1/projects/:slug/plan", () => {
     ]);
     const [start] = runtime.callsOf("start");
     expect(start?.argv[0]).toBe("fake-planner");
-    expect(start?.argv.at(-1)).toContain("board draft submit --file draft.json");
+    expect(start?.argv.at(-1)).toContain('board draft submit --file "$TMPDIR/draft.json"');
     expect(start?.argv.at(-1)).toContain("Read `.board/request.md`");
     expect(start?.options).toMatchObject({
       cwd: `/work/dash/plan-${run.id}`,

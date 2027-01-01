@@ -906,6 +906,9 @@ describe("permission sets (§7.12, §12.5)", () => {
     expect(defined.warnings.map((w) => w.message)).toContainEqual(
       expect.stringContaining("project dash runs unsandboxed: implementer (implementation)"),
     );
+    // The project's settings carry the mark the views show.
+    const { marks } = await get<ProjectSettingsView>("/v1/projects/dash");
+    expect(marks).toContainEqual(expect.stringContaining("runs unsandboxed: implementer"));
     const bare = await patch<ErrorBody>(
       "/v1/projects/dash",
       { permissions: { approved: ["registries"] } },
@@ -961,7 +964,10 @@ describe("permission sets (§7.12, §12.5)", () => {
       confirm: ["permissions.approved"],
     });
     expect(approved.project.permissions?.approved).toEqual(["mail"]);
-    expect(approved.warnings).toEqual([]);
+    // omac has no rule for a secret of the run's own (§7.12): said here, refused at a start.
+    expect(approved.warnings.map((w) => w.message)).toEqual([
+      expect.stringContaining("a run granted this set can't start under omac: mail: secrets"),
+    ]);
     // Taking a profile's sandbox away now would make the pre-approval invalid.
     const unsandbox = await patch<ErrorBody>(
       "/v1/settings",

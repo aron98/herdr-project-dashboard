@@ -14,6 +14,7 @@ import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxItems } from "../views/inbox.ts";
 import { Dispatcher } from "./dispatcher.ts";
+import { plainGit } from "./git.ts";
 import { integrateOptions } from "./integrate.ts";
 import { planReview, reviewNode, reviewSince, submitReview } from "./review.ts";
 import { planRework } from "./rework.ts";
@@ -92,7 +93,7 @@ async function implemented(ticket: string, node = "big-box", head?: string): Pro
 
 function fakeRuntime(failOn?: string): FakeRuntime {
   return new FakeRuntime({ topology }).onExec((_node, argv) => {
-    const line = argv.join(" ");
+    const line = plainGit(argv).join(" ");
     if (failOn && line.includes(failOn)) return { code: 128, stderr: "fatal: bad revision" };
     if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
     // `board/<KEY>` is at 9e8d7b6; a commit given by name is itself.
@@ -253,7 +254,7 @@ describe("review runs (§8.2)", () => {
     const runtime = fakeRuntime();
     await dispatcher(runtime).pass();
     expect(reviewRuns()[0]?.head).toBe("board/DASH-1@c0ffee1");
-    const execs = runtime.callsOf("exec").map((c) => c.argv.join(" "));
+    const execs = runtime.callsOf("exec").map((c) => plainGit(c.argv).join(" "));
     expect(execs.some((l) => l.endsWith("rev-parse --verify c0ffee1^{commit}"))).toBe(true);
     expect(execs.some((l) => l.endsWith("-review c0ffee1"))).toBe(true);
     expect(execs.some((l) => l.includes("refs/heads/board/DASH-1"))).toBe(false);
@@ -332,7 +333,7 @@ describe("review runs (§8.2)", () => {
     });
     // Both agents were ended before their folder was removed.
     const calls = runtime.calls.map((c) =>
-      c.op === "kill" ? `kill ${c.terminal}` : c.op === "exec" ? c.argv.join(" ") : c.op,
+      c.op === "kill" ? `kill ${c.terminal}` : c.op === "exec" ? plainGit(c.argv).join(" ") : c.op,
     );
     const removed = calls.findIndex((c) => c.includes("worktree remove --force"));
     expect(removed).toBeGreaterThan(-1);
@@ -496,7 +497,7 @@ describe("rework runs (§8.3)", () => {
     expect(store.ticket("dash", "DASH-1")?.status).toBe("in_progress");
     const brief = runtime
       .callsOf("exec")
-      .map((c) => c.argv.join(" "))
+      .map((c) => plainGit(c.argv).join(" "))
       .find((l) => l.includes("# DASH-1: Ticket DASH-1"));
     expect(brief).toContain("Latest review (round 1: reject)");
     expect(brief).toContain("Off by one");

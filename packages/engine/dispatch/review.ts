@@ -77,6 +77,7 @@ import {
   newCredential,
   newRunId,
   nodeAliases,
+  prepareRunFiles,
   promptPermissions,
   routedEnv,
   runEnv,
@@ -420,18 +421,26 @@ export async function startReviewRun(
     run = await store.updateRun(run.id, (current) => ({
       ...current,
       worktree: checkout.worktree,
+      clone: checkout.clone,
       branch: checkout.branch,
       base: `${checkout.base.ref.replace(/^origin\//, "")}@${checkout.base.commit}`,
       head: `${checkout.branch}@${checkout.head}`,
     }));
 
+    run = await due(prepareRunFiles(options, run, profile, checkout, routing));
     await due(grantBridgeCode(store, run, credential, now()));
     const engineUrl =
       typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;
-    run = await launch(options, run, node.name, runCommand(profile, task, checkout.worktree), {
-      cwd: checkout.worktree,
-      env: routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
-    });
+    run = await launch(
+      options,
+      run,
+      node.name,
+      runCommand(profile, task, checkout.worktree, run.sandbox_profile),
+      {
+        cwd: checkout.worktree,
+        env: routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
+      },
+    );
     const delivered = deliver(options, run, profile, task, run.terminal as string);
     return { started: true, run, delivered };
   } catch (error) {

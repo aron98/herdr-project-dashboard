@@ -650,7 +650,7 @@ confirmation of spec §12.5 and the parity table), so it starts after both.
   web board; the parity test's rows (M16.3).
 - Enforcement: the run's omac sandbox profile written from its granted sets
   and passed with `omac-herdr start --sandbox-profile` (contributed to
-  omac-herdr, spec Q8), opening only `objects/`, the ticket branch's ref,
+  omac-herdr, spec Q8; on to omac as `start --profile`), opening only `objects/`, the ticket branch's ref,
   lock file and reflog and the run's own `worktrees/<id>/` of the clone's
   git folder; before every git command the engine runs on a clone, a check
   of its whole config (and what it includes) that refuses with an `error`
@@ -666,8 +666,11 @@ confirmation of spec §12.5 and the parity table), so it starts after both.
   JSON to the run's scratch folder outside the worktree (`$TMPDIR`), with
   `{{board.submit}}` and the built-in `review` and `plan` templates changed
   to match (a review runs tests in a copy of the worktree in `$TMPDIR`);
-  the omac-herdr version and each set's skills in validation and the node
-  check; elevations refused when any profile that runs the project's code
+  before each omac start, a look at what omac opens whatever the profile
+  says: the harness's own folders and program, the `PATH` and the launch
+  command in omac's config (§7.12);
+  the omac-herdr version, both options and each set's skills in validation
+  and the node check; elevations refused when any profile that runs the project's code
   (review and planning included) has `sandbox = "none"`, also a restart,
   hand-off or approved run whose project became unsandboxed after the
   grant, and the project marked "runs unsandboxed" in the views; a
@@ -809,7 +812,7 @@ data folder's git, and can be named and reopened.
 | gpui-kit limits (complex drag and drop, graph drawing) | M4, M9 harder | Streaming was settled by S1 (long poll and WebSocket); the workflow editor is last |
 | The Herdr app or hc changes their APIs | Mods or the hc adapter break | All hc calls in one adapter; the app's `.d.ts` checked on upgrade; `min` versions documented |
 | The omac-herdr change isn't accepted upstream | M12 blocked | The change is small and in a repository the person maintains; `sandbox = "none"` works without it |
-| M16's enforcement needs a new omac-herdr option (`--sandbox-profile`) and, if omac can't take a sandbox profile per start, an upstream omac change; omac's filtered network with its prompt turned off, per-start sandbox profiles, and filesystem rules that allow one named file, deny a path inside an allowed folder, or allow only creating files in a folder are unverified (spike S4 saw network go through omac's approval prompts, spec Q8) | M16.4 blocked or narrowed | M16.4 first checks each on omac and records the result in spec Q8; for the filesystem rules the spec gives the engine's fallback (checking the branch's head, checking the worktree's git files before each command, hashing the base tree; checks before use, whose race with the clone's other live runs the spec accepts as a risk), so M16.4 isn't blocked by them; omac-herdr is a repository the person maintains, and the option is as small as `--model` was; sets, requests and sign-off (M16.2, M16.3) don't depend on it |
+| M16's enforcement needs a new omac-herdr option (`--sandbox-profile`) and one of omac (`start --profile`), both proposed and not released (omac pull request 642, spec Q8) | No omac run starts until both have it (from M16.4): the engine refuses rather than run one that nothing holds to its sets | M16.4 waits for both before it is merged, unless the person decides otherwise (Q8). The engine's half is done and tested with the fake runtime (M16.4); omac-herdr is a repository the person maintains, and the option is as small as `--model` was; for the filesystem rules omac lacks, the engine has fallbacks (§7.12), checks before use whose race with the clone's other live runs the spec accepts as a risk; M16.5 checks it all on real sandboxes |
 | Phone browsers handle the terminal view poorly (keyboard, resizing) | Answering agents from a phone is awkward | xterm.js with a key bar; Playwright phone viewports; tested on a real phone in M11 |
 | Terminal streams through the engine behave differently from SSH (resize, images, mouse) | `board attach` feels worse than native | Spike S6; the native SSH path stays the primary way in the Herdr app |
 | Agents ignore the submit protocol | Runs end as stopped | Stop grace, inbox item, restart from the inbox; prompt templates tested with each agent |

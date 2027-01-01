@@ -17,6 +17,7 @@ import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { transitionContext } from "../views/tickets.ts";
 import { baseRef, ticketBranch } from "./checkout.ts";
+import { execGuarded } from "./git.ts";
 
 /** Why a submission was refused; the API turns it into its error. */
 export class SubmitError extends Error {
@@ -64,7 +65,7 @@ export interface Submission {
  */
 export async function readSubmission(
   runtime: NodeRuntime,
-  run: Pick<Run, "node" | "worktree" | "ticket">,
+  run: Pick<Run, "node" | "worktree" | "ticket" | "clone">,
   project: Pick<Project, "base_branch">,
 ): Promise<Submission> {
   if (run.worktree === null || run.ticket === null) {
@@ -74,7 +75,9 @@ export async function readSubmission(
   const git = async (what: string, args: string[]): Promise<string> => {
     let result: Awaited<ReturnType<NodeRuntime["exec"]>>;
     try {
-      result = await runtime.exec(run.node, ["git", "-C", worktree, ...args]);
+      result = await execGuarded(runtime, run.node, ["git", "-C", worktree, ...args], {
+        clone: run.clone,
+      });
     } catch (error) {
       throw new SubmitError(
         "node_unavailable",

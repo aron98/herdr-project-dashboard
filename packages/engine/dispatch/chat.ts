@@ -37,6 +37,7 @@ import {
   newCredential,
   newRunId,
   nodeAliases,
+  prepareRunFiles,
   promptPermissions,
   routedEnv,
   runEnv,
@@ -355,13 +356,21 @@ async function run(
     run = await store.updateRun(run.id, (current) => ({
       ...current,
       worktree: checkout.worktree,
+      clone: checkout.clone,
       ...(profile.task === "send" ? { task_due: true as const } : {}),
     }));
+    run = await due(prepareRunFiles(options, run, profile, checkout, routing));
     await due(grantBridgeCode(store, run, credential, now()));
-    run = await launch(options, run, node.name, runCommand(profile, task, checkout.worktree), {
-      cwd: checkout.worktree,
-      env: routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
-    });
+    run = await launch(
+      options,
+      run,
+      node.name,
+      runCommand(profile, task, checkout.worktree, run.sandbox_profile),
+      {
+        cwd: checkout.worktree,
+        env: routedEnv(runtime, node.name, routing, runEnv(run, credential, engineUrl, node)),
+      },
+    );
     const delivered = deliver(options, run, profile, task, run.terminal as string).then(() =>
       taskDone(store, run.id),
     );

@@ -3,7 +3,7 @@
  * a run's terminal starts, sandboxed or not.
  *
  * An omac run starts `omac-herdr start <harness> --workdir <worktree>
- * [--model <model>] [--effort <effort>]`; omac-herdr builds the harness's
+ * [--model <model>] [--effort <effort>] --sandbox-profile <name>`; omac-herdr builds the harness's
  * command line itself. Without a sandbox the engine adds Claude Code's own
  * `--model` and `--effort` flags (§12.1).
  */
@@ -39,12 +39,15 @@ export const OMAC_CHECK = "board-omac-check";
  *   when it sets them (only a `claude` profile may, §12.1), then the task for
  *   `task = "argv"`;
  * - `sandbox = "omac"`: `omac-herdr start <harness> --workdir <worktree>`
- *   with the profile's `--model` and `--effort`; its task is typed in.
+ *   with the profile's `--model` and `--effort` and the sandbox profile that
+ *   holds the run to its sets; its task is typed in.
  */
 export function runCommand(
   profile: Pick<ResolvedProfile, "argv" | "task" | "sandbox" | "model" | "effort">,
   task: string,
   worktree: string,
+  /** The omac sandbox profile written for the run (§7.12); an omac run needs one. */
+  sandboxProfile?: string,
 ): string[] {
   if (profile.sandbox === "omac") {
     const options = [
@@ -58,7 +61,20 @@ export function runCommand(
         `an omac profile's argv names the harness and nothing else, not ${JSON.stringify(profile.argv)} (§7.9)`,
       );
     }
-    return [OMAC_HERDR, "start", harness, "--workdir", worktree, ...options];
+    // Without it omac would use the person's own profile, not the run's sets.
+    if (sandboxProfile === undefined) {
+      throw new Error("an omac run needs the sandbox profile of its permission sets (§7.12)");
+    }
+    return [
+      OMAC_HERDR,
+      "start",
+      harness,
+      "--workdir",
+      worktree,
+      ...options,
+      "--sandbox-profile",
+      sandboxProfile,
+    ];
   }
   return runArgv(profile, task);
 }
@@ -95,7 +111,11 @@ if [ "$found" = yes ]; then printf 'board_bridge_version=%s\\n' "$bv"; fi
  *   options are parsed by argparse in every release, which prints the help
  *   and exits before starting anything, and `--dry-run` keeps one that
  *   didn't from starting a harness. A failing `start --help` counts as too
- *   old;
+ *   old. The same help says whether `start` takes `--sandbox-profile`;
+ * - whether the `omac` that omac-herdr runs takes `start --profile`, which
+ *   omac-herdr passes that option on as: its `start --help` lists it on a line
+ *   of its own (`  -profile string`). omac-herdr's wrapper puts three folders
+ *   before the `PATH`, so omac is looked for in those first;
  * - `board-bridge` registered with omac: a snapshot of the skill, with its
  *   built binary, in omac's skill store (`omac register board-bridge`).
  */
@@ -106,12 +126,23 @@ export const OMAC_SCRIPT = `if o=$(command -v ${OMAC_HERDR} 2>/dev/null); then
   if [ -n "$root" ] && [ -f "$root/herdr-plugin.toml" ]; then
     v=$(sed -n '/^[[:space:]]*\\[/q; s/^version *= *"\\([^"]*\\)".*/\\1/p' "$root/herdr-plugin.toml" | head -n 1)
   fi
+  h=$("$o" start --dry-run --help </dev/null 2>&1) || h=""
+  case "$h" in *--sandbox-profile*) echo omac_herdr_sandbox_profile=yes ;; *) echo omac_herdr_sandbox_profile=no ;; esac
   if [ -n "$v" ]; then
     printf 'omac_herdr_version=%s\\n' "$v"
-  elif h=$("$o" start --dry-run --help </dev/null 2>&1) && printf '%s' "$h" | grep -q -- '--effort' && printf '%s' "$h" | grep -q -- '--model'; then
+  elif [ -n "$h" ] && printf '%s' "$h" | grep -q -- '--effort' && printf '%s' "$h" | grep -q -- '--model'; then
     echo omac_herdr_options=yes
   else
     echo omac_herdr_options=no
+  fi
+  if om=$(PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; command -v omac 2>/dev/null); then
+    if "$om" start --help </dev/null 2>&1 | grep -Eq '^ {2}--?profile [^ ]'; then
+      echo omac_profile=yes
+    else
+      echo omac_profile=no
+    fi
+  else
+    echo omac=missing
   fi
 else
   echo omac_herdr=missing
@@ -161,6 +192,19 @@ export function omacFacts(
   ) {
     problems.push(
       `omac-herdr on ${node} is ${version !== null ? `version ${version}` : "too old"}; omac runs need ${MIN_OMAC_HERDR} or newer, the first with --model and --effort: update it there (§7.9)`,
+    );
+  } else if (facts.get("omac_herdr_sandbox_profile") !== "yes") {
+    problems.push(
+      `omac-herdr on ${node} has no start --sandbox-profile, without which nothing holds a run to its permission sets: update omac-herdr there to a version that has it (§7.12)`,
+    );
+  }
+  if (facts.get("omac") === "missing") {
+    problems.push(
+      `omac isn't on the PATH herdr-core runs agents with on ${node}, where omac-herdr looks for it: install it there (§7.9)`,
+    );
+  } else if (facts.get("omac_herdr") !== "missing" && facts.get("omac_profile") !== "yes") {
+    problems.push(
+      `omac on ${node} has no start --profile, which omac-herdr needs to hold a run to its permission sets: update omac there to a version that has it (§7.12)`,
     );
   }
   if (facts.get("board_bridge") !== "yes") {

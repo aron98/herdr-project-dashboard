@@ -18,7 +18,12 @@ import type { Store } from "../store/store.ts";
 import { AccountsExhaustedError, type PendingWait, type Unroutable } from "./accounts.ts";
 import { restartRun } from "./actions.ts";
 import { type ChatStart, startChatRun } from "./chat.ts";
-import { CleanupRetries, cleanupClosedTerminals, cleanupWorktrees } from "./cleanup.ts";
+import {
+  CleanupRetries,
+  cleanupClosedTerminals,
+  cleanupRunFiles,
+  cleanupWorktrees,
+} from "./cleanup.ts";
 import { dropRefusedGrants, SignOffError } from "./elevation.ts";
 import { pendingHandoffs, startHandoff } from "./handoff.ts";
 import { integrateOptions } from "./integrate.ts";
@@ -390,6 +395,7 @@ export class Dispatcher {
           reachability,
           retries: this.cleanupRetries,
         };
+        await cleanupRunFiles(cleanup, closed, this.onError);
         await cleanupClosedTerminals(cleanup, closed, this.onError);
         await cleanupWorktrees(cleanup, closed, this.onError);
       }

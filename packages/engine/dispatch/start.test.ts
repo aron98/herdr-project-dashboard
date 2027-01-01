@@ -14,6 +14,7 @@ import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxItems } from "../views/inbox.ts";
 import { Dispatcher } from "./dispatcher.ts";
 import { agentEngineUrl } from "./engine-url.ts";
+import { plainGit } from "./git.ts";
 import { planDispatch } from "./placement.ts";
 import { dispatchProfile, type StartRunResult, startRun } from "./start.ts";
 import { SubmitError, submitRun, submitTarget } from "./submit.ts";
@@ -75,7 +76,7 @@ function fakeRuntime(topology: Topology, commits = 1, failOn?: string): FakeRunt
 /** Answers what checkout and submit ask of git on the node. */
 function gitAnswers(commits = 1, failOn?: string): ExecHandler {
   return (_node, argv) => {
-    const line = argv.join(" ");
+    const line = plainGit(argv).join(" ");
     if (failOn && line.includes(failOn)) return { code: 128, stderr: "fatal: no route" };
     if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
     if (line.includes("rev-parse refs/heads/board/")) return { stdout: "9e8d7b6\n" };
@@ -152,9 +153,9 @@ describe("the dispatcher (§7.1–§7.6)", () => {
     const runtime = fakeRuntime(topology);
     const [result] = await dispatcher(runtime, topology).pass();
     expect(result?.run).toMatchObject({ node: "homelab", state: "working" });
-    expect(runtime.callsOf("exec").some((c) => c.argv.join(" ").includes("-C /srv/dash"))).toBe(
-      true,
-    );
+    expect(
+      runtime.callsOf("exec").some((c) => plainGit(c.argv).join(" ").includes("-C /srv/dash")),
+    ).toBe(true);
   });
 
   test("a node's git_author is the run's git identity (§7.6)", async () => {
@@ -182,7 +183,13 @@ describe("the dispatcher (§7.1–§7.6)", () => {
     const runtime = fakeRuntime(single);
     await dispatcher(runtime, single).pass();
     const env = runtime.callsOf("start")[0]?.options.env ?? {};
-    expect(Object.keys(env).filter((k) => k.startsWith("GIT_"))).toEqual([]);
+    expect(Object.keys(env).filter((k) => /^GIT_(AUTHOR|COMMITTER)_/.test(k))).toEqual([]);
+    // Every run's commits leave git's automatic gc off (§7.12).
+    expect(env).toMatchObject({
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "gc.auto",
+      GIT_CONFIG_VALUE_0: "0",
+    });
   });
 
   test("no run starts on a node that isn't ready, until it is (§4.3)", async () => {

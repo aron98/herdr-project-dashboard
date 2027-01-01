@@ -8,6 +8,7 @@
 import type { SettingInfo } from "@herdr-board/core";
 import { isSettingsTable } from "@herdr-board/core/settings-editor";
 import { useCallback, useState } from "preact/hooks";
+import { ElevationNotes } from "./elevation.tsx";
 import { useResource } from "./resource.ts";
 import { SYNC_SECTION } from "./routes.ts";
 import { Field, RestartNotices, SaveBar, Section, useSettingsEditor } from "./settings-editor.tsx";
@@ -65,6 +66,7 @@ export function ProjectSettingsPage({
             from <code>config.toml</code> or the built-in default.
           </p>
           <RestartNotices pending={data.restart_pending} />
+          <ElevationNotes refusal={null} marks={data.marks ?? []} />
           {fieldGroups(fields, "project").map((group) => {
             // A linked project's repository doesn't change (§14.1): its status names it.
             const shown = group.fields.filter((info) => info.setting !== "sync.repo");

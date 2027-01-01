@@ -25,6 +25,8 @@ export interface SettingsAnswer {
   /** The line each setting and table is written on in the file, by its dotted path. */
   lines: Record<string, number>;
   restart_pending: RestartPending[];
+  /** What weakens the sandbox of the project's runs (§7.12); on a project's settings only. */
+  marks?: string[];
 }
 
 /** What a write, or a dry run, answers besides. */

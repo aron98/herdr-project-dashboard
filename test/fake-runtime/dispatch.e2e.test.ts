@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { main as board } from "../../packages/cli/main.ts";
+import { plainGit } from "../../packages/engine/dispatch/git.ts";
 import { defaultConfigDir, type Engine, startEngine } from "../../packages/engine/main.ts";
 import type { Topology } from "../../packages/engine/nodes/topology.ts";
 import { removeDir, tempDir } from "../../packages/engine/store/test-support.test-helpers.ts";
@@ -83,7 +84,7 @@ async function setup(commits: number, programs: (runtime: FakeRuntime) => void):
     bind: `127.0.0.1:${port}`,
     runtime: (topology: Topology) => {
       runtime = new FakeRuntime({ topology }).onExec((_node, argv) => {
-        const line = argv.join(" ");
+        const line = plainGit(argv).join(" ");
         if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
         if (argv[0] === "test") return { code: 0 };
         if (line.includes("rev-parse refs/heads/board/")) return { stdout: "9e8d7b6\n" };
@@ -207,7 +208,7 @@ test("the dispatcher takes a refined ticket to Agent review through board submit
   expect(store.runOfToken(token)?.id).toBe(run.id);
 
   // The checkout came first, the commit count up to the branch's head last.
-  const execs = runtime.callsOf("exec").map((c) => c.argv.join(" "));
+  const execs = runtime.callsOf("exec").map((c) => plainGit(c.argv).join(" "));
   expect(execs.some((l) => l.includes("worktree add --no-track -b board/DASH-1"))).toBe(true);
   const count =
     "git -C /home/dev/.herdr-board/worktrees/dash/DASH-1 rev-list --count origin/main..9e8d7b6";

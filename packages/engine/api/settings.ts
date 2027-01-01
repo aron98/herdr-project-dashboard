@@ -59,6 +59,8 @@ export interface ProjectSettingsView {
   restart_pending: RestartPending[];
   /** The configured `[integrate] mode`, the one in effect, and why they differ (§8.5). */
   integration: Integration;
+  /** What weakens the sandbox of the project's runs: "runs unsandboxed: …", "shares <node> with …" (§7.12). */
+  marks: string[];
 }
 
 /** What `PATCH /v1/projects/:slug` answers. */
@@ -77,6 +79,7 @@ export function projectSettingsView(
   config: ProjectConfig,
   text: string | undefined,
 ): ProjectSettingsView {
+  const flow = context.store.project(slug)?.workflow;
   const { effective, sources } = effectiveProject(context.store.global ?? {}, config);
   return {
     project: { ...config, slug },
@@ -88,5 +91,6 @@ export function projectSettingsView(
     lines: tomlLines(text ?? ""),
     restart_pending: context.settings?.restartPending() ?? [],
     integration: integrationOf(config, context.store.global),
+    marks: flow ? context.store.permissionMarks({ ...config, slug, workflow: flow }) : [],
   };
 }

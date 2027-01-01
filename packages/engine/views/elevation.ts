@@ -29,10 +29,9 @@ import {
   type Ticket,
   type TicketPermissionsView,
   unknownRequestedSets,
-  unsandboxedMark,
 } from "@herdr-board/core";
 import { runTabActions } from "@herdr-board/core/run-actions";
-import { refusalOf, unsandboxed, waitingRequests } from "../dispatch/elevation.ts";
+import { refusalOf, waitingRequests } from "../dispatch/elevation.ts";
 import { waitsForHandoff } from "../dispatch/handoff.ts";
 import { isCapabilityReason, placeTicket, worktreeNodeLacks } from "../dispatch/placement.ts";
 import { Topology } from "../nodes/topology.ts";
@@ -192,13 +191,6 @@ function lacksNode(
   return !placement.ok && !placement.unchecked && isCapabilityReason(placement.reason);
 }
 
-/** What weakens the sandbox of the project's runs (§7.12); said once the config defines sets. */
-function projectMarks(store: Store, project: Project): string[] {
-  if (Object.keys(store.global?.permissions ?? {}).length === 0) return [];
-  const profiles = unsandboxed(store, project);
-  return profiles.length === 0 ? [] : [unsandboxedMark(profiles)];
-}
-
 function requestedSet(store: Store, request: PermissionRequest, state: RequestState): RequestedSet {
   const set = permissionSet(store.global, request.set);
   return {
@@ -245,7 +237,7 @@ export function ticketPermissions(
         description: permissionSet(store.global, name)?.description ?? "",
       })),
     refusal: refusalOf(store, project, [...waiting]) ?? null,
-    marks: projectMarks(store, project),
+    marks: store.permissionMarks(project),
   };
 }
 
