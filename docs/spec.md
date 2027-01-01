@@ -566,7 +566,8 @@ Its pages, in a side list:
   was asked about, and a question goes once the form, or the linked
   repository, is another one. A sync's start, progress and end aren't
   in the change feed, so both views ask for the status again every 3 s
-  while it links or syncs and every 30 s otherwise. A `sync_failed` item
+  while it links or syncs and every 30 s otherwise, also when a request
+  failed or the project isn't linked. A `sync_failed` item
   opens the page at the section: `/projects/<slug>/settings#sync` on the
   web, `props: {project, section: "sync"}` in the mod.
 

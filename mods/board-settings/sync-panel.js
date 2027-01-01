@@ -62,7 +62,7 @@ export class SyncPanel {
     this.client = client;
     /** @type {string | null} */
     this.slug = null;
-    /** When `poll` last asked, answered or not. */
+    /** When `poll` last asked, answered or not; at first, when the project was shown. */
     this.polledAt = 0;
     /** @type {Record<string, LinkForm>} */
     this.forms = {};
@@ -89,7 +89,7 @@ export class SyncPanel {
   show(slug) {
     if (slug === this.slug) return;
     this.slug = slug;
-    this.polledAt = 0;
+    this.polledAt = Date.now();
     this.status.moveTo(slug === null ? null : syncPath(slug));
     if (slug === null) return;
     const { text } = this.form(slug);
@@ -103,11 +103,9 @@ export class SyncPanel {
 
   /** Asks again when it is time to; whether it did. @param {Date} now */
   async poll(now) {
-    const sync = this.sync();
-    if (sync === null || !sync.linked) return false;
-    if (this.status.loading) return false;
+    if (this.slug === null || this.status.loading) return false;
     const asked = Math.max(this.polledAt, this.status.loadedAt?.getTime() ?? 0);
-    if (now.getTime() - asked < syncPollMs(sync)) return false;
+    if (now.getTime() - asked < syncPollMs(this.sync())) return false;
     this.polledAt = now.getTime();
     await this.status.reload();
     return true;

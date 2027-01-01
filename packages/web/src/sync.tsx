@@ -92,7 +92,7 @@ export function SyncSection({
 
   // Every answer, or failure, asks for the next one.
   useEffect(() => {
-    if (sync === null || !sync.linked) return;
+    if (sync === null && error === null) return;
     const timer = setTimeout(reload, syncPollMs(sync));
     return () => clearTimeout(timer);
   }, [sync, error, reload]);

@@ -172,6 +172,34 @@ test("a confirmation sends the link it asked about; a question goes with its rep
   await expect(section.getByRole("alertdialog")).toHaveCount(0);
 });
 
+test("the status is asked for every 30 s, also after a failure and while not linked", async ({
+  page,
+  request,
+}) => {
+  const { slug } = await setUp(request);
+  await page.clock.install();
+  await signIn(page);
+  await quietInbox(page);
+  let asked = 0;
+  let down = true;
+  await page.route(`**/v1/projects/${slug}/sync`, (route) => {
+    asked++;
+    return down
+      ? route.fulfill({ status: 500, json: { error: { code: "failed", message: "Try later" } } })
+      : route.continue();
+  });
+  await openQuiet(page, `/projects/${slug}/settings`);
+  const section = page.getByTestId("section-sync");
+  await expect(section.getByText("Try later")).toBeVisible();
+  down = false;
+  await page.clock.runFor(31_000);
+  await expect(section.getByText("Not linked.")).toBeVisible();
+  await expect(section.getByText("Try later")).toHaveCount(0);
+  const before = asked;
+  await page.clock.runFor(31_000);
+  await expect.poll(() => asked).toBeGreaterThan(before);
+});
+
 test("a link that can't be made says why on the form", async ({ page, request }) => {
   const slug = await createProject(request);
   await signIn(page);

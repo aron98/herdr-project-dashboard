@@ -147,6 +147,22 @@ describe("a linked project", () => {
     expect(await Promise.all(polls)).toEqual([true, false, false]);
   });
 
+  test.each([
+    ["a first request that failed", undefined],
+    ["a project that isn't linked", { sync: UNLINKED }],
+  ])("is asked for every 30 s after %s", async (_what, answer) => {
+    engine.answers[SYNC] = answer;
+    const view = await open();
+    const panel = view.syncPanel;
+    const at = Date.now();
+    expect(await panel.poll(new Date(at + 29_000))).toBe(false);
+    expect(await panel.poll(new Date(at + 31_000))).toBe(true);
+    expect(await panel.poll(new Date(at + 32_000))).toBe(false);
+    engine.answers[SYNC] = { sync: LINKED };
+    expect(await panel.poll(new Date(at + 62_000))).toBe(true);
+    expect(having(draw(view), "id", "sync-now")).toHaveLength(1);
+  });
+
   test('opened with section "sync", the page starts with it', async () => {
     const order = async (props: Record<string, unknown>) => {
       const all = texts(draw(await open(props)));
