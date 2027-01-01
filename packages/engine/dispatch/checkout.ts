@@ -310,18 +310,45 @@ export function planWorktreePath(
 }
 
 /**
- * Prepares a planning run's checkout (§9.1): the project's clone and a fetch
- * as for any run (§7.5), then a worktree of its own, detached at the base
- * (no branch: the planner reads the code and changes nothing), with
- * `.board/request.md`, which git ignores. Throws {@link CheckoutError}.
+ * Prepares a planning run's checkout (§9.1): a {@link prepareDetached
+ * detached worktree} of its own with `.board/request.md`.
  */
-export async function preparePlanCheckout(
+export function preparePlanCheckout(
   runtime: NodeRuntime,
   request: PlanCheckoutRequest,
 ): Promise<PlanCheckout> {
+  return prepareDetached(runtime, {
+    ...request,
+    worktree: planWorktreePath(request.worktreeRoot, request.project.slug, request.run),
+    file: { path: REQUEST_FILE, text: request.request },
+  });
+}
+
+/** A chat run's worktree, `<worktree_root>/<project>/chat-<run id>` (§9.3). */
+export function chatWorktreePath(
+  worktreeRoot: string | undefined,
+  project: string,
+  run: string,
+): string {
+  return worktreePath(worktreeRoot, project, `chat-${run}`);
+}
+
+/**
+ * Prepares a worktree for a run that reads the project's code and changes
+ * nothing (§9.1, §9.3): the project's clone and a fetch as for any run
+ * (§7.5), then the worktree, detached at the base (no branch), with the
+ * run's task file, which git ignores. Throws {@link CheckoutError}.
+ */
+export async function prepareDetached(
+  runtime: NodeRuntime,
+  request: Pick<PlanCheckoutRequest, "node" | "aliases" | "project"> & {
+    worktree: string;
+    file: { path: string; text: string };
+  },
+): Promise<PlanCheckout> {
   const { node, project } = request;
   const commands = nodeCommands(runtime, node);
-  const configuredWorktree = planWorktreePath(request.worktreeRoot, project.slug, request.run);
+  const configuredWorktree = request.worktree;
   const { clone, home, cloned } = await readyClone(commands, request, configuredWorktree);
   const worktree = expandHome(configuredWorktree, home);
   const base = baseRef(project);
@@ -335,13 +362,14 @@ export async function preparePlanCheckout(
     worktree,
     base,
   ]);
-  await writeTaskFile(commands.must, worktree, REQUEST_FILE, request.request);
+  await writeTaskFile(commands.must, worktree, request.file.path, request.file.text);
   return { node, clone, worktree, base, cloned };
 }
 
 /**
- * Removes a planning run's worktree once its draft is accepted or discarded
- * (§9.1). The clone keeps nothing of it.
+ * Removes the worktree of a planning run once its draft is accepted or
+ * discarded (§9.1), or of a chat run once it ended (§9.3). The clone keeps
+ * nothing of it.
  */
 export async function removePlanWorktree(
   runtime: NodeRuntime,

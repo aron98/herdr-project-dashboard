@@ -12,6 +12,7 @@ import {
   type InboxProject,
   type InboxRun,
   type InboxTicket,
+  inboxSubject,
   inboxWeights,
   newToastItems,
   noticeItemId,
@@ -58,6 +59,19 @@ function inbox(projects: InboxProject[], extra: Partial<InboxInput> = {}): Inbox
 const kinds = (items: InboxItem[]) => items.map((i) => `${i.kind} ${i.ticket ?? i.draft ?? i.run}`);
 
 describe("inbox kinds", () => {
+  test("a chat run raises an item only while it is blocked, naming its chat (§9.3)", () => {
+    const chat = "c_0123456789ab";
+    const of = (state: InboxRun["state"]) =>
+      inbox([project({ runs: [run("r_1", null, { kind: "chat", chat, state })] })]);
+    for (const state of ["working", "stopped", "failed", "cancelled"] as const) {
+      expect(of(state)).toEqual([]);
+    }
+    const [item, ...rest] = of("blocked");
+    expect(rest).toEqual([]);
+    expect(item).toMatchObject({ kind: "agent_blocked", run: "r_1", run_kind: "chat", chat });
+    expect(inboxSubject(item as InboxItem)).toBe("dash chat");
+  });
+
   test("human_review: a ticket in a review state with notify (D32)", () => {
     const items = inbox([
       project({

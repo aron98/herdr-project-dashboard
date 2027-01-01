@@ -23,13 +23,14 @@ function sandbox(respond: (call: Call) => Response, files: Record<string, string
     calls.push(call);
     return respond(call);
   }) as unknown as typeof fetch;
+  const env: Record<string, string> = {
+    OMAC_BOARD_BRIDGE_BASE: "http://127.0.0.1:5000/board-bridge/",
+    OMAC_FACADE_TOKEN: "f",
+    BOARD_TICKET: "DASH-1",
+  };
   const board = (...argv: string[]) =>
     runClient(argv, {
-      env: {
-        OMAC_BOARD_BRIDGE_BASE: "http://127.0.0.1:5000/board-bridge/",
-        OMAC_FACADE_TOKEN: "f",
-        BOARD_TICKET: "DASH-1",
-      },
+      env,
       out: (t) => out.push(t),
       err: (t) => err.push(t),
       fetch: fetcher,
@@ -40,7 +41,7 @@ function sandbox(respond: (call: Call) => Response, files: Record<string, string
         return text;
       },
     });
-  return { board, calls, out, err };
+  return { board, calls, out, err, env };
 }
 
 const BASE = "http://127.0.0.1:5000/board-bridge";
@@ -194,6 +195,34 @@ test("board ticket show prints the ticket, and --json the answer", async () => {
   expect(JSON.parse(s.out[1] as string)).toEqual(detail);
 });
 
+test("a chat replies and reads its project (§9.3)", async () => {
+  const s = sandbox(({ url }) =>
+    Response.json(
+      url.includes("/replies")
+        ? { message: { seq: 4 } }
+        : url.includes("/runs")
+          ? { runs: [{ id: "r_1", kind: "implement", state: "failed", error: "it\nbroke" }] }
+          : url.includes("/inbox")
+            ? { items: [{ kind: "draft", ticket: null, draft: "2026-12-01-x", title: "Split" }] }
+            : { project: "dash", ticket: { key: "DASH-1", title: "One", status: "todo" } },
+    ),
+  );
+  expect(await s.board("chat", "reply", "Hi")).toBe(1);
+  s.env.BOARD_CHAT = "c_0123456789ab";
+  expect(await s.board("chat", "reply", "Hi")).toBe(0);
+  expect(await s.board("ticket", "show", "DASH-1", "--runs")).toBe(0);
+  expect(await s.board("inbox", "--project", "dash")).toBe(0);
+  expect(s.calls.map((c) => new URL(c.url).pathname.replace(/^.*(?=\/v1)/, ""))).toEqual([
+    "/v1/chats/c_0123456789ab/replies",
+    "/v1/tickets/DASH-1",
+    "/v1/tickets/DASH-1/runs",
+    "/v1/inbox",
+  ]);
+  expect(s.out[0]).toBe("Replied (message 4)");
+  expect(s.out[1]).toContain("  r_1  -  implement  failed  -  it broke");
+  expect(s.out[2]).toBe("  draft  -  2026-12-01-x  Split  -");
+});
+
 test("errors print the message and code; --json prints the error body", async () => {
   const error = { error: { code: "bridge_refused", message: "not that" } };
   const s = sandbox(() => Response.json(error, { status: 403 }));
@@ -213,7 +242,11 @@ test("other commands and bad arguments are usage errors that call nothing", asyn
   for (const argv of [
     ["ticket", "move", "DASH-1", "done"],
     ["ticket", "edit", "DASH-1"],
-    ["ticket", "list", "dash"],
+    ["ticket", "list"],
+    ["ticket", "show", "DASH-1", "--runs=yes"],
+    ["chat", "reply"],
+    ["chat", "list", "dash"],
+    ["draft", "accept", "d1"],
     ["inbox"],
     ["attach", "DASH-1"],
     ["review", "show"],

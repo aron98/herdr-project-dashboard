@@ -236,6 +236,24 @@ test("the six operations are forwarded with the run token, and only their body",
   }
 });
 
+test("a chat's reply and reads are forwarded, with the query they take (§9.3)", async () => {
+  const e = engine();
+  const b = bridge(e.fetcher);
+  const reply = "/v1/chats/c_0123456789ab/replies";
+  expect((await b.handle(request("POST", reply, { text: "Hello" }))).status).toBe(200);
+  const inbox = await b.handle(request("GET", "/v1/inbox?project=dash&as=human", undefined));
+  expect(inbox.status).toBe(200);
+  expect((await b.handle(request("GET", "/v1/projects/dash/tickets?status=todo"))).status).toBe(
+    200,
+  );
+  expect(e.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+    `POST ${ENGINE}${reply}`,
+    `GET ${ENGINE}/v1/inbox?project=dash`,
+    `GET ${ENGINE}/v1/projects/dash/tickets?status=todo`,
+  ]);
+  expect(e.calls[0]?.body).toBe('{"text":"Hello"}');
+});
+
 test("any other operation is refused and never reaches the engine", async () => {
   const e = engine();
   const b = bridge(e.fetcher);
@@ -246,14 +264,13 @@ test("any other operation is refused and never reaches the engine", async () => 
     ["POST", "/v1/tickets/DASH-42/permissions/approve", {}],
     ["POST", "/v1/tickets/DASH-42/permissions/refuse", {}],
     ["DELETE", "/v1/tickets/DASH-42"],
-    ["GET", "/v1/tickets/DASH-42/runs"],
+    ["GET", "/v1/projects/dash/chats"],
+    ["POST", "/v1/chats/c_0123456789ab/messages", { text: "x" }],
     ["POST", "/v1/runs/r_0123456789ab/bridge", { code: "x" }],
     ["POST", "/v1/runs/r_0123456789ab/cancel", {}],
     ["GET", "/v1/runs/r_0123456789ab/attach"],
     ["GET", "/v1/projects"],
-    ["GET", "/v1/projects/dash"],
     ["PUT", "/v1/projects/dash/workflow", {}],
-    ["GET", "/v1/projects/dash/tickets"],
     ["GET", "/v1/inbox"],
     ["GET", "/v1/health"],
     ["GET", "/v1/events"],

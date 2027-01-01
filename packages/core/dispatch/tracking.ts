@@ -15,6 +15,10 @@
  * | the terminal ended | `submitted` after a submission, else `failed` |
  * | no terminal (reconciliation) | `submitted` after a submission, else `failed` |
  *
+ * A chat run (§9.3) rests between messages: resting leaves it `working`
+ * (`blocked` becomes `working` again), no stop grace applies and nothing
+ * makes it `submitted`; it is `failed` when its terminal ends by itself.
+ *
  * A finished run never changes.
  */
 import { durationMs } from "../model/common.ts";
@@ -68,10 +72,11 @@ export function isResting(state: string | null | undefined): boolean {
 
 /** The rules of §7.8; see the table at the top of this module. */
 export function trackRun(
-  run: Pick<Run, "state" | "submitted_at">,
+  run: Pick<Run, "state" | "submitted_at"> & Partial<Pick<Run, "kind">>,
   observation: RunObservation,
 ): RunTracking {
   if (FINISHED_RUN_STATES.includes(run.state)) return KEEP;
+  if (run.kind === "chat") return trackChat(run, observation);
   const submitted = run.submitted_at !== undefined;
   const to = (state: RunState, grace: RunTracking["grace"] = "cancel"): RunTracking =>
     run.state === state ? { grace } : { next: { state }, grace };
@@ -107,18 +112,44 @@ export function trackRun(
   }
 }
 
+/** A chat run (§9.3): only its terminal's end finishes it, and it knows no stop grace. */
+function trackChat(run: Pick<Run, "state">, observation: RunObservation): RunTracking {
+  const to = (state: RunState): RunTracking =>
+    run.state === state ? KEEP : { next: { state }, grace: "keep" };
+  switch (observation.type) {
+    case "status":
+    case "found":
+      if (observation.state === "blocked") return to("blocked");
+      return observation.state === "working" || isResting(observation.state) ? to("working") : KEEP;
+    case "turn":
+      return isResting(observation.state) ? to("working") : KEEP;
+    case "finished":
+      return {
+        next: { state: "failed", error: endedError(observation, "the chat's terminal ended") },
+        grace: "keep",
+      };
+    case "gone":
+      return {
+        next: { state: "failed", error: "its terminal is gone (reconciliation)" },
+        grace: "keep",
+      };
+    case "grace":
+    case "submission":
+      return KEEP;
+  }
+}
+
 /** Why a run whose terminal ended without a submission failed. */
-function endedError(how: {
-  exitCode: number | null;
-  signal: number | null;
-  reason: string | null;
-}) {
+function endedError(
+  how: { exitCode: number | null; signal: number | null; reason: string | null },
+  what = "the agent's terminal ended without a submission",
+) {
   const parts: string[] = [];
   if (how.exitCode !== null) parts.push(`exit code ${how.exitCode}`);
   if (how.signal !== null) parts.push(`signal ${how.signal}`);
   if (how.reason !== null && how.reason !== "exited") parts.push(how.reason);
   const why = parts.length > 0 ? ` (${parts.join(", ")})` : "";
-  return `the agent's terminal ended without a submission${why}`;
+  return `${what}${why}`;
 }
 
 /** `stop_grace` of a project (§12.2), else the global one (§12.1), else 2 minutes; in ms. */

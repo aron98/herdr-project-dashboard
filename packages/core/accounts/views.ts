@@ -125,15 +125,19 @@ const KINDS: Readonly<Record<RunKind, string>> = {
   implement: "implementation",
   review: "review",
   plan: "planning",
+  chat: "chat",
 };
+
+/** An {@link AccountWait}; the mods' types spell a missing `chat` as `undefined`. */
+type WaitLike = Omit<AccountWait, "chat"> & { chat?: string | undefined };
 
 /** One thing an `accounts_exhausted` item lists as waiting (§3.1). */
 export interface WaitLine {
   /** Unique in the item. */
   id: string;
-  /** The ticket's key to open, or `null` for a planning run. */
+  /** The ticket's key to open, or `null` for a planning or chat run. */
   ticket: string | null;
-  /** The ticket's key, or `dash planning`. */
+  /** The ticket's key, or `dash planning` or `dash chat`. */
   subject: string;
   title: string;
   /** The ticket's tab to open: Runs shows a stopped run and its hand-off. */
@@ -142,21 +146,24 @@ export interface WaitLine {
   text: string;
   /** The planning run Cancel run acts on: it has no ticket whose Runs tab could offer it. */
   cancel: string | null;
+  /** The waiting chat (§9.3) to open, and to end with End chat; `null` for anything else. */
+  chat: string | null;
 }
 
 /** What an `accounts_exhausted` item lists under it; `[]` for any other item. */
 export function waitLines(
-  item: { waiting?: readonly AccountWait[] | undefined },
+  item: { waiting?: readonly WaitLike[] | undefined },
   now: Date,
 ): WaitLine[] {
   return (item.waiting ?? []).map((wait) => ({
     id: `${wait.project}/${wait.ticket ?? ""}/${wait.run_kind}/${wait.run ?? ""}`,
     ticket: wait.ticket,
-    subject: wait.ticket ?? `${wait.project} planning`,
+    subject: wait.ticket ?? `${wait.project} ${wait.run_kind === "chat" ? "chat" : "planning"}`,
     title: wait.title ?? "",
     tab: wait.handoff ? "runs" : "details",
     text: `${KINDS[wait.run_kind] ?? wait.run_kind} waits ${wait.handoff ? "for a hand-off" : "to start"}, until ${resetText(wait.until, now)}`,
-    cancel: wait.ticket === null && wait.handoff ? wait.run : null,
+    cancel: wait.run_kind !== "chat" && wait.ticket === null && wait.handoff ? wait.run : null,
+    chat: wait.chat ?? null,
   }));
 }
 
@@ -165,7 +172,7 @@ export function waitLines(
  * (the engine's `reason` has it as an ISO time); `null` for any other item.
  */
 export function exhaustedReason(
-  item: { until?: string | undefined; waiting?: readonly AccountWait[] | undefined },
+  item: { until?: string | undefined; waiting?: readonly WaitLike[] | undefined },
   now: Date,
 ): string | null {
   if (item.until === undefined || item.waiting === undefined) return null;

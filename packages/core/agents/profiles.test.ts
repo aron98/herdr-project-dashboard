@@ -34,7 +34,7 @@ describe("resolveProfile", () => {
       prompt: "builtin:plan",
       source: "builtin",
     });
-    for (const name of ["implementer", "reviewer", "planner"]) {
+    for (const name of ["implementer", "reviewer", "planner", "chat"]) {
       expect(resolveProfile(name, {}, { agents: {} })?.source).toBe("builtin");
     }
   });
@@ -89,8 +89,14 @@ describe("resolveProfile", () => {
 });
 
 test("profileNames lists every layer's profiles once", () => {
-  expect(profileNames(global, project)).toEqual(["fixer", "implementer", "planner", "reviewer"]);
-  expect(profileNames(undefined)).toEqual(["implementer", "planner", "reviewer"]);
+  expect(profileNames(global, project)).toEqual([
+    "chat",
+    "fixer",
+    "implementer",
+    "planner",
+    "reviewer",
+  ]);
+  expect(profileNames(undefined)).toEqual(["chat", "implementer", "planner", "reviewer"]);
 });
 
 test("promptRef falls back to the built-in template of the run's kind", () => {

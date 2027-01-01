@@ -244,6 +244,12 @@ describe("handoffText (§7.11)", () => {
     expect(handoffText("implement", "DASH-42", undefined)).toBe("");
   });
 
+  test("a chat run goes on from the chat's history (§9.3)", () => {
+    const text = handoffText("chat", null, { account: "company" });
+    expect(text).toContain("An earlier run of this chat on another account");
+    expect(text).toContain("`.board/chat.md`: go on from there");
+  });
+
   test("the built-in templates render it under its own heading, and drop it when empty", async () => {
     const implement = await Bun.file(
       new URL("../../../prompts/implement.md", import.meta.url),

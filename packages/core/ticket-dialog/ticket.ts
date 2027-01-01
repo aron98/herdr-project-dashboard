@@ -675,6 +675,7 @@ const RUN_KIND_NAMES: Readonly<Record<RunKind, string>> = Object.freeze({
   implement: "implementation",
   review: "review",
   plan: "planning",
+  chat: "chat",
 });
 
 /** One line of the Runs tab (`runText`). */

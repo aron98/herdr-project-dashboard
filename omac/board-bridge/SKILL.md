@@ -4,10 +4,11 @@ description: >-
   The board commands of the Herdr Project Dashboard inside an omac sandbox.
   Use it in an agent run the board engine started, whenever its task says to
   run board submit, board review submit, board draft submit,
-  board ticket new --discovered-from, board ticket show or
-  board permissions request: finish an implementation, submit a review or a
-  planning draft, report a newly found problem as a ticket, read a ticket, or
-  ask for more permission sets.
+  board ticket new --discovered-from, board ticket show,
+  board permissions request or board chat reply: finish an implementation,
+  submit a review or a draft, report a newly found problem as a ticket, read a
+  ticket, ask for more permission sets, or answer in a project chat and read
+  its project.
 license: MIT
 compatibility: >-
   omac with sidecar approvals; Bun to build the binary (install/install.sh).
@@ -38,10 +39,22 @@ If `board` on your `PATH` fails to reach the engine, use this one instead.
 |---|---|
 | `board submit <KEY> --summary "<one line>"` | Finish an implementation run: the ticket moves on to review |
 | `board review submit <KEY> --file review.json` | Submit a review (the JSON your task shows) |
-| `board draft submit --file draft.json` | Submit a planning run's draft |
+| `board draft submit --file draft.json` | Submit a planning run's draft, or a proposal of a project chat |
 | `board ticket new [<project>] --discovered-from <KEY> --title <text> [--type <task\|bug\|…>] [--body <text> \| --body-file <path>] [--label <a,b>] [--priority <1-4>] [--risk <low\|medium\|high>] [--permission <set,…> --reason "<why>"]` | Report a problem you found that is outside your ticket; it goes to triage |
 | `board ticket show <KEY>` | Read a ticket |
 | `board permissions request <set>… --reason "<why>"` | In an implementation run: ask for permission sets for your ticket. Commit first: unless you have them already, it ends your run, and a new run continues once they are approved |
+
+In a project chat, and only there, these work too:
+
+| Command | What it does |
+|---|---|
+| `board chat reply "<text>"` or `--file <path>` | Answer the person in the chat |
+| `board ticket list <project> [--status <s,…>] [--type <t,…>] [--query <words>]` | The project's tickets |
+| `board ticket show <KEY> --runs --history` | A ticket with its runs and its state changes |
+| `board inbox --project <project>` | What waits for the person |
+| `board draft show <id>` | A draft of the project |
+| `board workflow show <project>` | Its states and transitions |
+| `board schedule list <project>`, `board schedule show <project> <id>` | Its recurring tickets |
 
 Add `--json` to print the engine's answer as JSON. Only these commands work;
 any other `board` command, and any other request to the sidecar, is refused
@@ -66,13 +79,21 @@ curl -sS -X POST -H "X-Omac-Facade-Token: $OMAC_FACADE_TOKEN" \
 | `POST /v1/tickets/<KEY>/reviews` | the review JSON |
 | `POST /v1/projects/<project>/tickets` | ticket fields with `"discovered_from": "<KEY>"` |
 | `POST /v1/tickets/<KEY>/permissions/request` | `{ "sets": ["…"], "reason": "…" }` |
-| `POST /v1/drafts` | the draft JSON, `{ "tickets": [ … ] }` |
+| `POST /v1/drafts` | the draft JSON, `{ "tickets": [ … ] }`, in a chat with its `title` |
+
+In a project chat also `POST /v1/chats/<chat>/replies` with `{ "text": "…" }`
+(`$BOARD_CHAT` is the chat's id), and, without a body, `GET` of
+`/v1/projects/<project>`, its `/board`, `/tickets`, `/workflow`, `/schedules`
+and `/schedules/<id>`, `/v1/tickets/<KEY>/runs`, `/history` and
+`/transitions`, `/v1/inbox?project=<project>` and `/v1/drafts/<id>`.
 
 ## When it fails
 
 - `bridge_unavailable`: the sidecar couldn't get your run's token from the
   engine; the message says why. Tell the person in your terminal.
 - `bridge_refused`: not one of the operations above.
+- `run_token_refused`: your run may not do this, such as reading another
+  project, or a chat's commands in another run.
 - Any other error comes from the engine (for example `transition_rejected`
   when there are no commits to submit). Read its message and fix the cause.
 

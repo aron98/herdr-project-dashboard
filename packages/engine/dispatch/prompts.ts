@@ -16,6 +16,7 @@ import {
   renderTemplate,
   TemplateError,
 } from "@herdr-board/core";
+import chat from "../../../prompts/chat.md" with { type: "text" };
 import implement from "../../../prompts/implement.md" with { type: "text" };
 import plan from "../../../prompts/plan.md" with { type: "text" };
 import review from "../../../prompts/review.md" with { type: "text" };
@@ -25,6 +26,7 @@ export const BUILTIN_TEMPLATES: Readonly<Record<(typeof BUILTIN_PROMPTS)[number]
   implement,
   review,
   plan,
+  chat,
 };
 
 /** A template that can't be used: missing, unreadable, outside the config folder. */

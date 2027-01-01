@@ -174,7 +174,8 @@ describe("unknown options", () => {
 describe("subcommands", () => {
   test("one the table doesn't list isn't run, so the help can't miss one that works", async () => {
     for (const [name, help] of Object.entries(HELP)) {
-      if (!help.subcommands) continue;
+      // `board chat <project>` takes a project there.
+      if (!help.subcommands || help.ownArgument) continue;
       const before = await snapshot(home);
       const result = await board([name, "frobnicate"]);
       expect({ name, code: result.code }).toEqual({ name, code: 2 });

@@ -94,6 +94,8 @@ export const SETTINGS: readonly SettingInfo[] = [
   entry("default_node", "both", "node", CONFIG_DEFAULTS.default_node, "now"),
   entry("max_agents", "both", "integer", CONFIG_DEFAULTS.max_agents, "now"),
   entry("max_reviewers", "both", "integer", CONFIG_DEFAULTS.max_reviewers, "now"),
+  entry("chat.idle_timeout", "global", "duration", CONFIG_DEFAULTS.chat.idle_timeout, "now"),
+  entry("chat.keep", "global", "duration", CONFIG_DEFAULTS.chat.keep, "now"),
   entry("commit_interval", "global", "duration", CONFIG_DEFAULTS.commit_interval, "now"),
   entry("worktree_root", "global", "path", CONFIG_DEFAULTS.worktree_root, "restart", {
     why_not: WHY_PATHS,
@@ -373,6 +375,7 @@ function builtinGlobal(): Record<string, unknown> {
     due_warning: CONFIG_DEFAULTS.due_warning,
     max_discovered_per_run: CONFIG_DEFAULTS.max_discovered_per_run,
     review: { ...CONFIG_DEFAULTS.review },
+    chat: { ...CONFIG_DEFAULTS.chat },
     agents: structuredClone(BUILTIN_AGENT_PROFILES),
     nodes: { [SELF_NODE]: { roles: ["control", "worker"] } },
     inbox: { weights: { ...DEFAULT_INBOX_WEIGHTS } },

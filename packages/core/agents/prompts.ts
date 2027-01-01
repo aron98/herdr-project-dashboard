@@ -27,6 +27,8 @@ export type PromptValues = Record<PromptPlaceholder, string>;
 export const TICKET_FILE = ".board/ticket.md";
 /** A planning run has no ticket: its task file holds the person's prompt (§9.1). */
 export const REQUEST_FILE = ".board/request.md";
+/** A chat run has neither: its file holds the chat's title and history (§9.3). */
+export const CHAT_FILE = ".board/chat.md";
 
 /** `{{ name }}`, spaces inside the braces allowed. */
 const PLACEHOLDER = /\{\{\s*([^{}]*?)\s*\}\}/g;
@@ -122,6 +124,7 @@ export function submitCommand(kind: RunKind, key: string | null): string {
     case "review":
       return `board review submit ${key} --file review.json`;
     case "plan":
+    case "chat":
       return "board draft submit --file draft.json";
   }
 }
@@ -162,6 +165,14 @@ export function reviewFindingsText(review: ReviewFeedback | undefined): string {
   return lines.join("\n");
 }
 
+/** What a run of each kind works on, in its hand-off note. */
+const HANDED_OFF: Readonly<Record<RunKind, string>> = {
+  implement: "ticket",
+  review: "ticket",
+  plan: "request",
+  chat: "chat",
+};
+
 /** The run a hand-off took over from (§7.11): the account and model it used. */
 export interface Handoff {
   account: string;
@@ -185,7 +196,7 @@ export function handoffText(
   const used = `the account \`${handoff.account}\`${
     handoff.model ? ` with the model \`${handoff.model}\`` : ""
   }`;
-  const stopped = `An earlier run of this ${kind === "plan" ? "request" : "ticket"} on another account stopped at a usage limit before it finished. It used ${used}.`;
+  const stopped = `An earlier run of this ${HANDED_OFF[kind]} on another account stopped at a usage limit before it finished. It used ${used}.`;
   const lines = ["## Hand-off", "", stopped, ""];
   switch (kind) {
     case "implement":
@@ -200,6 +211,11 @@ export function handoffText(
       break;
     case "plan":
       lines.push("Its draft was never submitted. Plan the request from the start.");
+      break;
+    case "chat":
+      lines.push(
+        `What was said so far is in \`${CHAT_FILE}\`: go on from there. A message it didn't answer is typed in for you again.`,
+      );
       break;
   }
   return lines.join("\n");
@@ -362,7 +378,7 @@ export function elevationText(elevation: PromptElevation | undefined): string {
 
 export interface PromptContext {
   kind: RunKind;
-  /** `null` for a planning run. */
+  /** `null` for a planning or chat run. */
   ticket: { key: string; title: string } | null;
   project: { name: string };
   review?: ReviewFeedback;
@@ -379,6 +395,14 @@ export interface PromptContext {
   elevation?: PromptElevation;
 }
 
+/** The task file of each kind of run. */
+const TASK_FILES: Readonly<Record<RunKind, string>> = {
+  implement: TICKET_FILE,
+  review: TICKET_FILE,
+  plan: REQUEST_FILE,
+  chat: CHAT_FILE,
+};
+
 /** The values of every placeholder for one run. */
 export function promptValues(context: PromptContext): PromptValues {
   const { ticket } = context;
@@ -386,7 +410,7 @@ export function promptValues(context: PromptContext): PromptValues {
     "ticket.key": ticket?.key ?? "",
     // A title is one line; a stray line break mustn't start a markdown block.
     "ticket.title": ticket?.title.replace(/\s*\n\s*/g, " ") ?? "",
-    "ticket.file": context.kind === "plan" ? REQUEST_FILE : TICKET_FILE,
+    "ticket.file": TASK_FILES[context.kind],
     "project.name": context.project.name,
     "review.findings": reviewFindingsText(context.review),
     "human.comment": humanCommentText(context.comment),

@@ -212,7 +212,7 @@ export function capabilityList(capabilities: readonly string[]): string {
 // ── Capacity (§7.4) ───────────────────────────────────────────────────────────
 
 export interface CapacityLimits {
-  /** Implementation and planning runs per project (`max_agents`). */
+  /** Implementation, planning and chat runs per project (`max_agents`). */
   maxAgents: number;
   /** Review runs per project (`max_reviewers`). */
   maxReviewers: number;
@@ -223,7 +223,7 @@ export interface CapacityLimits {
 /**
  * Whether the limits allow another run of `kind` for `project` on `node`
  * (§7.4); otherwise which limit is reached. Counts unfinished runs: those of
- * the project of the same pool (a planning run counts against `max_agents`),
+ * the project of the same pool (a planning or chat run counts against `max_agents`),
  * and those of every project on the node. Run nodes are compared as given,
  * so the caller names each node one way. Without `node`, only the project
  * limits are checked.

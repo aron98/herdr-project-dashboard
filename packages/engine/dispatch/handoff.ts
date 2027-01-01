@@ -42,6 +42,7 @@ import type { Store } from "../store/store.ts";
 import { effectiveSettings } from "../views/settings.ts";
 import { type AccountRouting, routeRun } from "./accounts.ts";
 import { killAgent } from "./actions.ts";
+import { handOffChatRun } from "./chat.ts";
 import { refusalOf } from "./elevation.ts";
 import { capacityFor } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
@@ -159,7 +160,7 @@ export async function checkLimit(
  * or the pull request's fix request, §8.3–§8.5) starts as one, not as a
  * hand-off that keeps the old run's grant (§7.12), and a review run that
  * started before the ticket entered its review state again is not resumed
- * at its old commit.
+ * at its old commit. A chat run's goes once its chat is ended (§9.3).
  *
  * With `by`, the run taking over, whose start is under way: whether it may
  * still go on, by the same rules, as if that run weren't there yet.
@@ -179,6 +180,8 @@ export function waitsForHandoff(
   // stopped between the two, `handed_off_to` is missing, but it isn't due again.
   if (others.some((r) => r.handed_off_from === run.id)) return false;
   if (run.kind === "plan") return true;
+  // Ending the chat drops its hand-off (§9.3).
+  if (run.kind === "chat") return run.ended === undefined;
   const ticket = run.ticket === null ? undefined : store.ticket(project.slug, run.ticket);
   if (!ticket) return false;
   const runs = others.filter(
@@ -259,7 +262,8 @@ function handoffMarks(from: Run, marks: readonly AccountMark[]): readonly Accoun
  * The limits apply as to a restart: the replaced run, finished, doesn't
  * count. An implementation run continues in the same worktree and branch
  * (as a restart, the ticket doesn't move); a review run reviews the same
- * commit in the review worktree; a planning run plans the same request.
+ * commit in the review worktree; a planning run plans the same request; a
+ * chat run goes on in its chat (§9.3).
  *
  * The person may drop the hand-off at any moment, also while another one or
  * this one starts: whether it still waits is checked here on the run as it is
@@ -296,7 +300,10 @@ export async function startHandoff(
   // The account before the node and the limits: while none fits, the hand-off
   // stays in the inbox with its reset, also when it couldn't start anyway.
   const ticket = from.ticket === null ? null : (store.ticket(project.slug, from.ticket) ?? null);
-  if (from.kind !== "plan" && ticket === null) return { held: `${from.ticket} no longer exists` };
+  if (from.ticket !== null && ticket === null) return { held: `${from.ticket} no longer exists` };
+  if (from.chat !== undefined && store.chats.get(from.chat) === undefined) {
+    return { held: `the file of its chat ${from.chat} is invalid or missing` };
+  }
   if (ticket !== null && awaitsAcceptance(ticket)) return { held: ACCEPTANCE_WAIT };
   // The run's elevated sets go on with its work, never dropped silently (§7.12).
   let elevation: RunElevation | undefined;
@@ -370,5 +377,7 @@ export async function startHandoff(
           ...routed,
         }),
       };
+    case "chat":
+      return { started: await handOffChatRun(options, project, { from, node, ...routed }) };
   }
 }

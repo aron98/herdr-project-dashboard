@@ -20,6 +20,8 @@ export const PRS_FILE = "prs.json";
 export const ACCOUNTS_FILE = "accounts.json";
 /** The elevations the person approved, until their run starts (§7.12). */
 export const GRANTS_FILE = "grants.json";
+/** The projects' chats (§9.3), a folder per project. */
+export const CHATS_DIR = "chats";
 /** What the scheduler last did for each schedule (§10). */
 export const SCHEDULE_RUNS_FILE = "schedules.json";
 /** The line `.gitignore` must contain so `runtime/` is never committed. */
@@ -86,6 +88,9 @@ export class DataFolder {
   }
   get grants(): string {
     return join(this.root, RUNTIME_DIR, GRANTS_FILE);
+  }
+  get chats(): string {
+    return join(this.root, RUNTIME_DIR, CHATS_DIR);
   }
   get scheduleRuns(): string {
     return join(this.root, RUNTIME_DIR, SCHEDULE_RUNS_FILE);

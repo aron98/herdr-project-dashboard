@@ -56,7 +56,7 @@ async function defineSet(
 /** A project whose agents all run in a sandbox, so sets can be approved. */
 async function sandboxedProject(request: APIRequestContext): Promise<string> {
   const slug = await createProject(request);
-  const names = ["implementer", "reviewer", "planner"];
+  const names = ["implementer", "reviewer", "planner", "chat"];
   const profile = { argv: ["claude"], task: "send", sandbox: "omac" };
   await patchProject(
     request,

@@ -491,10 +491,16 @@ describe("omac runs (§7.6, §7.9)", () => {
     ["an implementation run", "implement"],
     ["a review run", "review"],
     ["a planning run", "plan"],
+    ["a chat run", "chat"],
   ] as const)(
     "the code's 5 minutes start as the terminal of %s starts, not when the run is written",
     async (_, kind) => {
-      const profile = { implement: "implementer", review: "reviewer", plan: "planner" }[kind];
+      const profile = {
+        implement: "implementer",
+        review: "reviewer",
+        plan: "planner",
+        chat: "chat",
+      }[kind];
       const global: GlobalConfig = { agents: { [profile]: omacProfile } };
       await open(global, kind === "review" ? "agent_review" : "refined");
       if (kind === "review") {
@@ -543,7 +549,20 @@ describe("omac runs (§7.6, §7.9)", () => {
       });
       const project = store.project("dash");
       if (project === undefined) throw new Error("no project dash");
-      const result = kind === "plan" ? await d.plan(project, "Plan it.") : (await d.pass())[0];
+      const at = NOW.toISOString();
+      const chat = {
+        id: "c_0123456789ab",
+        project: "dash",
+        title: "Chat",
+        created: at,
+        updated: at,
+      };
+      const result =
+        kind === "plan"
+          ? await d.plan(project, "Plan it.")
+          : kind === "chat"
+            ? await d.chat(project, { create: chat, messages: [] })
+            : (await d.pass())[0];
       await d.delivered();
       expect(result).toMatchObject({ started: true, run: { kind } });
       const id = result?.run.id as string;

@@ -952,7 +952,7 @@ describe("permission sets (§7.12, §12.5)", () => {
     );
     const omac = { argv: ["claude"], sandbox: "omac", task: "send" };
     ({ version } = await patch<GlobalSettingsWrite>("/v1/settings", {
-      patch: { agents: { implementer: omac, reviewer: omac, planner: omac } },
+      patch: { agents: { implementer: omac, reviewer: omac, planner: omac, chat: omac } },
       version,
       confirm: ["agents.implementer.sandbox"],
     }));
@@ -982,7 +982,13 @@ describe("permission sets (§7.12, §12.5)", () => {
     const omac = { argv: ["claude"], sandbox: "omac", task: "send" };
     ({ version } = await patch<GlobalSettingsWrite>("/v1/settings", {
       patch: {
-        agents: { implementer: omac, reviewer: omac, planner: omac, fast: { argv: ["claude"] } },
+        agents: {
+          implementer: omac,
+          reviewer: omac,
+          planner: omac,
+          chat: omac,
+          fast: { argv: ["claude"] },
+        },
       },
       version,
       confirm: ["agents.implementer.sandbox", "agents.fast.sandbox"],

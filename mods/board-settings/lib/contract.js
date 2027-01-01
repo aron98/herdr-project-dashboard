@@ -34,6 +34,7 @@
  * @property {Id} project
  * @property {TicketKey | null} ticket
  * @property {string | null} title
+ * @property {string} [chat]
  * @property {RunKind} run_kind
  * @property {string | null} run
  * @property {boolean} handoff
@@ -165,7 +166,7 @@
  */
 
 /**
- * @typedef {{ kind: "ticket"; project: Id; key: TicketKey; seq: number; at: DateTime } | { kind: "schedule"; project: Id; id: string; seq: number; at: DateTime } | { kind: "project"; project: Id; seq: number; at: DateTime } | { kind: "draft"; project: Id; id: string; seq: number; at: DateTime } | { kind: "inbox"; seq: number; at: DateTime } | { kind: "settings"; seq: number; at: DateTime } | { kind: "nodes"; seq: number; at: DateTime } | { kind: "accounts"; seq: number; at: DateTime }} Change
+ * @typedef {{ kind: "ticket"; project: Id; key: TicketKey; seq: number; at: DateTime } | { kind: "schedule"; project: Id; id: string; seq: number; at: DateTime } | { kind: "project"; project: Id; seq: number; at: DateTime } | { kind: "draft"; project: Id; id: string; seq: number; at: DateTime } | { kind: "inbox"; seq: number; at: DateTime } | { kind: "settings"; seq: number; at: DateTime } | { kind: "nodes"; seq: number; at: DateTime } | { kind: "accounts"; seq: number; at: DateTime } | { kind: "chat"; project: Id; id: string; seq: number; at: DateTime }} Change
  */
 
 /**
@@ -176,7 +177,62 @@
  */
 
 /**
- * @typedef {{ kind: "ticket"; project: Id; key: TicketKey } | { kind: "schedule"; project: Id; id: string } | { kind: "project"; project: Id } | { kind: "draft"; project: Id; id: string } | { kind: "inbox" } | { kind: "settings" } | { kind: "nodes" } | { kind: "accounts" }} ChangeSubject
+ * @typedef {{ kind: "ticket"; project: Id; key: TicketKey } | { kind: "schedule"; project: Id; id: string } | { kind: "project"; project: Id } | { kind: "draft"; project: Id; id: string } | { kind: "inbox" } | { kind: "settings" } | { kind: "nodes" } | { kind: "accounts" } | { kind: "chat"; project: Id; id: string }} ChangeSubject
+ */
+
+/**
+ * @typedef {"person" | "agent" | "engine"} ChatAuthor
+ */
+
+/**
+ * @typedef {object} ChatConfig
+ * @property {Duration} [idle_timeout]
+ * @property {Duration} [keep]
+ */
+
+/**
+ * @typedef {object} ChatDraftSubmission
+ * @property {ChatTitle} title
+ * @property {Array<DraftTicket>} tickets
+ */
+
+/**
+ * @typedef {"person" | "idle" | "deleted"} ChatEnd
+ */
+
+/**
+ * @typedef {string} ChatId
+ */
+
+/**
+ * @typedef {object} ChatMessage
+ * @property {number} seq
+ * @property {DateTime} at
+ * @property {ChatAuthor} from
+ * @property {string} text
+ * @property {string | null} run
+ * @property {true} [queued]
+ * @property {ChatNote} [about]
+ */
+
+/**
+ * @typedef {{ kind: "draft"; draft: string } | { kind: "no_reply" } | { kind: "unconfirmed" } | { kind: "blocked" } | { kind: "ended"; ended: ChatEnd } | { kind: "failed" } | { kind: "handed_off"; from: string }} ChatNote
+ */
+
+/**
+ * @typedef {object} ChatRecord
+ * @property {ChatId} id
+ * @property {Id} project
+ * @property {ChatTitle} title
+ * @property {true} [named]
+ * @property {DateTime} created
+ * @property {DateTime} updated
+ * @property {{ seqs: Array<number>; at: DateTime }} [awaiting]
+ * @property {string} [closed]
+ */
+
+/**
+ * @typedef {string} ChatTitle
  */
 
 /**
@@ -251,6 +307,7 @@
  * @property {string} id
  * @property {Id} project
  * @property {string} run
+ * @property {ChatId} [chat]
  * @property {string} prompt
  * @property {DateTime} created
  * @property {Array<DraftTicket>} tickets
@@ -427,6 +484,7 @@
  * @property {Pool} [pool]
  * @property {Tiers} [tiers]
  * @property {UpdateConfig} [update]
+ * @property {ChatConfig} [chat]
  */
 
 /**
@@ -495,6 +553,7 @@
  * @property {TicketKey | null} ticket
  * @property {string | null} [run]
  * @property {RunKind | null} [run_kind]
+ * @property {string | null} [chat]
  * @property {StateCategory | null} [state_category]
  * @property {string | null} [draft]
  * @property {Id | null} [schedule]
@@ -858,6 +917,9 @@
  * @property {string} [summary]
  * @property {DateTime} [submitted_at]
  * @property {string} [prompt]
+ * @property {ChatId} [chat]
+ * @property {ChatEnd} [ended]
+ * @property {true} [task_due]
  * @property {string} [base]
  * @property {string} [head]
  * @property {Id} [account]
@@ -890,7 +952,7 @@
  */
 
 /**
- * @typedef {"implement" | "review" | "plan"} RunKind
+ * @typedef {"implement" | "review" | "plan" | "chat"} RunKind
  */
 
 /**
@@ -1281,6 +1343,14 @@ export const BUILTIN_AGENT_PROFILES = deepFreeze({
     "task": "argv",
     "sandbox": "none",
     "prompt": "builtin:plan"
+  },
+  "chat": {
+    "argv": [
+      "claude"
+    ],
+    "task": "argv",
+    "sandbox": "none",
+    "prompt": "builtin:chat"
   }
 });
 export const BUILTIN_PERMISSION_SETS = deepFreeze([
@@ -1290,12 +1360,14 @@ export const BUILTIN_PERMISSION_SETS = deepFreeze([
 export const BUILTIN_PROFILES = deepFreeze([
   "implementer",
   "reviewer",
-  "planner"
+  "planner",
+  "chat"
 ]);
 export const BUILTIN_PROMPTS = deepFreeze([
   "implement",
   "review",
-  "plan"
+  "plan",
+  "chat"
 ]);
 export const CARD_STATES = deepFreeze([
   "ready",
@@ -1307,6 +1379,25 @@ export const CARD_STATES = deepFreeze([
   "done",
   "cancelled"
 ]);
+export const CHAT_AUTHORS = deepFreeze([
+  "person",
+  "agent",
+  "engine"
+]);
+export const CHAT_ENDS = deepFreeze([
+  "person",
+  "idle",
+  "deleted"
+]);
+export const CHAT_FILE = ".board/chat.md";
+export const CHAT_HISTORY_BYTES = 102400;
+export const CHAT_HISTORY_MESSAGES = 200;
+export const CHAT_ID_PATTERN = /^c_[0-9a-f]{12}$/;
+export const CHAT_MAX_DRAFTS = 3;
+export const CHAT_MESSAGE_MAX = 8000;
+export const CHAT_REPLY_MAX = 32000;
+export const CHAT_TIER = "standard";
+export const CHAT_TITLE_MAX = 60;
 export const CLEANUP_TERMINALS = deepFreeze([
   "at_close",
   "with_worktrees"
@@ -1348,6 +1439,10 @@ export const CONFIG_DEFAULTS = deepFreeze({
   "update": {
     "channel": "off",
     "interval": "6h"
+  },
+  "chat": {
+    "idle_timeout": "30m",
+    "keep": "30d"
   }
 });
 export const CONTRACT_HEADER = "Board-Contract";
@@ -1816,6 +1911,7 @@ export const INTEGRATE_MODES = deepFreeze([
   "merge",
   "none"
 ]);
+export const INVALID_CHAT_TITLE = "Unreadable chat";
 export const KEY_PREFIX_PATTERN = /^[A-Z][A-Z0-9]*$/;
 export const LIMIT_READ_LINES = 50;
 export const LIMIT_REASONS = deepFreeze([
@@ -1834,6 +1930,7 @@ export const MODEL_FAMILY_POLICIES = deepFreeze([
   "different"
 ]);
 export const NEEDS_LABEL_PREFIX = "needs:";
+export const NEW_CHAT_TITLE = "New chat";
 export const NODE_LABEL_PREFIX = "node:";
 export const NODE_REACHABILITIES = deepFreeze([
   "unknown",
@@ -1955,7 +2052,8 @@ export const RISKS = deepFreeze([
 export const RUN_KINDS = deepFreeze([
   "implement",
   "review",
-  "plan"
+  "plan",
+  "chat"
 ]);
 export const RUN_STATES = deepFreeze([
   "starting",
@@ -2091,6 +2189,24 @@ export const SETTINGS = deepFreeze([
     "file": "both",
     "type": "integer",
     "default": 2,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "chat.idle_timeout",
+    "file": "global",
+    "type": "duration",
+    "default": "30m",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "chat.keep",
+    "file": "global",
+    "type": "duration",
+    "default": "30d",
     "takes_effect": "now",
     "editable": true,
     "elevated": false
