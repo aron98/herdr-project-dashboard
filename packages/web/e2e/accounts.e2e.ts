@@ -130,6 +130,45 @@ test("without a marked account Home has no Accounts row", async ({ page }) => {
   await expect(page.getByTestId("pulse-accounts")).toHaveCount(0);
 });
 
+test("the accounts_exhausted item opens a waiting chat, and ends it after asking", async ({
+  page,
+}) => {
+  const wait = { project: "dash", until: UNTIL, since: "2026-12-01T08:00:00.000Z" };
+  const chat = { ...wait, ticket: null, run_kind: "chat", run: "r_5", handoff: true };
+  const item = {
+    id: "accounts_exhausted",
+    kind: "accounts_exhausted",
+    project: null,
+    ticket: null,
+    title: null,
+    until: UNTIL,
+    since: wait.since,
+    rank: 1,
+    waiting: [{ ...chat, title: "Plans", chat: "c_1" }],
+  };
+  await page.route("**/v1/inbox", (route) => route.fulfill({ json: { items: [item] } }));
+  const ended: string[] = [];
+  await page.route("**/v1/chats/*/end", (route) => {
+    ended.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ json: { chat: { id: "c_1" } } });
+  });
+  await signIn(page);
+  await page.getByTestId("toasts").evaluate((stack: HTMLElement) => {
+    stack.style.display = "none";
+  });
+  const waiting = page.getByTestId("accounts-waiting");
+  await expect(waiting.getByRole("link", { name: "dash chat" })).toHaveAttribute(
+    "href",
+    "/projects/dash/chat?id=c_1",
+  );
+  await waiting.getByRole("button", { name: "End chat…" }).click();
+  await expect(waiting.getByRole("alertdialog")).toContainText("“Plans”");
+  expect(ended).toEqual([]);
+  await waiting.getByRole("button", { name: "End chat", exact: true }).click();
+  await expect(page.getByTestId("run-action-message")).toHaveText("Ended “Plans”.");
+  expect(ended).toEqual(["/v1/chats/c_1/end"]);
+});
+
 test("the accounts_exhausted item lists what waits; a planning run is cancelled there", async ({
   page,
 }) => {

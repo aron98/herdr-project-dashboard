@@ -179,6 +179,10 @@ export const AttachReadySchema = z.object({
   type: z.literal("attached"),
   run: z.string(),
   ticket: z.string().nullable(),
+  /** The run's project; absent from an older engine of the same contract, as is `chat`. */
+  project: z.string().optional(),
+  /** A chat run's chat (§9.3), `null` for any other run's or one whose files are gone. */
+  chat: z.object({ id: z.string(), title: z.string() }).nullish(),
   terminal: z.string(),
   history: z.int().nonnegative(),
 });

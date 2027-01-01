@@ -4,17 +4,11 @@
  * them.
  */
 import { z } from "zod";
+import { CHAT_TITLE_MAX } from "./chat-limits.ts";
 import { DateTimeSchema, IdSchema } from "./common.ts";
 import type { Run } from "./run.ts";
 
-/** The most characters a person's message holds. */
-export const CHAT_MESSAGE_MAX = 8_000;
-/** The most characters an agent's reply holds. */
-export const CHAT_REPLY_MAX = 32_000;
-/** The most characters of a chat's title, and of the title of a draft it proposes. */
-export const CHAT_TITLE_MAX = 60;
-/** The most drafts of one chat that are neither accepted nor discarded. */
-export const CHAT_MAX_DRAFTS = 3;
+export * from "./chat-limits.ts";
 
 /** A chat's id: `c_` and 12 hex digits. */
 export const CHAT_ID_PATTERN = /^c_[0-9a-f]{12}$/;
