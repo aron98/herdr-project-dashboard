@@ -709,7 +709,7 @@ large screen; the web shows the same graph to look at.
   also opens a quick switcher: a filter (Enter opens the first project
   matching what the filter says, Esc closes it) and every project, each
   opening the same page of that project (its board, workflow, settings,
-  Schedules page or filtered inbox), or its board from a ticket, draft or
+  Schedules page, Chat or filtered inbox), or its board from a ticket, draft or
   agent. It replaces the board's project menu. On phones the breadcrumb shows its last two parts,
   with the rest in an overflow menu (…) of plain links, and the page
   doesn't scroll sideways. So on a ticket's tab and on the Agent page,
@@ -721,9 +721,11 @@ large screen; the web shows the same graph to look at.
   waits and refusals. The input stays in reach while the messages scroll;
   ⌘Enter or Ctrl+Enter sends. What is typed for a chat stays when the person
   looks at another one of the project, and leaving the project's chats with
-  it unsent asks first. While another chat is open, New chat and Reopen ask:
+  it unsent asks first; text whose Send is out is unsent again only when that
+  Send fails. While another chat is open, New chat and Reopen ask:
   go to that one, or end it first, which then goes on with the new or
-  reopened chat. A question is about the chat it names: when that chat ends,
+  reopened chat; when that is refused, the message also says that the open
+  chat was ended. A question is about the chat it names: when that chat ends,
   is reopened or deleted, or another one is shown, the question is taken
   back. An answer that comes once the person is at another chat or project
   neither shows there nor takes them away from it.

@@ -221,6 +221,29 @@ test("New chat offers to go to the open chat, or to end it first", async ({ page
   expect(await isOpen(request, slug, now)).toBe(false);
 });
 
+test("a new chat refused once the open one was ended says both", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const now = await openChat(request, slug, "Open talk");
+  await page.route(`**/v1/projects/${slug}/chats`, (route) =>
+    route.request().method() === "GET"
+      ? route.continue()
+      : route.fulfill({
+          status: 409,
+          json: { error: { code: "at_capacity", message: "no node has room" } },
+        }),
+  );
+  await signIn(page);
+  await quietInbox(page);
+  await open(page, chatPath(slug));
+  await button(page, "New chat").click();
+  await button(page, "End it and start a new one").click();
+  await expect(page.getByTestId("chat-outcome")).toHaveText(
+    "Ended “Open talk”. Couldn't open a chat: no node has room.",
+  );
+  await expect(status(page)).toHaveText("You ended this chat.");
+  expect(await isOpen(request, slug, now)).toBe(false);
+});
+
 test("a question is taken back once its chat isn't what it asked about", async ({
   page,
   request,
@@ -367,6 +390,46 @@ test("leaving with a message not sent asks first; another chat of the project ke
   await expect(input(page)).toHaveValue("");
   await expect(log(page)).toContainText("Half a thought");
   await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings$/);
+});
+
+test("text whose Send is out isn't unsent, until that Send fails", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const id = await openChat(request, slug, "Open talk");
+  let refuse = () => {};
+  const held = new Promise<void>((resolve) => {
+    refuse = resolve;
+  });
+  await page.route(`**/v1/chats/${id}/messages`, async (route) => {
+    await held;
+    await route.fulfill({ status: 503, json: { error: { code: "busy", message: "try again" } } });
+  });
+  await signIn(page);
+  await quietInbox(page);
+  await open(page, chatPath(slug));
+  const settings = page.getByRole("link", { name: "Settings", exact: true });
+  const asks = page.getByRole("alertdialog", { name: "Unsaved edits" });
+
+  await input(page).fill("On its way");
+  await button(page, "Send").click();
+  await expect(button(page, "Sending…")).toBeVisible();
+  // What is typed after it is unsent.
+  await input(page).fill("On its way, and more");
+  await settings.click();
+  await asks.getByRole("button", { name: "Stay" }).click();
+  await input(page).fill("On its way");
+  refuse();
+  await expect(page.getByTestId("chat-outcome")).toContainText("Not sent");
+  await settings.click();
+  await asks.getByRole("button", { name: "Stay" }).click();
+  await expect(input(page)).toHaveValue("On its way");
+
+  // Leaving while it is out doesn't ask.
+  await page.unroute(`**/v1/chats/${id}/messages`);
+  await page.route(`**/v1/chats/${id}/messages`, () => {});
+  await button(page, "Send").click();
+  await expect(button(page, "Sending…")).toBeVisible();
+  await settings.click();
   await expect(page).toHaveURL(/\/settings$/);
 });
 

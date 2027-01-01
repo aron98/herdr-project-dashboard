@@ -90,6 +90,8 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
 
   /** What is typed for each chat, so going to another one and back loses nothing. */
   const [typed, setTyped] = useState<Readonly<Record<string, string>>>({});
+  /** The text of each chat's Send that has no answer yet. */
+  const [inFlight, setInFlight] = useState<Readonly<Record<string, string>>>({});
   const [question, setQuestion] = useState<ChatQuestion | null>(null);
   const [renaming, setRenaming] = useState<ChatSubject | null>(null);
   const [outcome, setOutcome] = useState<ChatOutcome | null>(null);
@@ -116,9 +118,14 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
 
   /**
    * Sends requests as they are, in order, until one is refused. `worked`
-   * runs at once when the last one did, before the page reads the chats again.
+   * runs at once when the last one did, and `refused` when one didn't, before
+   * the page reads the chats again.
    */
-  const perform = async (requests: readonly ChatRequest[], worked?: () => void): Promise<void> => {
+  const perform = async (
+    requests: readonly ChatRequest[],
+    worked?: () => void,
+    refused?: () => void,
+  ): Promise<void> => {
     const last = requests.at(-1);
     if (last === undefined) return;
     const key = busyKey(last.action, last.chat);
@@ -129,13 +136,16 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
     const from = place;
     try {
       let answer: unknown;
+      let before: ChatRequest | undefined;
       for (const request of requests) {
         try {
           answer = await send(request.method, request.path, request.body);
+          before = request;
         } catch (error) {
           if (error instanceof ApiFailure && error.signedOut) onSessionEnded();
           if (request !== last && alreadyEnded(request, error)) continue;
-          setOutcome(chatFailed(request, error, new Date()));
+          setOutcome(chatFailed(request, error, new Date(), before));
+          refused?.();
           await list.reload();
           return;
         }
@@ -174,11 +184,23 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
   const sendText = () => {
     if (chat === undefined || text.trim() === "" || messageProblem(text) !== null) return;
     const { id: to } = chat;
-    void perform([sendRequest(chat, text)], () => setText(to, (now) => leftToSend(now, text)));
+    if (sending.current.has(busyKey("send", to))) return;
+    const answered = () => setInFlight(({ [to]: _, ...rest }) => rest);
+    setInFlight((all) => ({ ...all, [to]: text }));
+    void perform(
+      [sendRequest(chat, text)],
+      () => {
+        answered();
+        setText(to, (now) => leftToSend(now, text));
+      },
+      answered,
+    );
   };
 
-  // Text typed for a chat that is gone has nowhere to go.
-  const unsent = chats.some((c) => (typed[c.id] ?? "").trim() !== "");
+  // Text typed for a chat that is gone has nowhere to go, and text whose Send is out is on its way.
+  const unsent = chats.some(
+    (c) => leftToSend(typed[c.id] ?? "", inFlight[c.id] ?? "").trim() !== "",
+  );
   const leaving = useLeaveGuard(unsent, (target) => {
     const route = parseRoute(target.pathname, target.search);
     return route.page === "chat" && route.project === project;
