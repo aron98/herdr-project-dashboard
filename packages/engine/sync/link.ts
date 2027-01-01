@@ -42,7 +42,6 @@ import {
   type ResolvedRelations,
   resolveRelations,
   SYNCED_FIELDS,
-  type SyncConfig,
   type SyncedField,
   type SyncImport,
   type SyncRecord,
@@ -73,12 +72,8 @@ import {
 import type { Author } from "../store/commits.ts";
 import { DeletedTicketError, type Store, UnknownTicketError } from "../store/store.ts";
 import { unsettle, writeLine } from "./issue-writer.ts";
+import { type FullSyncConfig, linkedNumber, sameRepoName } from "./linked.ts";
 import { seenOf } from "./seen.ts";
-
-/** A `[sync]` with every value filled in, as the link uses it. */
-export type FullSyncConfig = {
-  [K in Exclude<keyof SyncConfig, "project">]-?: NonNullable<SyncConfig[K]>;
-} & Pick<SyncConfig, "project">;
 
 /** What one link does: its settings, and where the repository's issues go. */
 export interface LinkSettings {
@@ -439,19 +434,6 @@ export function exportable(ticket: Ticket, project: Project, sync: FullSyncConfi
   const category = categoryOf(project.workflow, ticket.status);
   if ((category === "done" || category === "cancelled") && !sync.export_closed) return false;
   return true;
-}
-
-/** The issue a ticket's `external` names in `repo`, if any. */
-export function linkedNumber(ticket: Ticket, repo: string): number | undefined {
-  const external = ticket.external as ExternalRef | null | undefined;
-  if (external?.adapter !== "github" || !sameRepoName(external.repo, repo)) {
-    return undefined;
-  }
-  return external.number;
-}
-
-export function sameRepoName(a: string, b: string): boolean {
-  return a.toLowerCase() === b.toLowerCase();
 }
 
 /** Keys in number order within a prefix. */

@@ -6,6 +6,16 @@
  * sides. `link` and `unlink` are the only `board` commands that write
  * settings (`[sync]`).
  */
+import {
+  confirmationWhy,
+  type LinkWouldView,
+  resolveDone,
+  resolvePath,
+  type SyncStatusView,
+  syncPath,
+  unlinkDone,
+  wouldLines,
+} from "@herdr-board/core/view-actions";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, EngineClient } from "../client.ts";
 import type { CliContext } from "../context.ts";
@@ -52,31 +62,6 @@ const LINK_FLAGS = {
   yes: "boolean",
 } as const;
 
-interface SyncStatusView {
-  linked: boolean;
-  settings: { repo: string; direction: string; status: string; people: string[] } | null;
-  state: string;
-  error?: string;
-  retry_at?: string;
-  progress: { imported: number; exported: number; total: number } | null;
-  tickets: number;
-  conflicts: number;
-  invalid?: number;
-  refused: { ticket: string; issues: number[]; reason: string }[];
-  missing?: { ticket: string; issue: number }[];
-}
-
-interface LinkWouldView {
-  import: number;
-  export: number;
-  match: number;
-  refused: { ticket: string; issues: number[]; reason: string }[];
-  missing?: { ticket: string; issue: number }[];
-  left: { issue: number; field: string; github: unknown }[];
-  github_only: { issue: number; relation: string; other: number; reason: string }[];
-  outside: { issue: number; urls: string[] }[];
-}
-
 export async function syncCommand(argv: readonly string[], context: CliContext): Promise<number> {
   const [sub, ...rest] = argv;
   if (sub === "status") return syncStatus(rest, context);
@@ -85,10 +70,6 @@ export async function syncCommand(argv: readonly string[], context: CliContext):
   if (sub === "now") return syncNow(rest, context);
   if (sub === "resolve") return syncResolve(rest, context);
   throw unknown("sync", sub, SYNC_USAGE);
-}
-
-function path(project: string, action?: string): string {
-  return `/v1/projects/${encodeURIComponent(project)}/sync${action ? `/${action}` : ""}`;
 }
 
 async function syncStatus(argv: readonly string[], context: CliContext): Promise<number> {
@@ -103,7 +84,7 @@ async function syncStatus(argv: readonly string[], context: CliContext): Promise
         );
   const all: { project: string; sync: SyncStatusView }[] = [];
   for (const slug of slugs) {
-    const { sync } = await client.get<{ sync: SyncStatusView }>(path(slug));
+    const { sync } = await client.get<{ sync: SyncStatusView }>(syncPath(slug));
     if (sync.linked || args.positionals.length === 1) all.push({ project: slug, sync });
   }
   const lines =
@@ -160,7 +141,7 @@ async function syncLink(argv: readonly string[], context: CliContext): Promise<n
   const client = await EngineClient.connect(context);
 
   if (args.booleans.has("dry-run")) {
-    const { would } = await client.post<{ would: LinkWouldView }>(path(project, "link"), {
+    const { would } = await client.post<{ would: LinkWouldView }>(syncPath(project, "link"), {
       ...body,
       dry_run: true,
     });
@@ -171,7 +152,7 @@ async function syncLink(argv: readonly string[], context: CliContext): Promise<n
   let confirm: string[] = args.booleans.has("yes") ? ["sync.repo", "sync.people"] : [];
   for (;;) {
     try {
-      const { sync } = await client.post<{ sync: SyncStatusView }>(path(project, "link"), {
+      const { sync } = await client.post<{ sync: SyncStatusView }>(syncPath(project, "link"), {
         ...body,
         confirm,
       });
@@ -185,53 +166,21 @@ async function syncLink(argv: readonly string[], context: CliContext): Promise<n
       const settings = asked?.details?.settings;
       if (asked?.code !== "confirmation_required" || !Array.isArray(settings)) throw error;
       const ask = context.ask ?? terminalAsk(context);
-      const yes = await ask(`${asked.message.replace(/ Send .*$/, "")}. Link it?`);
+      const yes = await ask(`${confirmationWhy(asked)}. Link it?`);
       if (yes !== true) {
-        throw new CliError(
-          `not linked: ${asked.message.replace(/ Send .*$/, "")}; pass --yes to agree`,
-        );
+        throw new CliError(`not linked: ${confirmationWhy(asked)}; pass --yes to agree`);
       }
       confirm = [...new Set([...confirm, ...(settings as string[])])];
     }
   }
 }
 
-function wouldLines(would: LinkWouldView): string[] {
-  const lines = [
-    `Would import ${would.import} issue(s), export ${would.export} ticket(s) and match ${would.match}.`,
-  ];
-  for (const r of would.refused) {
-    lines.push(
-      `Issues ${r.issues.map((n) => `#${n}`).join(", ")} would match nothing: ${r.reason}`,
-    );
-  }
-  for (const m of would.missing ?? []) {
-    lines.push(
-      `${m.ticket} is linked to #${m.issue}, which the repository doesn't list (deleted or transferred?): it would be neither matched nor exported`,
-    );
-  }
-  if (would.left.length > 0) {
-    lines.push("Left on GitHub (the board doesn't take them):");
-    for (const l of would.left) lines.push(`  #${l.issue} ${l.field}: ${JSON.stringify(l.github)}`);
-  }
-  if (would.github_only.length > 0) {
-    lines.push("Relationships left alone on GitHub:");
-    for (const g of would.github_only) {
-      lines.push(`  #${g.issue} ${g.relation} #${g.other}: ${g.reason}`);
-    }
-  }
-  for (const o of would.outside) {
-    lines.push(`  #${o.issue} relates to other repositories: ${o.urls.join(", ")}`);
-  }
-  return lines;
-}
-
 async function syncUnlink(argv: readonly string[], context: CliContext): Promise<number> {
   const args = parseArgs(argv, {});
   const [project] = positionals(args, ["the project"], SYNC_USAGE) as [string];
   const client = await EngineClient.connect(context);
-  const result = await client.post<{ sync: SyncStatusView }>(path(project, "unlink"));
-  print(context, result, [`Unlinked ${project}: its tickets and their issues stay as they are.`]);
+  const result = await client.post<{ sync: SyncStatusView }>(syncPath(project, "unlink"));
+  print(context, result, [unlinkDone(project).text]);
   return 0;
 }
 
@@ -241,7 +190,7 @@ async function syncNow(argv: readonly string[], context: CliContext): Promise<nu
   const keys = args.lists.get("export");
   const client = await EngineClient.connect(context);
   const result = await client.post<{ sync: SyncStatusView }>(
-    path(project, "now"),
+    syncPath(project, "now"),
     keys !== undefined ? { export: keys } : {},
   );
   print(context, result, [
@@ -261,14 +210,10 @@ async function syncResolve(argv: readonly string[], context: CliContext): Promis
     throw new UsageError(`--take must be board or github\n\n${SYNC_USAGE}`);
   }
   const client = await EngineClient.connect(context);
-  const result = await client.post(`/v1/tickets/${encodeURIComponent(key)}/sync/resolve`, {
+  const result = await client.post(resolvePath(key), {
     field,
     take,
   });
-  print(context, result, [
-    take === "board"
-      ? `${key}: its ${field} on GitHub is now the board's.`
-      : `${key}: its ${field} is now GitHub's.`,
-  ]);
+  print(context, result, [resolveDone(key, field, take).text]);
   return 0;
 }

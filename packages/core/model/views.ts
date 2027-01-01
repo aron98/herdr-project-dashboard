@@ -131,6 +131,13 @@ export const CardSchema = z.strictObject({
    * or merged, its checks and whether it can merge; `null` without one.
    */
   pr: CardPrSchema.nullable(),
+  /**
+   * The issue it is mirrored as in a linked project (§3.1, §14), and whether
+   * a field of it waits on a conflict (§14.5); `null` without one.
+   */
+  issue: z
+    .strictObject({ number: z.int().positive(), url: z.string(), conflict: z.boolean() })
+    .nullable(),
 });
 export type Card = z.infer<typeof CardSchema>;
 

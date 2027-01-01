@@ -19,9 +19,12 @@ import {
   BADGE_TEXT,
   type Board,
   buildRows,
+  cardIssueBadge,
+  describeCard,
   geometry,
+  linkBadgeAt,
+  linkBadges,
   prBadge,
-  prBadgeAt,
   prBadgeIn,
   prBadgeWidth,
   SIZES,
@@ -48,7 +51,7 @@ function badgeOf(key: string): Point {
   );
   const y = (index + 0.5) * SIZES.row;
   const xs = Array.from({ length: geo.width }, (_, x) => x).filter(
-    (x) => prBadgeAt(model.rows, geo, x, y)?.key === key,
+    (x) => linkBadgeAt(model.rows, geo, x, y)?.key === key,
   );
   if (xs.length === 0) throw new Error(`${key} has no badge`);
   return { x: ((xs[0] as number) + (xs.at(-1) as number)) / 2, y };
@@ -189,9 +192,9 @@ for (const order of [
 describe("where the badge is", () => {
   test("hovering it lights it, and leaving it for the card's title doesn't", () => {
     move(badgeOf("D-2"), null);
-    expect([view.hovered, view.hoveredPr]).toEqual(["D-2", true]);
+    expect([view.hovered, view.hoveredLink]).toEqual(["D-2", "pr"]);
     move(bodyOf("D-2"), null);
-    expect([view.hovered, view.hoveredPr]).toEqual(["D-2", false]);
+    expect([view.hovered, view.hoveredLink]).toEqual(["D-2", null]);
   });
 
   test("only cards with a pull request have one", () => {
@@ -199,7 +202,7 @@ describe("where the badge is", () => {
       r.cells.some((cell) => cell?.kind === "card" && cell.card.key === "D-4"),
     );
     for (let x = 0; x < geo.width; x++) {
-      const at = prBadgeAt(model.rows, geo, x, (row + 0.5) * SIZES.row);
+      const at = linkBadgeAt(model.rows, geo, x, (row + 0.5) * SIZES.row);
       expect(at === null || at.key !== "D-4").toBe(true);
     }
   });
@@ -234,7 +237,7 @@ describe("where the badge is", () => {
         const middle = index * SIZES.row + (above + number(row, "h")) / 2;
         const y0 = middle - number(badge, "h") / 2;
         const y1 = middle + number(badge, "h") / 2;
-        const hit = (x: number, y: number) => prBadgeAt(model.rows, geo, x, y) !== null;
+        const hit = (x: number, y: number) => linkBadgeAt(model.rows, geo, x, y) !== null;
         const [mx, my] = [(x0 + x1) / 2, (y0 + y1) / 2];
         expect([hit(x0, my), hit(x1 - 0.1, my), hit(mx, y0), hit(mx, y1 - 0.1)]).toEqual([
           true,
@@ -319,5 +322,93 @@ describe("where the badge is", () => {
     const inner = SIZES.column - 21;
     expect(prBadgeWidth("#4 ready ✓", box)).toBeLessThan(inner - SIZES.cardStart + 1);
     expect(prBadgeWidth("#1234 ready ✓ conflict", box)).toBe(inner - SIZES.cardStart);
+  });
+});
+
+describe("the issue badge of a linked project (§3.1, §14)", () => {
+  const issueOf = (number: number, conflict = false) => ({
+    number,
+    url: `https://github.com/example/dash/issues/${number}`,
+    conflict,
+  });
+  const linked = board();
+  const cells = linked.lanes[0]?.cells as Record<string, ReturnType<typeof card>[]>;
+  cells.todo = [
+    card("D-2", { pr: prOf(2), issue: issueOf(12) }),
+    card("D-3", { issue: issueOf(13, true) }),
+  ];
+  const rows = buildRows(linked).rows;
+  const box = geo.columns[1] as (typeof geo.columns)[number];
+
+  /** The middle of a card's badge of `kind`. */
+  function at(key: string, kind: "pr" | "issue"): Point {
+    const index = rows.findIndex((row) =>
+      row.cells.some((cell) => cell?.kind === "card" && cell.card.key === key),
+    );
+    const y = (index + 0.5) * SIZES.row;
+    const xs = Array.from({ length: geo.width }, (_, x) => x).filter((x) => {
+      const hit = linkBadgeAt(rows, geo, x, y);
+      return hit?.key === key && hit.kind === kind;
+    });
+    if (xs.length === 0) throw new Error(`${key} has no ${kind} badge`);
+    return { x: ((xs[0] as number) + (xs.at(-1) as number)) / 2, y };
+  }
+
+  beforeEach(() => {
+    view.board.data = linked;
+  });
+
+  test("a click on each badge opens its own page; hovering lights it alone", () => {
+    for (const kind of ["issue", "pr"] as const) {
+      move(at("D-2", kind), null);
+      expect([view.hovered, view.hoveredLink]).toEqual(["D-2", kind]);
+      down(at("D-2", kind));
+      up(at("D-2", kind));
+    }
+    down(at("D-3", "issue"));
+    up(at("D-3", "issue"));
+    expect(cx.opened).toEqual([issueOf(12).url, prOf(2).url, issueOf(13).url]);
+    expect(overlays).toEqual([]);
+  });
+
+  test("a press on one badge released on the other opens neither", () => {
+    down(at("D-2", "issue"));
+    up(at("D-2", "pr"));
+    expect(cx.opened).toEqual([]);
+  });
+
+  test("both are hit exactly where they are drawn", () => {
+    const drawn = descendants(draw(view))
+      .flatMap((el) => el.rows)
+      .flatMap(descendants)
+      .filter((el) => argsOf(el, "cursor_pointer") !== undefined && argsOf(el, "w"));
+    const [issue, pr] = linkBadges(cells.todo?.[0] as ReturnType<typeof card>, box);
+    const widths = drawn.map((el) => argsOf(el, "w")?.[0]);
+    expect(widths).toContain(issue?.width as number);
+    // The gap between them is no badge.
+    const y = at("D-2", "issue").y;
+    const right = at("D-2", "issue").x + (issue?.width as number) / 2;
+    const left = at("D-2", "pr").x - (pr?.width as number) / 2;
+    expect(left - right).toBeCloseTo(SIZES.badgeGap, -1);
+    expect(linkBadgeAt(rows, geo, (left + right) / 2, y)).toBeNull();
+  });
+
+  test("a waiting conflict marks it, and the hover line names it", () => {
+    const [plain, waiting] = cells.todo as ReturnType<typeof card>[];
+    expect(cardIssueBadge(plain as ReturnType<typeof card>)).toMatchObject({
+      text: "#12",
+      colour: "muted",
+    });
+    expect(cardIssueBadge(waiting as ReturnType<typeof card>)?.colour).toBe("blocked");
+    expect(cardIssueBadge(card("D-4"))).toBeNull();
+    const tip = cardIssueBadge(waiting as ReturnType<typeof card>)?.tip as string;
+    expect(describeCard(buildRows(linked), "D-3", new Date())).toContain(tip);
+  });
+
+  test("on a column too narrow for both, the pull request's stays", () => {
+    const c = card("D-2", { pr: prOf(42, { merge: "conflict" }), issue: issueOf(1234, true) });
+    const kinds = (width: number) => linkBadges(c, { ...box, width }).map((b) => b.kind);
+    expect(kinds(420)).toEqual(["issue", "pr"]);
+    expect(kinds(SIZES.column)).toEqual(["pr"]);
   });
 });
