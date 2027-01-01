@@ -572,7 +572,7 @@ describe("go to agent", () => {
     });
     expect(agentRouteWithoutTicket("r_plan", { ...app, agents: [] })).toEqual({
       kind: "none",
-      reason: "This app doesn't show the planning run's terminal.",
+      reason: "This app doesn't show the run's terminal.",
     });
     expect(agentRouteWithoutTicket("r_other", app).kind).toBe("none");
   });

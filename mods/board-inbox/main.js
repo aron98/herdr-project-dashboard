@@ -20,7 +20,9 @@
  *   (`a`) and Refuse (`x`), which both ask first.
  * - The selected `accounts_exhausted` line shows under it the earliest reset
  *   and what waits (§7.11): each ticket opens on a click, and a planning
- *   run, which has no ticket, offers Cancel run (it asks first).
+ *   run, which has no ticket, offers Cancel run (it asks first). A chat
+ *   opens on a click too, and offers End chat (it asks first).
+ * - An item about a chat run (§9.3) opens the chat, in the board mod.
  * - New items of the kinds in §3.2 are posted as toasts whose action opens
  *   the ticket as a tab (D54; `followInboxToasts`, which the pulse drawer
  *   runs too, so toasts don't need an open inbox); an item without a
@@ -62,6 +64,7 @@ import {
   GLYPHS,
   inboxPath,
   isDismissible,
+  openChatCommand,
   openProps,
   pendingQuestion,
   RUN_ACTION_KEYS,
@@ -69,6 +72,7 @@ import {
   runActionKey,
   tone,
   updateDetails,
+  waitingChat,
   why,
 } from "./inbox.js";
 import { findRun, goToAgent, runsPath } from "./lib/board-agent.js";
@@ -79,6 +83,7 @@ import {
   takeAgentRoute,
 } from "./lib/board-io.js";
 import { INBOX_MOD, INBOX_TAB, subject, TICKET_MOD } from "./lib/board-toasts.js";
+import { CHAT_ACTION_LABELS, chatDone, chatFailed } from "./lib/chat-views.js";
 import {
   askedBy,
   asksFirst,
@@ -129,6 +134,14 @@ const CHECK_ITEM = {
   waiting: [
     { ticket: "CHECK-1", title: "Check", run_kind: "implement", run: null, handoff: false },
     { ticket: null, title: null, run_kind: "plan", run: "r_check", handoff: true },
+    {
+      ticket: null,
+      title: "Check",
+      run_kind: "chat",
+      run: "r_chat",
+      chat: "c_000000000001",
+      handoff: true,
+    },
   ].map((wait) => ({
     project: "check",
     until: "2999-01-01T00:00:00Z",
@@ -161,6 +174,11 @@ export default class BoardInbox extends View {
      * that asks, with the sets it asked about: one asked for since isn't approved unseen.
      */
     this.signing = null;
+    /**
+     * @type {{ item: string; run: string; question: import("./lib/chat-views.js").ChatQuestion } | null}
+     * End chat's question about a chat that waits (§7.11), with the request it asks about.
+     */
+    this.ending = null;
     /** @type {string | null} The run whose action is under way, or the item being signed off. */
     this.acting = null;
     /** @type {string | null} Why dismissing isn't possible with this engine. */
@@ -228,6 +246,10 @@ export default class BoardInbox extends View {
   /** @param {InboxEntry} item */
   open(item) {
     this.message = null;
+    if (typeof item.chat === "string" && item.project !== null) {
+      this.openChat(item.project, item.chat);
+      return;
+    }
     const opened = openProps(item);
     // An update item shows its details under its line (below) instead.
     if (opened === null && updateDetails(item) !== null) return;
@@ -238,6 +260,19 @@ export default class BoardInbox extends View {
       return;
     }
     this.openDialog(opened);
+  }
+
+  /**
+   * The board mod's Chat on a chat (§3.1).
+   *
+   * @param {string} project
+   * @param {string} chat
+   */
+  openChat(project, chat) {
+    if (checking()) return;
+    if (this.overlay !== null) closeOverlay(this.overlay);
+    const command = openChatCommand(project, chat, this.configPath);
+    run(command.name, command.args);
   }
 
   /** @param {{ ticket: string; tab: string } | { draft: string }} opened */
@@ -348,6 +383,7 @@ export default class BoardInbox extends View {
     const { item, run, subject: who } = target;
     if (this.acting !== null) return;
     if (asksFirst(action, target.sets) && !confirmed) {
+      this.ending = null;
       this.confirming = { item, run, action };
       cx.notify();
       return;
@@ -367,6 +403,34 @@ export default class BoardInbox extends View {
         else this.done = said.text;
       } catch (error) {
         this.message = runActionFailed(action, who, error).text;
+      }
+      this.acting = null;
+      await this.inbox?.reload();
+      this.onUpdate?.();
+      cx.notify();
+    });
+  }
+
+  /**
+   * End chat on a chat that waits for an account, once confirmed: what the
+   * question asked about.
+   *
+   * @param {any} cx
+   */
+  endChat(cx) {
+    const ending = this.ending;
+    const request = ending?.question.requests[0];
+    if (ending === null || request === undefined || this.acting !== null) return;
+    this.ending = null;
+    this.acting = ending.run;
+    this.message = null;
+    this.done = null;
+    cx.spawn(async (cx) => {
+      try {
+        await this.client.request(request.method, request.path, request.body);
+        this.done = chatDone(request)?.text ?? null;
+      } catch (error) {
+        this.message = chatFailed(request, error, new Date()).text;
       }
       this.acting = null;
       await this.inbox?.reload();
@@ -421,6 +485,7 @@ export default class BoardInbox extends View {
     this.selected = Math.max(0, Math.min(this.selected, items.length - 1));
     this.confirming = pendingQuestion(this.confirming, items, this.selected);
     this.signing = pendingQuestion(this.signing, items, this.selected);
+    this.ending = pendingQuestion(this.ending, items, this.selected);
     const loaded = this.inbox?.data !== undefined;
     return v_flex()
       .id("board-inbox")
@@ -434,11 +499,12 @@ export default class BoardInbox extends View {
       .gap(6)
       .on_key_down((e, cx) => {
         const k = e.key;
-        if (this.confirming !== null || this.signing !== null) {
+        if (this.confirming !== null || this.signing !== null || this.ending !== null) {
           // Enter and Esc keep things as they are; they don't close the popup.
           if (k !== "escape" && k !== "enter") return;
           this.confirming = null;
           this.signing = null;
+          this.ending = null;
           cx.stop_propagation();
           cx.notify();
           return;
@@ -586,7 +652,7 @@ export default class BoardInbox extends View {
    */
   line(t, item, i) {
     const colour = { blocked: t.blocked, needs: t.done, info: t.muted }[tone(item.kind)];
-    const openable = openProps(item) !== null;
+    const openable = openProps(item) !== null || typeof item.chat === "string";
     const dismissible = isDismissible(item.kind) && this.noDismiss === null;
     return h_flex()
       .id(`item-${item.id}`)
@@ -739,6 +805,16 @@ export default class BoardInbox extends View {
     if (target !== null && this.confirming?.run === cancel) {
       return this.question(t, h_flex().gap(6).items_center(), target, this.confirming.action);
     }
+    const chat = waitingChat(item, line.chat);
+    if (chat !== null && this.ending?.question.about.chat === chat.chat) {
+      return this.endQuestion(t, this.ending.question);
+    }
+    const open =
+      ticket !== null
+        ? () => this.openDialog({ ticket, tab: line.tab })
+        : chat !== null
+          ? () => this.openChat(chat.project, chat.chat)
+          : null;
     return h_flex()
       .id(`wait-${line.id}`)
       .gap(8)
@@ -746,13 +822,13 @@ export default class BoardInbox extends View {
       .py(2)
       .rounded(4)
       .items_center()
-      .when(ticket !== null, (el) =>
+      .when(open !== null, (el) =>
         el
           .cursor_pointer()
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => {
             cx.stop_propagation();
-            if (ticket !== null) this.openDialog({ ticket, tab: line.tab });
+            open?.();
           }),
       )
       .child(div().flex_none().font_semibold().child(line.subject))
@@ -770,7 +846,41 @@ export default class BoardInbox extends View {
             },
           ),
         ),
+      )
+      .when(chat !== null, (el) =>
+        el.child(
+          this.actionButton(
+            t,
+            `end-${chat?.chat}`,
+            this.acting === chat?.run ? "Sending…" : CHAT_ACTION_LABELS.end,
+            false,
+            () => {
+              if (chat === null || this.acting !== null) return;
+              this.confirming = null;
+              this.ending = { item: item.id, run: chat.run, question: chat.question };
+            },
+          ),
+        ),
       );
+  }
+
+  /**
+   * End chat's question about a chat that waits, with its two answers.
+   *
+   * @param {any} t
+   * @param {import("./lib/chat-views.js").ChatQuestion} question
+   */
+  endQuestion(t, question) {
+    return h_flex()
+      .gap(6)
+      .items_center()
+      .child(div().flex_1().min_w(0).text_color(t.foreground).child(question.text))
+      .child(
+        this.actionButton(t, "keep-chat", `${question.keep} (Esc)`, false, () => {
+          this.ending = null;
+        }),
+      )
+      .child(this.actionButton(t, "confirm-chat", question.act, true, (cx) => this.endChat(cx)));
   }
 
   /**

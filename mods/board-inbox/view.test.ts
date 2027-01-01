@@ -5,7 +5,17 @@
  * permission sets again. Each has its own keys and question.
  */
 import { beforeEach, expect, test } from "bun:test";
-import { argsOf, descendants, draw, FakeCx, having, installFakeApp } from "../fake-app.js";
+import {
+  argsOf,
+  click as clickOn,
+  commands,
+  descendants,
+  draw,
+  FakeCx,
+  having,
+  installFakeApp,
+  LiveCx,
+} from "../fake-app.js";
 import type { InboxEntry } from "./inbox.js";
 
 installFakeApp();
@@ -36,6 +46,14 @@ const EXHAUSTED = {
   waiting: [
     { ticket: "DASH-2", title: "Next", run_kind: "implement", run: null, handoff: false },
     { ticket: null, title: null, run_kind: "plan", run: "r_plan", handoff: true },
+    {
+      ticket: null,
+      title: "What is stuck",
+      run_kind: "chat",
+      run: "r_chat",
+      chat: "c_00000000000a",
+      handoff: true,
+    },
   ].map((wait) => ({ project: "dash", until: UNTIL, since: SINCE, ...wait })),
 } as unknown as InboxEntry;
 
@@ -60,7 +78,10 @@ interface InboxView {
   selected: number;
   confirming: { item: string; run: string; action: string } | null;
   signing: { item: string; action: string } | null;
+  ending: { item: string; run: string } | null;
   acting: string | null;
+  done: string | null;
+  client: { request(method: string, path: string): Promise<unknown> };
 }
 
 let view: InboxView;
@@ -150,4 +171,59 @@ test("a restart that approves sets again names them, and starts once confirmed",
   click("confirm-r_3");
   expect(view.confirming).toBeNull();
   expect(view.acting).toBe("r_3");
+});
+
+test("an item about a chat's run opens the chat", () => {
+  const item = { id: "agent_blocked:r_c", kind: "agent_blocked", project: "dash", ticket: null };
+  const chat = { ...item, title: "Hi", since: SINCE, rank: 1, run: "r_c", run_kind: "chat" };
+  view.inbox.data = { items: [{ ...chat, chat: "c_00000000000b" } as unknown as InboxEntry] };
+  commands.length = 0;
+  press("enter");
+  expect(commands).toEqual([
+    {
+      name: "tab.new",
+      args: {
+        name: "Chat · dash",
+        mod: "board-view",
+        props: { project: "dash", view: "chat", chat: "c_00000000000b" },
+      },
+    },
+  ]);
+});
+
+test("a waiting chat opens, and End chat asks and ends the chat it asked about", async () => {
+  const cx = new LiveCx();
+  const sent: string[] = [];
+  view.client.request = async (method, path) => {
+    if (method === "GET") return view.inbox.data;
+    sent.push(`${method} ${path}`);
+    return {};
+  };
+  view.selected = 1;
+  commands.length = 0;
+  const line = ids().find((id) => id.startsWith("wait-") && id.endsWith("r_chat")) as string;
+  click(line);
+  expect(commands[0]?.args.props).toMatchObject({ chat: "c_00000000000a" });
+
+  click("end-c_00000000000a");
+  expect(text()).toContain("End “What is stuck”?");
+  press("enter");
+  expect(view.ending).toBeNull();
+  expect(sent).toEqual([]);
+
+  click("end-c_00000000000a");
+  clickOn(draw(view), "confirm-chat", cx);
+  expect(view.acting).toBe("r_chat");
+  await cx.settle();
+  expect(sent).toEqual(["POST /v1/chats/c_00000000000a/end"]);
+  expect(view.done).toBe("Ended “What is stuck”.");
+});
+
+test("End chat's question goes with the chat: once it waits no more, nothing is asked", () => {
+  view.selected = 1;
+  click("end-c_00000000000a");
+  const waiting = EXHAUSTED.waiting?.filter((w) => w.run !== "r_chat");
+  view.inbox.data = { items: [ELEVATION, { ...EXHAUSTED, waiting } as InboxEntry, STOPPED] };
+  draw(view);
+  expect(view.ending).toBeNull();
 });

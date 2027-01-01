@@ -1,7 +1,7 @@
 // Copied by mods/build.ts from mods/shared/board-form.js; do not edit.
 /**
  * The pieces the forms of the board mods are drawn from (New ticket, New
- * from prompt, New project, Schedules): fields that keep their input
+ * from prompt, New project, Schedules, Chat): fields that keep their input
  * states, rows with the engine's problems under them, chips and buttons.
  * What a form means (its fields, what it sends, how a refusal reads) is in
  * `lib/view-actions.js`, shared with the web board.
@@ -57,6 +57,11 @@ export class FormFields {
     if (entry === undefined || entry.text === text) return;
     entry.text = text;
     entry.state.set_value(text);
+  }
+
+  /** What the field holds. @param {string} field */
+  text(field) {
+    return this.fields.get(field)?.text ?? "";
   }
 
   /** @param {string} field */

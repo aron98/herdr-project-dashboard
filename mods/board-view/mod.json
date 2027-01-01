@@ -14,6 +14,13 @@
       "args": { "name": "Schedules", "mod": "board-view", "props": { "view": "schedules" } },
       "group": "Board",
       "words": "schedules cron recurring tickets"
+    },
+    {
+      "title": "Board: chat",
+      "command": "tab.new",
+      "args": { "name": "Chat", "mod": "board-view", "props": { "view": "chat" } },
+      "group": "Board",
+      "words": "chat ask agent project tickets"
     }
   ]
 }

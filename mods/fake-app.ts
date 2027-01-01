@@ -170,7 +170,14 @@ const base = {
   InputState: state("InputState", fakeInput),
   Textarea: component("Textarea"),
   TextareaState: state("TextareaState", fakeInput),
-  TextView: { markdown: () => element("TextView") },
+  TextView: { markdown: (_id: string, text: string) => element("TextView").child(text) },
+  ScrollHandle: state("ScrollHandle", () => ({
+    offset: () => ({ x: 0, y: 0 }),
+    content_size: () => ({ width: 0, height: 0 }),
+    viewport_size: () => ({ width: 0, height: 0 }),
+    scroll_to_item: () => {},
+    release: () => true,
+  })),
   VirtualListScrollHandle: state("VirtualListScrollHandle", () => ({
     offset: () => ({ x: 0, y: scroll.y }),
     scroll_to_item: () => {},

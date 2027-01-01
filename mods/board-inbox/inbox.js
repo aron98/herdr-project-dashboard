@@ -8,6 +8,7 @@
 import { earliestReset, exhaustedReason, waitLines } from "./lib/account-views.js";
 import { nativeAddress } from "./lib/board-agent.js";
 import { ticketTab } from "./lib/board-toasts.js";
+import { endQuestion } from "./lib/chat-views.js";
 import { DISMISSIBLE_INBOX_KINDS } from "./lib/contract.js";
 import { elevationActions, inboxRunActions } from "./lib/run-actions.js";
 
@@ -102,7 +103,7 @@ export function isDismissible(kind) {
 
 /**
  * Whether an item offers "Go to agent" (§3.1 Level 1, §7.10): an
- * `agent_blocked` item that names its run. A blocked planning run's item
+ * `agent_blocked` item that names its run. A blocked planning or chat run's item
  * has no ticket; it gets there only natively (below).
  *
  * @param {{ kind: InboxKind; ticket?: string | null; run?: string | null | undefined }} item
@@ -112,7 +113,7 @@ export function canGoToAgent(item) {
 }
 
 /**
- * "Go to agent" for an item without a ticket (a planning run): its runs
+ * "Go to agent" for an item without a ticket (a planning or chat run): its runs
  * can't be listed by ticket, and `board attach` takes a ticket key, so the
  * app's own `agent.focus` on the terminal labelled with the run is the one
  * way there.
@@ -124,7 +125,7 @@ export function canGoToAgent(item) {
 export function agentRouteWithoutTicket(run, app) {
   const address = nativeAddress({ id: run, terminal: null }, app);
   if (address === null) {
-    return { kind: "none", reason: "This app doesn't show the planning run's terminal." };
+    return { kind: "none", reason: "This app doesn't show the run's terminal." };
   }
   return { kind: "native", address, command: { name: "agent.focus", args: { terminal: address } } };
 }
@@ -141,6 +142,54 @@ export function openProps(item) {
   if (item.ticket !== null) return { ticket: item.ticket, tab: ticketTab(item.kind) };
   if (typeof item.draft === "string" && item.draft !== "") return { draft: item.draft };
   return null;
+}
+
+/** The mod whose Chat shows a project's chats (§3.1). */
+const BOARD_MOD = "board-view";
+
+/**
+ * The app command that opens a chat (§9.3) in the board mod's Chat, as a
+ * tab: what an item about a chat run opens, and a waiting chat of the
+ * pool's item.
+ *
+ * @param {string} project
+ * @param {string} chat
+ * @param {string | null} configPath The `client.toml` the inbox reads, if not the default one.
+ */
+export function openChatCommand(project, chat, configPath = null) {
+  return {
+    name: "tab.new",
+    args: {
+      name: `Chat · ${project}`,
+      mod: BOARD_MOD,
+      props: {
+        project,
+        view: "chat",
+        chat,
+        ...(configPath !== null && { client_toml: configPath }),
+      },
+    },
+  };
+}
+
+/**
+ * A waiting chat the pool's item lists (§3.1), to open or to end: its run,
+ * and End chat's question, which carries the request it asks about. Null
+ * for anything else that waits.
+ *
+ * @param {{ waiting?: readonly { chat?: string | undefined; project: string; title: string | null; run: string | null }[] | undefined }} item
+ * @param {string | null} chat
+ */
+export function waitingChat(item, chat) {
+  const wait = item.waiting?.find((w) => chat !== null && w.chat === chat);
+  if (wait === undefined || chat === null || wait.run === null) return null;
+  const { project, run } = wait;
+  return {
+    project,
+    chat,
+    run,
+    question: endQuestion({ id: chat, project, title: wait.title ?? chat }),
+  };
 }
 
 /**

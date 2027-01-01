@@ -114,7 +114,12 @@ export function goToAgent(run, app) {
     };
   }
   if (run.ticket === null) {
-    return { kind: "none", reason: "This app doesn't show the run's terminal." };
+    // `board attach` takes a ticket's key: a planning or chat run has none.
+    return {
+      kind: "none",
+      reason:
+        "This app doesn't show the run's terminal: run `board nodes connect` to reach the workers' agents here, or open it in the web board.",
+    };
   }
   return {
     kind: "attach",

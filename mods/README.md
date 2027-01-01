@@ -12,7 +12,8 @@ draft and its merge patch, where a value comes from, the engine's answers,
 conflicts) and runs under `bun test`.
 
 `board-view` with `props: {project, view: "schedules"}` is the schedules
-view (`schedules-panel.js`); `board-ticket` with `{new: true, project?}` is
+view (`schedules-panel.js`), and with `view: "chat"` (or `{chat: "<id>"}`)
+the project's chat (`chat-panel.js`); `board-ticket` with `{new: true, project?}` is
 New ticket and with `{plan: true, project?}` New from prompt
 (`plan-panel.js`); `board-settings` with `{page: "new-project"}` is New
 project (`new-project-panel.js`).
@@ -32,7 +33,7 @@ Mods can't import from outside their folder at run time, so every mod folder
   `startBoardClient`, `followInboxToasts`, `takeAgentRoute`,
   `nameRunSpaces`).
 - `lib/board-form.js`: what the forms are drawn from (New ticket, New from
-  prompt, New project, Schedules): fields with their input states, rows with
+  prompt, New project, Schedules, Chat): fields with their input states, rows with
   the engine's problems, chips, buttons and the bar under a form.
 - `lib/board-agent.js`: "Go to agent" (§7.10): whether the app shows a
   run's terminal (found by its `board.run` label) and so focuses it
@@ -58,6 +59,11 @@ Mods can't import from outside their folder at run time, so every mod folder
   `packages/core/view-actions`: a new ticket, a plan, a new project and the
   schedule editor (what each sends, how a refusal reads, and what happens
   when a schedule changed elsewhere). The web board's pages share them.
+- `lib/chat-views.js` (`board-view` and `board-inbox`): the rules of the
+  project chat (§9.3) from `packages/core/chat-views`: which chat shows and
+  its messages in order, what its entries and its status line say, and its
+  actions with the questions some ask first. The web board's Chat page
+  shares them.
 - `lib/ticket-dialog.js` (only `board-ticket`): the ticket dialog's and the
   draft view's rules from `packages/core/ticket-dialog` (the form and the
   change an edit makes, the engine's problems, the dependency graph, review

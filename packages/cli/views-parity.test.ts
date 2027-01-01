@@ -24,7 +24,8 @@ const FORMS: Readonly<Record<string, readonly string[]>> = {
 /** Code of a view: a file and a piece of its text. */
 type Code = readonly [file: string, text: string];
 interface Counterpart {
-  web: Code;
+  /** Or the issue that brings the web board's half. */
+  web: Code | { pending: string };
   mods: Code;
 }
 
@@ -48,6 +49,9 @@ const elevation: Counterpart = {
   web: ["elevation.tsx", "post(elevationPath(ticket, action), { sets })"],
   mods: ["board-inbox/main.js", '"POST", elevationPath(key, action), { sets }'],
 };
+
+/** The web board's half of the chat (§9.3), until the issue puts its code here. */
+const CHAT_WEB = { pending: "#215" };
 
 /** What the person does in the views instead of each command. */
 const COUNTERPARTS: Readonly<Record<string, Counterpart>> = {
@@ -90,6 +94,20 @@ const COUNTERPARTS: Readonly<Record<string, Counterpart>> = {
   "draft discard": {
     web: ["draft.tsx", 'send("DELETE", draftApiPath(stored.id))'],
     mods: ["board-ticket/draft-panel.js", '"DELETE", draftPath(this.id)'],
+  },
+  chat: { web: CHAT_WEB, mods: ["board-view/chat-panel.js", "sendRequest(chat, text)"] },
+  "chat list": {
+    web: CHAT_WEB,
+    mods: ["board-view/chat-panel.js", "client.resource(slug === null ? null : chatsPath(slug)"],
+  },
+  "chat end": { web: CHAT_WEB, mods: ["board-view/chat-panel.js", "this.ask(endQuestion(chat)"] },
+  "chat rename": {
+    web: CHAT_WEB,
+    mods: ["board-view/chat-panel.js", "renameRequest(this.renaming, title)"],
+  },
+  "chat delete": {
+    web: CHAT_WEB,
+    mods: ["board-view/chat-panel.js", "this.ask(deleteQuestion(chat)"],
   },
   "schedule list": scheduleList,
   "schedule show": scheduleList,
@@ -178,11 +196,6 @@ const PENDING: Readonly<Record<string, string>> = {
   "sync status": "#184",
   "sync link": "#184",
   "sync unlink": "#184",
-  chat: "#215 and #216",
-  "chat list": "#215 and #216",
-  "chat end": "#215 and #216",
-  "chat rename": "#215 and #216",
-  "chat delete": "#215 and #216",
   "sync now": "#184",
   "sync resolve": "#184",
   "ticket accept": "#184",
@@ -257,8 +270,11 @@ describe("every CLI command in the views", () => {
   });
 
   for (const [command, { web, mods }] of Object.entries(COUNTERPARTS)) {
-    test(`board ${command}: the web board and the mods do it`, async () => {
-      for (const [dir, [file, text]] of [[WEB, web] as const, [MODS, mods] as const]) {
+    const pending = "pending" in web;
+    const who = pending ? `the mods do it, the web board with ${web.pending}` : "both views do it";
+    test(`board ${command}: ${who}`, async () => {
+      const halves = [...(pending ? [] : [[WEB, web] as const]), [MODS, mods] as const];
+      for (const [dir, [file, text]] of halves) {
         const code = await readFile(join(ROOT, dir, file), "utf8");
         // However the formatter broke the line.
         const flat = (s: string) => s.replace(/\s+/g, "");

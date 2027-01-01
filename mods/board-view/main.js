@@ -25,8 +25,9 @@
  * - Toolbar: project switcher, filter (`text label:<name> type:<type>`, and
  *   type chips), "New ticket" and "New from prompt", which open the ticket
  *   mod's dialogs, "Schedules", which opens this view with
- *   `view: "schedules"` as a tab (`schedules-panel.js`), "Workflow", which opens the project's workflow editor
- *   (`board-workflow`) as a tab, and "Settings", which opens the settings
+ *   `view: "schedules"` as a tab (`schedules-panel.js`), "Chat", which opens
+ *   it with `view: "chat"` (`chat-panel.js`), "Workflow", which opens the
+ *   project's workflow editor (`board-workflow`) as a tab, and "Settings", which opens the settings
  *   view (`board-settings`) on the project's page.
  *
  * The rows are a virtual list (`board.js`), so a project of hundreds of
@@ -35,8 +36,8 @@
  * down to a card's pull request badge: a click on it opens the pull request
  * in the browser, and a press on it never starts a drag.
  *
- * Props: `{ "project": "<slug>", "view": "schedules", "client_toml":
- * "/path/client.toml" }`, all optional: without a project, the view lists
+ * Props: `{ "project": "<slug>", "view": "schedules" | "chat", "chat":
+ * "<id>", "client_toml": "/path/client.toml" }`, all optional: without a project, the view lists
  * the projects to pick from, with New project (`board-settings`).
  *
  * Sizes from `on_size_change` and event positions are window px; they are
@@ -76,6 +77,7 @@ import {
   buildRows,
   CardNotices,
   cardGlyph,
+  chatFromProps,
   collapsedChange,
   collapsedKey,
   collapsedSignature,
@@ -98,6 +100,7 @@ import {
   WORKING_FRAMES,
   zoomOf,
 } from "./board.js";
+import { ChatPanel } from "./chat-panel.js";
 import {
   DRAG_THRESHOLD,
   dropAction,
@@ -117,7 +120,7 @@ import { createBoardClient, nameRunSpaces, takeAgentRoute } from "./lib/board-io
 import { TICKET_MOD } from "./lib/board-toasts.js";
 import { SchedulesPanel } from "./schedules-panel.js";
 
-/** This mod, for the Schedules tab. */
+/** This mod, for the Schedules and Chat tabs. */
 const BOARD_MOD = "board-view";
 /** The workflow editor's mod (`mods/board-workflow`). */
 const WORKFLOW_MOD = "board-workflow";
@@ -165,8 +168,17 @@ export default class BoardView extends View {
       viewFromProps(p) === "schedules" || checking()
         ? new SchedulesPanel(this.slug, this.client, cx.focus_handle())
         : null;
-    // The schedules view shows no board, so it reads none.
-    const boardSlug = this.schedules === null ? this.slug : null;
+    /** @type {ChatPanel | null} The project's chat, when the props ask for it. */
+    this.chat =
+      viewFromProps(p) === "chat" || checking()
+        ? new ChatPanel(this.slug, this.client, {
+            handle: cx.focus_handle(),
+            chat: chatFromProps(p),
+            configPath: this.configPath,
+          })
+        : null;
+    // Those views show no board, so they read none.
+    const boardSlug = this.schedules === null && this.chat === null ? this.slug : null;
     this.projects = this.client.resource("/v1/projects", {
       affects: (change) => change.kind === "project",
     });
@@ -236,6 +248,7 @@ export default class BoardView extends View {
         sleep: (ms) => cx.sleep(ms),
         notify: () => {
           this.schedules?.sync();
+          void this.chat?.sync(cx);
           if (this.cardNotices.changed(this.notices.data)) {
             void this.board.reload().then(() => cx.notify());
           }
@@ -247,6 +260,7 @@ export default class BoardView extends View {
 
   async close() {
     this.schedules?.release();
+    this.chat?.release();
     this.filter.release();
     this.list.release();
     await this.client.stop();
@@ -259,6 +273,7 @@ export default class BoardView extends View {
     if (slug === this.slug) return;
     this.slug = slug;
     if (this.schedules !== null) return this.schedules.moveTo(slug, cx);
+    if (this.chat !== null) return this.chat.moveTo(slug, cx);
     // A reload of the old project still on its way is dropped when it answers.
     this.board.moveTo(boardPath(slug));
     this.notices.moveTo(inboxPath(slug));
@@ -385,15 +400,20 @@ export default class BoardView extends View {
     });
   }
 
-  /** The project's schedules (§3.1), as a tab of this mod. */
-  openSchedules() {
+  /**
+   * The project's schedules or its chat (§3.1), as a tab of this mod.
+   *
+   * @param {"Schedules" | "Chat"} name
+   * @param {"schedules" | "chat"} view
+   */
+  openView(name, view) {
     if (this.slug === null || checking()) return;
     run("tab.new", {
-      name: `Schedules · ${this.slug}`,
+      name: `${name} · ${this.slug}`,
       mod: BOARD_MOD,
       props: {
         project: this.slug,
-        view: "schedules",
+        view,
         ...(this.configPath !== null && { client_toml: this.configPath }),
       },
     });
@@ -641,8 +661,9 @@ export default class BoardView extends View {
     const t = theme();
     this.loadCollapsed();
     nameRunSpaces(this.namer, this.projects.data);
-    if (this.schedules !== null && !checking()) {
-      if (this.slug !== null) return this.schedules.render(t);
+    const other = this.schedules ?? this.chat;
+    if (other !== null && !checking()) {
+      if (other.slug !== null || this.chat?.finding()) return other.render(t);
       return div()
         .size_full()
         .bg(t.canvas)
@@ -650,12 +671,12 @@ export default class BoardView extends View {
         .text_size(TEXT)
         .child(this.picker(t));
     }
-    // `herdr-app check` goes through both views.
+    // `herdr-app check` goes through all three views.
     if (checking()) {
       return v_flex()
         .size_full()
         .child(this.boardView(t))
-        .children([this.schedules?.render(t)]);
+        .children([this.schedules?.render(t), this.chat?.render(t)]);
     }
     return this.boardView(t);
   }
@@ -748,7 +769,14 @@ export default class BoardView extends View {
             () => this.openNew({ plan: true }),
           ),
           toolButton(t, "open-schedules", "Schedules", "Open the project's schedules", () =>
-            this.openSchedules(),
+            this.openView("Schedules", "schedules"),
+          ),
+          toolButton(
+            t,
+            "open-chat",
+            "Chat",
+            "Talk about this project's tickets with an agent",
+            () => this.openView("Chat", "chat"),
           ),
           toolButton(t, "open-workflow", "Workflow", "Open the project's workflow editor", () =>
             this.openWorkflow(),
