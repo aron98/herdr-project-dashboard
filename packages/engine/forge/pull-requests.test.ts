@@ -41,7 +41,7 @@ import { GitHubAppService } from "./github/credentials.ts";
 import { patchLines } from "./github/pulls.ts";
 import { PUSH_TOKEN_ENV } from "./github/push.ts";
 import { integrationOf } from "./integration.ts";
-import { PullRequestFollower, prBody, reviewPost } from "./pull-requests.ts";
+import { closedIssue, PullRequestFollower, prBody, reviewPost } from "./pull-requests.ts";
 
 const TOKEN = "test-token-0123456789";
 const REPO = "example/dash";
@@ -503,6 +503,10 @@ describe("a ticket's life on its pull request (§8.5)", () => {
     expect(posted?.comments).toEqual([
       { path: "feature.txt", line: 1, body: "**minor**: Say it louder" },
     ]);
+    // The round links to it in the ticket's Review tab (§3.1).
+    expect(ticketDetail(store, project(), ticket()).reviews.map((r) => r.url)).toEqual([
+      "https://github.com/example/dash/pull/1#pullrequestreview-1",
+    ]);
     // Human review: ready for review.
     expect(pull().draft).toBe(false);
 
@@ -659,6 +663,30 @@ describe("a ticket's life on its pull request (§8.5)", () => {
     );
   });
 
+  test("a new pull request after a merged one: each round links to the one its review is on", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    await review("pass");
+    await follower.pass();
+    tick();
+    github.mergeByHand(REPO, 1);
+    tick();
+    await decide("changes", "One more thing.");
+    tick();
+    await follower.pollNow();
+    tick();
+    await implement("feature.txt", "hello, once more\n");
+    await follower.pass();
+    expect(record()).toMatchObject({ number: 2, state: "open" });
+    await review("pass");
+    await follower.pass();
+    expect(ticketDetail(store, project(), ticket()).reviews.map((r) => r.url)).toEqual([
+      "https://github.com/example/dash/pull/1#pullrequestreview-1",
+      "https://github.com/example/dash/pull/2#pullrequestreview-1",
+    ]);
+  });
+
   test("a move that fails after a merge is tried again, not lost", async () => {
     await openStore("refined");
     await implement();
@@ -757,6 +785,9 @@ describe("a ticket's life on its pull request (§8.5)", () => {
     expect(posted?.body.split("\n")[0]).toBe("**Agent review: pass** (round 1)");
     expect(posted?.body).toContain("**minor** (`feature.txt:1`): Say it louder");
     expect(posted?.body).toContain(`This review read ${reviewed}`);
+    expect(record()?.review_urls).toEqual({
+      1: "https://github.com/example/dash/pull/1#pullrequestreview-1",
+    });
     expect(items()).not.toContain("pr_failed");
     // The later steps aren't held: ready for review.
     expect(pull().draft).toBe(false);
@@ -776,6 +807,7 @@ describe("a ticket's life on its pull request (§8.5)", () => {
     await follower.pass();
     expect(record()?.reviews_posted).toBe(1);
     expect(pull().reviews).toEqual([]);
+    expect(ticketDetail(store, project(), ticket()).reviews[0]).not.toHaveProperty("url");
     // The next submission reopens it; the old review isn't posted then.
     await implement("feature.txt", "hello again\n");
     await follower.pass();
@@ -920,6 +952,30 @@ describe("a ticket's life on its pull request (§8.5)", () => {
     tick(7 * 3_600_000);
     await follower.pass();
     expect(pushes).toHaveLength(2);
+  });
+
+  test("without a record, Approve takes only a pull request at the latest submission", async () => {
+    await openStore("refined");
+    github.defaultChecks = null;
+    const run = await implement();
+    await follower.pass();
+    await review("pass");
+    await follower.pass();
+    const submitted = run.head?.split("@")[1] as string;
+    const branch = "refs/heads/board/DASH-1";
+    // runtime/prs.json is lost, and the branch shows another commit.
+    await store.prs.update("dash", "DASH-1", () => undefined);
+    const other = git("commit-tree", `${submitted}^{tree}`, "-p", submitted, "-m", "Theirs");
+    git("update-ref", branch, other);
+    const refused = await decide("approve");
+    expect(refused.status).toBe(409);
+    expect(JSON.stringify(refused.body)).toContain("isn't at its latest submission");
+    expect(pull()).toMatchObject({ state: "open", auto_merge: null });
+    expect(ticket().status).toBe("human_review");
+
+    git("update-ref", branch, submitted);
+    expect((await decide("approve")).status).toBe(200);
+    expect(pull()).toMatchObject({ state: "closed", merged_with: "squash" });
   });
 
   test("a project without a GitHub remote, or without the App, works as none", async () => {
@@ -1522,6 +1578,30 @@ describe("rework from the forge (§8.5)", () => {
       await pollDuring(() => decide("changes", "Not yet."));
       expect(pull().state).toBe("open");
       expect(ticket().status).toBe("in_progress");
+      expect(items()).toEqual([]);
+    });
+
+    test("Approve before the latest submission is pushed: the one before never merges", async () => {
+      await inReview("SUCCESS");
+      const before = pull().head_sha;
+      await decide("changes", "Louder.");
+      await follower.pass();
+      const run = await implement("feature.txt", "hello again\n");
+      await review("pass");
+      expect(ticket().status).toBe("human_review");
+      expect((await decide("approve")).status).toBe(200);
+      tick();
+      await follower.pollNow();
+      expect(pull()).toMatchObject({ state: "open", head_sha: before, auto_merge: null });
+      expect(ticket().status).toBe("merging");
+      for (let i = 0; i < 2; i += 1) {
+        tick();
+        await follower.pass();
+        github.setCheckRuns(REPO, 1, [check("test", "SUCCESS")]);
+        await follower.pollNow();
+      }
+      expect(record()).toMatchObject({ state: "merged", pushed: run.head?.split("@")[1] });
+      expect(ticket().status).toBe("done");
       expect(items()).toEqual([]);
     });
 
@@ -2146,6 +2226,23 @@ describe("what the pull request says", () => {
       "Do it.\n\n## Acceptance criteria\n\n- [ ] Works\n\n## Summary\n\nDid\n\nherdr-board: DASH-1",
     );
     expect(prBody({ key: "DASH-2", body: "" }, undefined)).toBe("herdr-board: DASH-2");
+  });
+
+  test("a linked ticket's issue is closed by it (§14.3), named in full from another repository", () => {
+    const linked = { sync: { repo: "octo/dash" } };
+    const external = { adapter: "github", repo: "octo/dash", number: 12 };
+    const here = { kind: "github", name: "Octo/dash" } as const;
+    expect(closedIssue(linked, { external }, here)).toBe("#12");
+    expect(closedIssue(linked, { external }, { kind: "github", name: "octo/app" })).toBe(
+      "octo/dash#12",
+    );
+    // Another forge closes no GitHub issue.
+    expect(closedIssue(linked, { external }, { ...here, kind: "bitbucket" })).toBeUndefined();
+    expect(closedIssue({}, { external }, here)).toBeUndefined();
+    expect(closedIssue(linked, {}, here)).toBeUndefined();
+    expect(prBody({ key: "DASH-1", body: "Do it." }, "Did", "#12")).toBe(
+      "Do it.\n\n## Summary\n\nDid\n\nCloses #12\n\nherdr-board: DASH-1",
+    );
   });
 
   test("a finding goes inline only on a line the diff shows", () => {

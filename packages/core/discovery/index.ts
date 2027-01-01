@@ -5,7 +5,11 @@
  * duplicates, and one run may discover at most `max_discovered_per_run`.
  */
 import { CONFIG_DEFAULTS } from "../model/config.ts";
+import type { Ticket } from "../model/ticket.ts";
 import type { Workflow } from "../model/workflow.ts";
+import { awaitsAcceptance } from "./acceptance.ts";
+
+export * from "./acceptance.ts";
 
 /**
  * A title reduced to what decides a duplicate: Unicode compatibility forms
@@ -66,6 +70,20 @@ export function discoveryState(workflow: Pick<Workflow, "states">): string | und
   const todo = workflow.states.filter((s) => s.category === "todo");
   const notifying = todo.find((s) => (s.on_enter ?? []).some((e) => e.effect === "notify"));
   return (notifying ?? todo[0])?.id;
+}
+
+/** `ticket` with the person's acceptance recorded, if it waited for it. */
+export function accepted(ticket: Ticket): Ticket {
+  return awaitsAcceptance(ticket) ? { ...ticket, from_outside: "accepted" } : ticket;
+}
+
+/**
+ * `moved`, a ticket the person themselves just moved on the board: that
+ * accepts it (§14.7), unless they cancelled it.
+ */
+export function acceptedByMove(moved: Ticket, workflow: Pick<Workflow, "states">): Ticket {
+  const category = workflow.states.find((s) => s.id === moved.status)?.category;
+  return category === "cancelled" ? moved : accepted(moved);
 }
 
 /** What {@link discoveredByRun} needs of a run. */
@@ -132,7 +150,7 @@ const CLOSING_FENCE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/;
  * when the body has no such heading. `open` is the fence still open at the
  * end of the body, if any.
  */
-function commentsSection(lines: readonly string[]): {
+export function commentsSection(lines: readonly string[]): {
   comments: number | undefined;
   end: number;
   open: string | undefined;
@@ -212,14 +230,27 @@ export function withCommentsHeadingsEscaped(text: string): string {
  * `## Acceptance criteria` checklist before the entries (§5.2).
  */
 export function withDiscoveryComment(body: string, comment: DiscoveryComment): string {
-  const lines = [
-    `### ${comment.at}: ${comment.from} (run ${comment.run})`,
-    "",
-    ...quote(`**${oneLine(comment.title)}**`),
-  ];
   const text = comment.body.replace(/\r\n?/g, "\n").replace(/^\n+|\n+$/g, "");
-  if (text !== "") lines.push(">", ...quote(text));
-  const entry = lines.join("\n");
+  return withCommentEntry(
+    body,
+    // The hidden id keeps a linked project's sync from posting it (§14.4).
+    `### ${comment.at}: ${comment.from} (run ${comment.run}) ${boardRunMark(comment.run)}`,
+    `**${oneLine(comment.title)}**${text === "" ? "" : `\n\n${text}`}`,
+  );
+}
+
+/** The hidden end of the `###` line of an entry the engine writes for a run (§9.2, §14.4). */
+export function boardRunMark(run: string): string {
+  return `<!-- board-run: ${run} -->`;
+}
+
+/**
+ * A ticket's body with an entry at the end of its `## Comments` section:
+ * its `###` line, then `text` quoted with `> `, so nothing in it changes the
+ * ticket's own sections. The section is added when the body has none.
+ */
+export function withCommentEntry(body: string, line: string, text: string): string {
+  const entry = [line, "", ...quote(text)].join("\n");
   const source = body.replace(/\r\n?/g, "\n").split("\n");
   const section = commentsSection(source);
   if (section.comments !== undefined && section.end < source.length) {
@@ -235,7 +266,8 @@ export function withDiscoveryComment(body: string, comment: DiscoveryComment): s
   return trimmed === "" ? `${heading}${entry}\n` : `${trimmed}\n\n${heading}${entry}\n`;
 }
 
-function quote(text: string): string[] {
+/** `text` quoted with `> `, line by line. */
+export function quote(text: string): string[] {
   return text.split("\n").map((line) => (line === "" ? ">" : `> ${line}`));
 }
 

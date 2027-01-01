@@ -4,6 +4,8 @@
  */
 export * from "./actions.ts";
 export * from "./brief.ts";
+export * from "./chat.ts";
+export * from "./chats.ts";
 export * from "./checkout.ts";
 export * from "./cleanup.ts";
 export * from "./dispatcher.ts";

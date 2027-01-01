@@ -9,9 +9,11 @@ import { exhaustedReason } from "@herdr-board/core/account-views";
 import {
   ACCOUNTS_SECTION_PATH,
   agentPath,
+  chatPagePath,
   draftPath,
   homePath,
   SETTINGS_PATH,
+  syncSectionPath,
   type TicketTab,
   ticketPath,
 } from "./routes.ts";
@@ -23,6 +25,8 @@ export type InboxEntry = InboxItem & {
   elevation?: ElevationView;
   /** For an `agent_stopped` item: the sets a restart grants again (§7.12). */
   restart_sets?: string[];
+  /** When its ticket waits for the person's Accept (§14.7). */
+  awaits_acceptance?: true;
 };
 
 /** The glyph of each kind (§3.1). */
@@ -42,6 +46,10 @@ export const GLYPHS: Readonly<Record<InboxKind, string>> = {
   due: "⏰",
   schedule_skipped: "⏲",
   auto_done: "✓",
+  sync_conflict: "⇋",
+  sync_refused: "⊘",
+  sync_failed: "⇣",
+  sync_unlinked: "⊖",
   update_available: "⇡",
   update_failed: "↯",
   update_done: "↥",
@@ -59,13 +67,17 @@ const WHY: Readonly<Record<InboxKind, string>> = {
   pr_closed: "its pull request was closed without merging",
   pr_blocked: "its pull request can't merge",
   pr_failed: "a step on its pull request failed",
-  pr_merged: "its pull request was merged, but the ticket is cancelled",
+  pr_merged: "its work was merged, but the ticket stays where it is",
   review_exhausted: "the review rounds ran out",
   triage: "discovered by an agent",
   draft: "a breakdown is ready to accept",
   due: "due soon",
   schedule_skipped: "a scheduled run was skipped",
   auto_done: "closed without human review",
+  sync_conflict: "changed on both the board and GitHub",
+  sync_refused: "a change from GitHub wasn't taken",
+  sync_failed: "the issue sync fails",
+  sync_unlinked: "its issue is gone from GitHub",
   update_available: "a newer release is available",
   update_failed: "an update failed",
   update_done: "updated",
@@ -78,6 +90,8 @@ export const DISMISSIBLE_KINDS: readonly InboxKind[] = [
   "auto_done",
   "schedule_skipped",
   "state_removed",
+  "sync_refused",
+  "sync_unlinked",
   "update_available",
   "update_failed",
   "update_done",
@@ -93,6 +107,7 @@ export const NOTIFY_KINDS: readonly InboxKind[] = [
   "pr_closed",
   "accounts_exhausted",
   "pr_blocked",
+  "sync_conflict",
   "update_failed",
   "elevation",
 ];
@@ -108,6 +123,7 @@ export function tone(kind: InboxKind): "blocked" | "needs" | "info" {
     kind === "agent_stopped" ||
     kind === "integration_failed" ||
     kind === "pr_failed" ||
+    kind === "sync_failed" ||
     kind === "update_failed"
   ) {
     return "blocked";
@@ -147,14 +163,15 @@ export const ENGINE_SUBJECT = "board-engine";
 export const ACCOUNTS_SUBJECT = "accounts";
 
 /**
- * What an item is about: the ticket's key, else the project's draft or
- * planning run, else the engine (its update items).
+ * What an item is about: the ticket's key, else the project's draft,
+ * planning run or chat, else the engine (its update items).
  */
 export function subject(item: InboxItem): string {
   if (item.ticket !== null) return item.ticket;
   if (item.kind === "accounts_exhausted") return ACCOUNTS_SUBJECT;
   if (item.project === null) return ENGINE_SUBJECT;
   if (item.draft != null) return `${item.project} draft`;
+  if (item.chat != null) return `${item.project} chat`;
   if (item.run != null) return `${item.project} planning`;
   return item.project;
 }
@@ -176,7 +193,8 @@ export function ticketTab(kind: InboxKind): TicketTab {
 
 /**
  * Where **Open** goes (§3.1): the ticket on the right tab, a draft's page,
- * for a planning run the project's inbox, or, for the engine's own update
+ * the chat of a chat run (§9.3), for a failing issue sync the project's settings on it, for a
+ * planning run the project's inbox, or, for the engine's own update
  * items, the Settings page, which shows its update state.
  */
 export function openPath(item: InboxItem): string {
@@ -185,6 +203,8 @@ export function openPath(item: InboxItem): string {
   // The pool's item: the Settings page's Accounts section (§3.1).
   if (item.kind === "accounts_exhausted") return ACCOUNTS_SECTION_PATH;
   if (item.project === null) return SETTINGS_PATH;
+  if (item.chat != null) return chatPagePath(item.project, item.chat);
+  if (item.kind === "sync_failed") return syncSectionPath(item.project);
   return homePath(item.project);
 }
 
@@ -219,6 +239,7 @@ export function noticeFor(item: InboxEntry): Notice {
     pr_closed: `${who}: its pull request was closed without merging`,
     accounts_exhausted: `No account of the pool is free: ${exhaustedReason(item, new Date()) ?? item.reason ?? "runs wait"}`,
     pr_blocked: `${who}: its pull request can't merge`,
+    sync_conflict: `${who}: changed on both the board and GitHub`,
     update_failed:
       item.version != null
         ? `${who}: the update to v${item.version} failed`

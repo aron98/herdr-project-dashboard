@@ -89,6 +89,11 @@ function view(settings: Record<string, unknown>, extra: Partial<SettingsView> = 
 describe("pages", () => {
   test("the props open a project, a global page, or the engine's page", () => {
     expect(pageFromProps({ project: " dash " })).toEqual({ kind: "project", slug: "dash" });
+    expect(pageFromProps({ project: "dash", section: "sync" })).toEqual({
+      kind: "project",
+      slug: "dash",
+      section: "sync",
+    });
     expect(pageFromProps({ page: "nodes" })).toEqual({ kind: "nodes" });
     expect(pageFromProps({ page: "profiles" })).toEqual({ kind: "profiles" });
     expect(pageFromProps({ page: "nope" })).toEqual({ kind: "engine" });
@@ -391,7 +396,13 @@ describe("where a value comes from", () => {
   test("profiles: built-in, global or the project's own; override and remove the override", () => {
     const global = { agents: { coder: { argv: ["codex"], sandbox: "omac" } } };
     let editor = createEditor("project", view({}));
-    expect(profileNames(editor, global)).toEqual(["implementer", "reviewer", "planner", "coder"]);
+    expect(profileNames(editor, global)).toEqual([
+      "implementer",
+      "reviewer",
+      "planner",
+      "chat",
+      "coder",
+    ]);
     expect(profileOf(editor, "coder", global)).toEqual({
       profile: { argv: ["codex"], sandbox: "omac" },
       source: "global",

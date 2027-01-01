@@ -3,7 +3,7 @@
  * the person's actions on a run, for scripts and for when no view is at
  * hand. A ticket's key stands for its latest implementation run.
  */
-import { TICKET_KEY_PATTERN } from "@herdr-board/core";
+import { type RunKind, TICKET_KEY_PATTERN } from "@herdr-board/core";
 import {
   latestImplementationRun,
   RUN_ACTIONS,
@@ -30,7 +30,7 @@ A ticket's key (DASH-4) stands for its latest implementation run.`;
 
 interface RunLike {
   id: string;
-  kind: "implement" | "review" | "plan";
+  kind: RunKind;
   ticket: string | null;
   started_at: string;
 }

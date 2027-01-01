@@ -580,7 +580,7 @@ export async function resolveNodeNotices(
     if (n.kind !== "agent_stopped" || !isNodeNoticeReason(n.reason)) return true;
     if (project !== undefined && n.project !== project) return true;
     const p = store.project(n.project);
-    const ticket = p && store.ticket(n.project, n.ticket);
+    const ticket = p && n.ticket !== null ? store.ticket(n.project, n.ticket) : undefined;
     if (!p || !ticket) return true;
     const now = waitReason(store, topology, p, ticket, reachability);
     // A notice whose reason no longer holds goes; the next pass raises the right one.

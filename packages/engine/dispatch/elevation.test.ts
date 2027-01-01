@@ -44,7 +44,7 @@ const SETS: GlobalConfig["permissions"] = {
 };
 const GLOBAL: GlobalConfig = {
   nodes: { self: { roles: ["control", "worker"], capabilities: ["omac"] } },
-  agents: { implementer: omac, reviewer: omac, planner: omac },
+  agents: { implementer: omac, reviewer: omac, planner: omac, chat: omac },
   permissions: SETS,
 };
 

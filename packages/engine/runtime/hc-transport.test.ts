@@ -7,7 +7,7 @@ import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { ANSWERS } from "./fixtures.test-helpers.ts";
 import { HcRuntime } from "./hc-runtime.ts";
 import { type ConnectProcess, SpawnHcTransport } from "./hc-transport.ts";
-import { RuntimeError, type RuntimeEvent } from "./types.ts";
+import { mayHaveHappened, RuntimeError, type RuntimeEvent } from "./types.ts";
 
 const FAKE_HC = join(import.meta.dir, "../../../test/fake-runtime/hc");
 const EVENTS = join(import.meta.dir, "fixtures/events-local.jsonl");
@@ -75,18 +75,21 @@ describe("calls over hc connect", () => {
   test("an error answer becomes a RuntimeError with herdr-core's kind", async () => {
     const error = await rejection(transport.call("terminal.send", { terminal: "t8d", text: "x" }));
     expect(error.kind).toBe("blocked");
+    expect(mayHaveHappened(error)).toBe(false);
     expect(error.hint).toContain("--force");
   });
 
   test("a call that gets no answer times out", async () => {
     const error = await rejection(transport.call("test.silent", {}, { timeoutMs: 300 }));
     expect(error.kind).toBe("timeout");
+    expect(mayHaveHappened(error)).toBe(true);
   });
 
   test("hc ending without an answer is reported with its stderr", async () => {
     const error = await rejection(transport.call("test.die", {}));
     expect(error.kind).toBe("unavailable");
     expect(error.message).toContain("lost the core");
+    expect(mayHaveHappened(error)).toBe(true);
   });
 
   test("a missing hc binary is reported as hc_missing", async () => {

@@ -8,8 +8,8 @@ import {
   type Decision,
   extractAcceptanceCriteria,
   type FixRequest,
+  type ListedReview,
   type Project,
-  type Review,
   type TargetCheck,
   TICKET_TYPES,
   type Ticket,
@@ -90,7 +90,7 @@ export interface TicketDetail {
   /** Its children (tickets naming it as `parent`), in key order. */
   children: Related[];
   /** Its review rounds (§5.4), oldest first (the Review tab shows the latest first). */
-  reviews: Review[];
+  reviews: ListedReview[];
   /** The person's decisions in human review (§8.4), oldest first. */
   decisions: Decision[];
   /** The fix requests from its pull request (§5.4, §8.5), oldest first. */
@@ -135,7 +135,7 @@ export function ticketDetail(store: Store, project: Project, ticket: Ticket): Ti
     dependencies: (ticket.depends_on ?? []).map(related),
     dependents: byKeyOrder(tickets.filter((t) => (t.depends_on ?? []).includes(ticket.key))),
     children: byKeyOrder(tickets.filter((t) => t.parent === ticket.key)),
-    reviews: store.reviews(project.slug).filter((r) => r.ticket === ticket.key),
+    reviews: listedReviews(store, project.slug, ticket.key),
     decisions: store.decisions(project.slug).filter((d) => d.ticket === ticket.key),
     fixes: store.fixRequests(project.slug).filter((f) => f.ticket === ticket.key),
     node_warning: nodeWarningsOf(store, project.slug, byKey).get(ticket.key) ?? null,
@@ -146,6 +146,18 @@ export function ticketDetail(store: Store, project: Project, ticket: Ticket): Ti
       prError(store, project.slug, ticket.key),
     ),
   };
+}
+
+/** The ticket's review rounds, each with its review's address on the forge once posted (§8.5). */
+function listedReviews(store: Store, project: string, key: string): ListedReview[] {
+  const urls = store.prs?.get(project, key)?.review_urls ?? {};
+  return store
+    .reviews(project)
+    .filter((r) => r.ticket === key)
+    .map((r) => {
+      const url = urls[r.round];
+      return url === undefined ? r : { ...r, url };
+    });
 }
 
 /** The reason of the ticket's open `pr_failed` item: the step on its pull request that fails (§8.5). */

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import { sha256Hex } from "./release.ts";
 import {
   downloadPath,
   FAILED_CHECKS_FOR_ITEM,
+  MAX_TIMER_MS,
   runVersion,
   type SwitchAbility,
   switchAbility,
@@ -37,6 +38,11 @@ beforeEach(async () => {
 afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
+
+/** Waits for `condition`, however long it takes; the test's own limit ends one that never holds. */
+async function until(condition: () => boolean): Promise<void> {
+  while (!condition()) await Bun.sleep(1);
+}
 
 function binDir(): string {
   return join(home, ".local", "bin");
@@ -392,8 +398,7 @@ describe("the update check (spec §4.6)", () => {
     const service = await open({ channel: "off", firstCheckMs: 10 });
     service.start();
     expect(server.requests).toEqual([]);
-    await Bun.sleep(100);
-    expect(service.result().latest).toBe("0.14.0");
+    await until(() => service.result().latest === "0.14.0");
     await service.stop();
   });
 });
@@ -423,8 +428,16 @@ describe("timers and deadlines", () => {
       config: () => ({ channel: "off", source: server.source, interval: "30d" }),
       firstCheckMs: 1,
     });
-    service.start();
-    await Bun.sleep(200);
+    const timers = spyOn(globalThis, "setTimeout");
+    try {
+      service.start();
+      await until(() => service.result().latest === "0.14.0");
+      // A timer asked for more than it takes fires at once: the wait is asked for in parts.
+      const waits = timers.mock.calls.map(([, ms]) => ms ?? 0);
+      expect(Math.max(...waits)).toBe(MAX_TIMER_MS);
+    } finally {
+      timers.mockRestore();
+    }
     await service.stop();
     // One check: SHA256SUMS and its signature.
     expect(server.requests).toHaveLength(2);
@@ -441,19 +454,20 @@ describe("timers and deadlines", () => {
     service.start();
     service.configChanged();
     expect(service.nextCheckInMs()).toBeUndefined();
-    await Bun.sleep(100);
+    await until(() => service.result().latest === "0.14.0");
     expect(server.requests).toHaveLength(2);
+    const checked = performance.now();
     expect(service.nextCheckInMs()).toBeGreaterThan(29 * 86_400_000);
     // The same interval moves nothing; a longer one waits longer.
     interval = "60d";
     service.configChanged();
     expect(service.nextCheckInMs()).toBeGreaterThan(59 * 86_400_000);
     interval = "500ms";
+    await until(() => performance.now() - checked >= 20);
     service.configChanged();
-    const left = service.nextCheckInMs() as number;
-    expect(left).toBeLessThan(450); // some of it has passed since the check
-    await Bun.sleep(left + 150);
-    expect(server.requests.length).toBeGreaterThanOrEqual(4);
+    // What has passed since the check counts.
+    expect(service.nextCheckInMs()).toBeLessThanOrEqual(480);
+    await until(() => server.requests.length >= 4);
     await service.stop();
     service.configChanged();
     expect(service.nextCheckInMs()).toBeUndefined();

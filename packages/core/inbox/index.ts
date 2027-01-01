@@ -16,6 +16,9 @@
  * | `draft` | a draft (§9.1) | it is accepted or discarded |
  * | `elevation` | a ticket whose next run, or the person's restart of its run, waits only for sets that need sign-off (§7.12), as the engine finds it | it waits for them |
  * | `state_removed`, `integration_failed`, `auto_done`, `pr_closed`, `pr_blocked`, `pr_failed`, `pr_merged` | a notice | the ticket has stayed in the notice's state since it was raised |
+ * | `sync_conflict` | a linked ticket with fields that wait (§14.5) | one still waits |
+ * | `sync_failed` | a notice, of the project | the engine drops it: the sync works again |
+ * | `sync_refused`, `sync_unlinked` | a notice | it isn't dismissed |
  * | `schedule_skipped` | a notice | the schedule's open ticket isn't done or cancelled |
  * | `accounts_exhausted` | runs, hand-offs and ready tickets waiting for an account (§7.11), one item for the pool | something waits |
  *
@@ -29,11 +32,15 @@
  * stopped or failed planning run stays while no later planning run of the
  * project has started, so restarting or cancelling resolves it.
  *
+ * A chat run (§9.3) raises only `agent_blocked`, which names its chat: the
+ * chat shows how a run of it ended.
+ *
  * `human_review`, `review_exhausted` and `triage` are as old as the ticket's
  * stay in its state (`entered_at`); without it, the latest review (for the
  * review kinds) or `created` (for `triage`) stands in.
  */
 
+import { ACCEPTANCE_WAIT, awaitsAcceptance } from "../discovery/index.ts";
 import { unblockCounts } from "../graph/index.ts";
 import { durationMs } from "../model/common.ts";
 import type { Draft } from "../model/draft.ts";
@@ -41,11 +48,13 @@ import {
   type AccountWait,
   DEFAULT_INBOX_WEIGHTS,
   DISMISSIBLE_INBOX_KINDS,
+  type InboxConflict,
   type InboxDismissal,
   type InboxFile,
   type InboxItem,
   type InboxKind,
   type InboxNotice,
+  isSyncNotice,
   TOAST_INBOX_KINDS,
   type UpdateInboxKind,
 } from "../model/inbox.ts";
@@ -59,18 +68,29 @@ import { setList } from "../permissions/views.ts";
 
 /** The ticket fields the inbox reads; a full `Ticket` fits. */
 export type InboxTicket = Pick<Ticket, "key" | "status" | "created" | "updated"> &
-  Partial<Pick<Ticket, "depends_on" | "due" | "permissions" | "agent">> & {
+  Partial<Pick<Ticket, "depends_on" | "due" | "permissions" | "agent" | "from_outside">> & {
     /**
      * When the ticket entered its current state, from its history. When left
      * out, `updated` stands in: any later change then counts as leaving the
      * state, so a notice can end early but never comes back.
      */
     entered_at?: string | undefined;
+    /** What its issue sync says of it (§14.5). */
+    sync?: InboxTicketSync | undefined;
   };
+
+/** A linked ticket's part in the inbox (§14.5). */
+export interface InboxTicketSync {
+  /** The fields that wait as conflicts, since `since`. */
+  conflicts: readonly InboxConflict[];
+  since: string;
+  /** What to say on its `triage` item: what the board took off a new issue. */
+  triage?: string | undefined;
+}
 
 /** The run fields the inbox reads; a full `Run` fits. */
 export type InboxRun = Pick<Run, "id" | "kind" | "ticket" | "state" | "started_at" | "ended_at"> &
-  Partial<Pick<Run, "error" | "limit" | "handoff_refused" | "elevation_requested">>;
+  Partial<Pick<Run, "error" | "limit" | "chat" | "handoff_refused" | "elevation_requested">>;
 
 /** A ticket whose next run waits for the person's sign-off (§7.12). */
 export interface InboxElevation {
@@ -164,16 +184,17 @@ export const ACCOUNTS_SUBJECT = "accounts";
 
 /**
  * What an item is about, as every client names it: the ticket's key, else
- * the project's draft or planning run, else the engine (its update items).
+ * the project's draft, planning run or chat, else the engine (its update items).
  * The web board and the mods, which can't import this module, have the same.
  */
 export function inboxSubject(
-  item: Pick<InboxItem, "kind" | "project" | "ticket" | "draft" | "run">,
+  item: Pick<InboxItem, "kind" | "project" | "ticket" | "draft" | "run" | "chat">,
 ): string {
   if (item.ticket !== null) return item.ticket;
   if (item.kind === "accounts_exhausted") return ACCOUNTS_SUBJECT;
   if (item.project === null) return ENGINE_SUBJECT;
   if (item.draft != null) return `${item.project} draft`;
+  if (item.chat != null) return `${item.project} chat`;
   if (item.run != null) return `${item.project} planning`;
   return item.project;
 }
@@ -191,7 +212,8 @@ export function inboxWeights(
 
 /** The id of a notice's item; it includes the time, so each occurrence is its own item. */
 export function noticeItemId(notice: Pick<InboxNotice, "kind" | "project" | "ticket" | "since">) {
-  return `${notice.kind}:${notice.project}/${notice.ticket}@${notice.since}`;
+  const subject = notice.ticket === null ? "" : `/${notice.ticket}`;
+  return `${notice.kind}:${notice.project}${subject}@${notice.since}`;
 }
 
 /**
@@ -301,8 +323,9 @@ function projectCandidates(
   };
 
   // Notices whose cause still holds.
+  const ticketOf = (n: InboxNotice) => (n.ticket === null ? undefined : tickets.get(n.ticket));
   const notices = allNotices.filter(
-    (n) => n.project === project.slug && noticeState(n, tickets.get(n.ticket), category) === "open",
+    (n) => n.project === project.slug && noticeState(n, ticketOf(n), category) === "open",
   );
   for (const n of notices) {
     add(
@@ -357,10 +380,45 @@ function projectCandidates(
         }
       } else {
         add(
-          { id: itemId("triage", project.slug, ticket.key), kind: "triage", ticket: ticket.key },
+          {
+            id: itemId("triage", project.slug, ticket.key),
+            kind: "triage",
+            ticket: ticket.key,
+            ...(ticket.sync?.triage !== undefined ? { reason: ticket.sync.triage } : {}),
+          },
           ticket.entered_at ?? ticket.created,
         );
       }
+    }
+    // An outsider's issue waits for the person in whatever state it is (§14.7).
+    if (
+      awaitsAcceptance(ticket) &&
+      !(state && notifies(state)) &&
+      state?.category !== "done" &&
+      state?.category !== "cancelled"
+    ) {
+      add(
+        {
+          id: itemId("triage", project.slug, ticket.key),
+          kind: "triage",
+          ticket: ticket.key,
+          reason: ACCEPTANCE_WAIT,
+        },
+        ticket.entered_at ?? ticket.created,
+      );
+    }
+    const waiting = ticket.sync?.conflicts ?? [];
+    if (ticket.sync && waiting.length > 0) {
+      add(
+        {
+          id: itemId("sync_conflict", project.slug, ticket.key),
+          kind: "sync_conflict",
+          ticket: ticket.key,
+          reason: `changed on both the board and GitHub: ${waiting.map((c) => c.field).join(", ")}`,
+          conflicts: [...waiting],
+        },
+        ticket.sync.since,
+      );
     }
     if (ticket.due != null && state?.category !== "done" && state?.category !== "cancelled") {
       const due = dueTime(ticket.due, project.timezone);
@@ -382,7 +440,7 @@ function projectCandidates(
   const runs = project.runs ?? [];
   const latestRun = latestRuns(runs);
   const latestPlan = runs
-    .filter((r) => r.ticket === null)
+    .filter((r) => r.kind === "plan")
     .reduce((max, r) => Math.max(max, Date.parse(r.started_at)), Number.NEGATIVE_INFINITY);
   for (const run of runs) {
     const ticket = run.ticket === null ? undefined : tickets.get(run.ticket);
@@ -395,11 +453,12 @@ function projectCandidates(
           ticket: run.ticket,
           run: run.id,
           run_kind: run.kind,
+          ...(run.chat !== undefined ? { chat: run.chat } : {}),
           ...(ticket ? { state_category: category(ticket) ?? null } : {}),
         },
         run.started_at,
       );
-    } else if (run.state === "stopped" || run.state === "failed") {
+    } else if (run.kind !== "chat" && (run.state === "stopped" || run.state === "failed")) {
       // Its hand-off, or the accounts_exhausted item while that waits, stands for it (§7.11).
       if (run.limit !== undefined && run.handoff_refused === undefined) continue;
       if (ticket) {
@@ -478,7 +537,9 @@ function noticeState(
   ticket: InboxTicket | undefined,
   category: (ticket: InboxTicket) => StateCategory | undefined,
 ): "open" | "resolved" | "unknown" {
+  if (notice.kind === "sync_failed") return "open";
   if (!ticket) return "unknown";
+  if (isSyncNotice(notice.kind)) return "open";
   if (notice.kind === "schedule_skipped") {
     const c = category(ticket);
     return c !== "done" && c !== "cancelled" ? "open" : "resolved";
@@ -612,7 +673,7 @@ export function pruneInbox(input: InboxInput): InboxFile {
     const project = projects.get(n.project);
     if (!project) return true;
     const states = new Map(project.workflow.states.map((s) => [s.id, s.category]));
-    const ticket = project.tickets.find((t) => t.key === n.ticket);
+    const ticket = n.ticket === null ? undefined : project.tickets.find((t) => t.key === n.ticket);
     return noticeState(n, ticket, (t) => states.get(t.status)) !== "resolved";
   });
   const kept = new Set(notices.map(noticeItemId));

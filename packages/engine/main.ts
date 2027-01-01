@@ -27,6 +27,7 @@ import { HumanAuth, SESSIONS_FILE } from "./api/session.ts";
 import { loadTls } from "./api/tls.ts";
 import { loadOrCreateHumanToken } from "./api/token.ts";
 import { accountEnvPaths } from "./dispatch/accounts.ts";
+import { ChatService } from "./dispatch/chats.ts";
 import { Dispatcher } from "./dispatch/dispatcher.ts";
 import { agentEngineUrl } from "./dispatch/engine-url.ts";
 import { checkLimit } from "./dispatch/handoff.ts";
@@ -145,7 +146,7 @@ export interface EngineOptions {
   /** Milliseconds between the pull requests' follower's passes besides those after changes (§8.5). */
   pullRequestInterval?: number;
   /** Issue sync timings, for tests (the gap between creates, the first retry). */
-  sync?: Pick<SyncServiceOptions, "createIntervalMs" | "retryFirstMs">;
+  sync?: Pick<SyncServiceOptions, "createIntervalMs" | "retryFirstMs" | "settleMs">;
   /**
    * The update check (§4.6), for tests: a fake release server's `fetch`,
    * test keys, whether the engine may switch, the first check's delay.
@@ -184,6 +185,7 @@ export interface Engine {
   scheduler: Scheduler;
   /** Follows runs' agents and reconciles runs (§7.8). */
   tracker: RunTracker;
+  chats: ChatService;
   /** Moves pull requests along with their tickets, and follows the forge (§8.5). */
   pullRequests: PullRequestFollower;
   /** The issue sync (§14). */
@@ -329,7 +331,14 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     });
     await github.state();
     // The issue sync (§14): links a project to a repository's issues.
-    const sync = new SyncService({ store, github, now, ...options.sync });
+    const sync = new SyncService({
+      store,
+      github,
+      now,
+      moves: { runtime, nodes },
+      onWarning: options.onWarning ?? ((message) => console.warn(`warning: ${message}`)),
+      ...options.sync,
+    });
     let url: URL | undefined;
     const dispatcher = new Dispatcher({
       github,
@@ -344,8 +353,10 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
           listenUrl: (url as URL).origin,
         }),
       now,
+      onChatRun: (run, delivered) => chats.started(run, delivered),
       ...(options.dispatchInterval !== undefined ? { intervalMs: options.dispatchInterval } : {}),
     });
+    const chats = new ChatService({ store, runtime, starter: dispatcher, now });
     const pullRequests = new PullRequestFollower({
       store,
       runtime,
@@ -376,6 +387,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
           terminal,
           seen,
         )) !== undefined,
+      onChat: (run, observation) => chats.observe(run, observation),
       ...(options.tracker ?? {}),
     });
     const warn = options.onWarning ?? ((message: string) => console.warn(message));
@@ -388,6 +400,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
           start: () => tracker.start(),
           stop: () => tracker.stop(),
         },
+        // Messages wait for agents the tracker knows of, and for no new run (§9.3).
+        { name: "project chats", start: () => chats.start(), stop: () => chats.stop() },
         { name: "dispatcher", start: () => dispatcher.start(), stop: () => dispatcher.stop() },
         {
           name: "pull request follower",
@@ -416,6 +430,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       now,
       dispatcher,
       tracker,
+      chats,
       github,
       pullRequests,
       sync,
@@ -533,6 +548,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       dispatcher,
       scheduler,
       tracker,
+      chats,
       pullRequests,
       updater,
       sync,
@@ -543,6 +559,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
         await switcher?.stop();
         await updater?.stop();
         await parts.stop();
+        // What the run tracker wrote after the sync had stopped (§14.4).
+        await sync.records.settled();
         started.stop();
         await watched.close();
         await server.stop();
@@ -641,6 +659,8 @@ export interface ServeSettings {
   allowPublicBind: boolean;
   /** `tls_cert` and `tls_key` with `~` expanded; only one of them set is kept, so it is refused. */
   tls?: { cert: string; key: string };
+  /** `web_url`: the web board's outside address (§13.2). */
+  webUrl?: string;
 }
 
 export function serveSettings(global: GlobalConfig, home: string, bind?: string): ServeSettings {
@@ -650,6 +670,7 @@ export function serveSettings(global: GlobalConfig, home: string, bind?: string)
     bind: bind ?? global.bind ?? CONFIG_DEFAULTS.bind,
     allowPublicBind: global.allow_public_bind ?? false,
     ...(cert !== "" || key !== "" ? { tls: { cert, key } } : {}),
+    ...(global.web_url !== undefined ? { webUrl: global.web_url } : {}),
   };
 }
 

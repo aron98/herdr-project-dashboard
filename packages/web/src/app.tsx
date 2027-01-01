@@ -14,6 +14,7 @@ import { ApiFailure, api } from "./api.ts";
 import { BoardPage } from "./board-page.tsx";
 import { Boundary } from "./boundary.tsx";
 import { Breadcrumb, CrumbFactsContext } from "./breadcrumb.tsx";
+import { ChatPage } from "./chat.tsx";
 import {
   addFacts,
   BASE_TITLE,
@@ -28,9 +29,12 @@ import { browserFeed, type FeedState } from "./feed.ts";
 import { Home } from "./home.tsx";
 import { type InboxEntry, NewItems, type Notice, noticeFor, titleWithCount } from "./inbox.ts";
 import { leaveTo } from "./leave.tsx";
+import { NewProjectPage } from "./new-project.tsx";
+import { NewTicketPage } from "./new-ticket.tsx";
 import { showBrowserNotification } from "./notify.ts";
 import { ProjectSettingsPage } from "./project-settings.tsx";
 import { parseRoute, type Route, SETTINGS_PATH } from "./routes.ts";
+import { SchedulesPage } from "./schedules.tsx";
 import { checkSession, type SessionState, signIn, signOut } from "./session.ts";
 import { SettingsPage } from "./settings-page.tsx";
 import { TicketPage } from "./ticket.tsx";
@@ -462,12 +466,7 @@ function Board({
       <Boundary reset={route} fallback={() => <PageFailed />}>
         {route.page === "agent" ? (
           // Full screen: the terminal takes the whole page, outside `Page`.
-          <AgentPage
-            key={route.run}
-            run={route.run}
-            feedReady={revision > 0}
-            onSessionEnded={onSessionEnded}
-          />
+          <AgentPage key={route.run} run={route.run} onSessionEnded={onSessionEnded} />
         ) : (
           <Page>
             {route.page === "home" ? (
@@ -500,6 +499,39 @@ function Board({
                 key={route.project}
                 project={route.project}
                 revision={revision}
+                onSessionEnded={onSessionEnded}
+              />
+            ) : route.page === "schedules" ? (
+              <SchedulesPage
+                key={route.project}
+                project={route.project}
+                id={route.id}
+                revision={revision}
+                navigate={navigate}
+                onSessionEnded={onSessionEnded}
+              />
+            ) : route.page === "chat" ? (
+              <ChatPage
+                key={route.project}
+                project={route.project}
+                id={route.id}
+                revision={revision}
+                now={now}
+                navigate={navigate}
+                onSessionEnded={onSessionEnded}
+              />
+            ) : route.page === "new-ticket" ? (
+              <NewTicketPage
+                key={route.project}
+                project={route.project}
+                revision={revision}
+                navigate={navigate}
+                onSessionEnded={onSessionEnded}
+              />
+            ) : route.page === "new-project" ? (
+              <NewProjectPage
+                revision={revision}
+                navigate={navigate}
                 onSessionEnded={onSessionEnded}
               />
             ) : route.page === "settings" ? (

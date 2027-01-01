@@ -2,7 +2,7 @@
  * `board doctor` (§4.3, §4.7, §7.9, §13.4): checks the whole setup from this
  * machine and says what to fix, one line each: this machine's way to the
  * engine (its `client.toml`, token and tunnels), the engine's version and
- * clock, and every node, which the engine checks now (`POST
+ * clock, the web board's outside address (`web_url`, §13.2) when it has one, and every node, which the engine checks now (`POST
  * /v1/nodes/check`): its reachability and readiness (§4.3), what the
  * workers' agents lack (`board nodes check`, run there by the engine), their
  * clocks, and what omac runs need on each worker a `sandbox = "omac"`
@@ -15,10 +15,17 @@
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type Health, healthContract } from "@herdr-board/core";
+import {
+  CONFIG_DEFAULTS,
+  type GlobalConfig,
+  type Health,
+  healthContract,
+  type RestartPending,
+} from "@herdr-board/core";
 
 import {
   canTakeRuns,
+  ENGINE_ID_HEADER,
   ENGINE_VERSION,
   type ForgesCheckResponse,
   type NodesResponse,
@@ -29,6 +36,7 @@ import type { CliContext } from "../context.ts";
 import { healthSkew, skewMessage } from "../contract.ts";
 import { type Forward, parseTunnelService } from "../setup/files.ts";
 import { LocalHost } from "../setup/hosts.ts";
+import { servableBind, servablePort } from "../setup/serve.ts";
 import {
   ageOf,
   describeState,
@@ -44,6 +52,7 @@ import {
   type ServiceFile,
   scanServicesScript,
 } from "../setup/services.ts";
+import { engineRunsHere } from "./engine.ts";
 import { clientNode } from "./engine-install.ts";
 import { spawnExec } from "./nodes.ts";
 
@@ -51,7 +60,9 @@ export const DOCTOR_USAGE = `Usage: board doctor
 
 Checks the setup from this machine and says what to fix, one line each
 (spec §4.7): the way to the engine (client.toml, the token, this machine's
-SSH tunnels), the engine's version and clock, and every node: whether the
+SSH tunnels), the engine's version and clock, whether the web board's
+outside address (web_url, as board setup --tailscale-serve sets it) answers
+and leads to this engine, and every node: whether the
 control node reaches it, and whether it is ready for runs (board, git's
 identity, the agents, their login and trust of worktree_root, the clock,
 and on each worker a sandbox = "omac" profile can run on, omac-herdr 0.5.0
@@ -189,6 +200,10 @@ async function doctor(
     }
   }
 
+  // Without a node's name in client.toml it may still be a tunnel's end.
+  const here = remote === undefined && (await engineRunsHere(context).catch(() => false));
+  await checkWebUrl(url, token, here ? "here" : remote, fetcher, add);
+
   // 3. The nodes, which the engine checks now, readiness included (D111):
   // not as its last periodic check found them.
   const client = new EngineClient(url, token, fetcher);
@@ -250,6 +265,106 @@ async function doctor(
     add("warning", message);
   }
   return forges === undefined ? { nodes } : { nodes, forges };
+}
+
+/** What an address answers to a sign-in without a token: which engine it is, and whether it would take one. */
+async function signInProbe(
+  url: string,
+  fetcher: typeof fetch,
+): Promise<{ status: number; engine: string | null }> {
+  const response = await fetcher(`${url}/v1/session`, {
+    method: "POST",
+    headers: { origin: new URL(url).origin, "content-type": "application/json" },
+    // No token: the address may lead to something that isn't the engine.
+    body: "{}",
+    redirect: "manual",
+    // The first request to tailscale serve waits for its certificate.
+    signal: AbortSignal.timeout(30_000),
+  });
+  return { status: response.status, engine: response.headers.get(ENGINE_ID_HEADER) };
+}
+
+/**
+ * The web board's outside address (`web_url`, §13.2), when the engine has
+ * one: it answers, leads to this engine and not another, and the engine takes
+ * sign-ins from it. `where` is the engine's machine: `here`, its SSH host, or
+ * `undefined` for another one whose name isn't known.
+ */
+async function checkWebUrl(
+  url: string,
+  token: string,
+  where: string | undefined,
+  fetcher: typeof fetch,
+  add: (level: Level, message: string) => void,
+): Promise<void> {
+  let webUrl: string;
+  let pending: boolean;
+  /** Where the engine listens after its next start, and now when that differs. */
+  let bind: string;
+  let bindNow: RestartPending | undefined;
+  let engine: Awaited<ReturnType<typeof signInProbe>>;
+  try {
+    const response = await fetcher(`${url}/v1/settings`, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) return;
+    const view = (await response.json()) as {
+      settings: GlobalConfig;
+      restart_pending: RestartPending[];
+    };
+    if (view.settings.web_url === undefined) return;
+    webUrl = new URL(view.settings.web_url).origin;
+    pending = view.restart_pending.some((p) => p.setting === "web_url");
+    bind = view.settings.bind ?? CONFIG_DEFAULTS.bind;
+    bindNow = view.restart_pending.find((p) => p.setting === "bind");
+    engine = await signInProbe(url, fetcher);
+  } catch (error) {
+    add("warning", `can't check the web board's address (web_url): ${(error as Error).message}`);
+    return;
+  }
+  const here = where === "here";
+  const machine = here ? "this machine" : (where ?? "the engine's machine");
+  const again = `board setup --engine ${where ?? "<its SSH host>"} --tailscale-serve`;
+  // What setup would refuse is said here already.
+  const look =
+    servablePort(bind) === undefined
+      ? `the engine's bind is ${bind}, and tailscale serve reaches it on 127.0.0.1 only: set bind = "${servableBind(bind)}" in config.toml on ${machine}, restart the engine, then: ${again}`
+      : bindNow
+        ? `the engine still runs without bind = ${JSON.stringify(bind)}: restart it, then: ${again}`
+        : `see tailscale serve status on ${machine}, and set it up again: ${again}`;
+  let there: typeof engine;
+  try {
+    there = await signInProbe(webUrl, fetcher);
+  } catch (error) {
+    // From another machine, it may be this one that is off the tailnet.
+    add(
+      here ? "problem" : "warning",
+      `the web board's address ${webUrl} (web_url) doesn't answer (${(error as Error).message}); ${here ? "" : "is this machine on the tailnet? If it is, "}${look}`,
+    );
+    return;
+  }
+  if (there.engine === null || there.engine !== engine.engine) {
+    const what =
+      there.engine !== null
+        ? "leads to another engine"
+        : there.status === 502
+          ? "answers, but reaches no engine (502)"
+          : `leads to something that isn't this engine (it answered ${there.status})`;
+    add("problem", `the web board's address ${webUrl} (web_url) ${what}; ${look}`);
+  } else if (pending) {
+    add(
+      "problem",
+      `the engine doesn't use web_url = ${webUrl} yet, so signing in there is refused; restart it, or run: ${again}`,
+    );
+  } else if (there.status === 403) {
+    add(
+      "problem",
+      `the web board's address ${webUrl} (web_url) leads to this engine, but signing in there is refused: the proxy in front of it must pass the browser's Host header on, as tailscale serve does`,
+    );
+  } else {
+    add("ok", `the web board answers at ${webUrl}`);
+  }
 }
 
 /**

@@ -98,6 +98,30 @@ function messages(
 }
 
 describe("global config", () => {
+  test("web_url is an HTTPS origin and nothing more", () => {
+    const ok = (web_url: string) => GlobalConfigSchema.safeParse({ web_url }).success;
+    for (const url of [
+      "https://homelab.tailnet.example",
+      "https://homelab.tailnet.example/",
+      "https://homelab.tailnet.example:8443",
+    ]) {
+      expect(ok(url)).toBe(true);
+    }
+    for (const url of [
+      "http://homelab.tailnet.example",
+      "https://homelab.tailnet.example/board",
+      "https://homelab.tailnet.example/?a",
+      "https://homelab.tailnet.example#a",
+      "https://user@homelab.tailnet.example",
+      "https://homelab.tailnet.example:99999",
+      "https://",
+      "homelab.tailnet.example",
+      "",
+    ]) {
+      expect(ok(url)).toBe(false);
+    }
+  });
+
   test("accepts the spec's example and an empty file", () => {
     expect(messages(GlobalConfigSchema, globalExample)).toEqual([]);
     expect(messages(GlobalConfigSchema, {})).toEqual([]);
@@ -243,6 +267,25 @@ describe("global config", () => {
     expect(GlobalConfigSchema.safeParse({ github: { ...github, private_key: "…" } }).success).toBe(
       false,
     );
+  });
+
+  test("[bitbucket.*] names an https address and the token's file on a node, never a token (§8.6)", () => {
+    const company = {
+      url: "https://bitbucket.example.com/git",
+      ssh_host: "git.example.com",
+      token_file: "~/.config/herdr-board/bitbucket-token",
+    };
+    expect(messages(GlobalConfigSchema, { bitbucket: { company } })).toEqual([]);
+    for (const wrong of [
+      { url: "http://bitbucket.example.com" },
+      { url: "https://me:pw@bitbucket.example.com" },
+      { url: "https://bitbucket.example.com/?a=b" },
+      { token_file: "bitbucket-token" },
+      { token: "secret" },
+    ]) {
+      const bitbucket = { company: { ...company, ...wrong } };
+      expect(GlobalConfigSchema.safeParse({ bitbucket }).success).toBe(false);
+    }
   });
 
   test("TLS certificate and key come together", () => {

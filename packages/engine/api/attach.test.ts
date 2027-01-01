@@ -115,6 +115,22 @@ async function until(check: () => boolean, ms = 2000): Promise<void> {
 }
 
 describe("the human token", () => {
+  test("is told a chat run's chat, for the way back to it", async () => {
+    const at = "2026-12-01T10:00:00Z";
+    const id = "c_0123456789ab";
+    await store.chats.create({ id, project: "dash", title: "Plans", created: at, updated: at }, []);
+    await store.writeRun(run("r_chat", { kind: "chat", ticket: null, chat: id }));
+    const client = connect("r_chat");
+    await client.opened;
+    client.ws.send(JSON.stringify({ token: TOKEN }));
+    await until(() => client.texts.length === 1);
+    expect(JSON.parse(client.texts[0] as string)).toMatchObject({
+      ticket: null,
+      project: "dash",
+      chat: { id, title: "Plans" },
+    });
+  });
+
   test("gets the history, then the live terminal, and can type and resize", async () => {
     const client = connect("r_1");
     await client.opened;
@@ -124,6 +140,8 @@ describe("the human token", () => {
       type: "attached",
       run: "r_1",
       ticket: "DASH-1",
+      project: "dash",
+      chat: null,
       terminal: terminal.address,
       history: 2000,
     });

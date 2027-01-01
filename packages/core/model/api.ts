@@ -59,6 +59,13 @@ const accountsChange = z.strictObject({
   kind: z.literal("accounts"),
 });
 
+/** A project's chat or its messages changed (§9.3). Views read the messages they don't have yet. */
+const chatChange = z.strictObject({
+  kind: z.literal("chat"),
+  project: IdSchema,
+  id: z.string().min(1),
+});
+
 /** What changed; views reload the thing named. More kinds come with later milestones. */
 export const ChangeSubjectSchema = z.discriminatedUnion("kind", [
   ticketChange,
@@ -69,6 +76,7 @@ export const ChangeSubjectSchema = z.discriminatedUnion("kind", [
   settingsChange,
   nodesChange,
   accountsChange,
+  chatChange,
 ]);
 export type ChangeSubject = z.infer<typeof ChangeSubjectSchema>;
 
@@ -87,6 +95,7 @@ export const ChangeSchema = z.discriminatedUnion("kind", [
   settingsChange.extend(changeFields),
   nodesChange.extend(changeFields),
   accountsChange.extend(changeFields),
+  chatChange.extend(changeFields),
 ]);
 export type Change = z.infer<typeof ChangeSchema>;
 
@@ -170,6 +179,10 @@ export const AttachReadySchema = z.object({
   type: z.literal("attached"),
   run: z.string(),
   ticket: z.string().nullable(),
+  /** The run's project; absent from an older engine of the same contract, as is `chat`. */
+  project: z.string().optional(),
+  /** A chat run's chat (§9.3), `null` for any other run's or one whose files are gone. */
+  chat: z.object({ id: z.string(), title: z.string() }).nullish(),
   terminal: z.string(),
   history: z.int().nonnegative(),
 });

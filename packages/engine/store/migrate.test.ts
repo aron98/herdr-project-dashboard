@@ -153,12 +153,14 @@ describe("the engine's own data format", () => {
       "Update .gitignore",
       "Before data format step 1 to 2: record the data format",
       "Data format step 1 to 2: record the data format",
+      "Before data format step 2 to 3: mark tickets imported from GitHub",
+      "Data format step 2 to 3: mark tickets imported from GitHub",
     ]);
     expect(opened.projects().map((p) => p.slug)).toEqual(["dash"]);
     // Opened again, nothing more to do.
     const again = await open();
     expect(again.migration).toEqual({ from: DATA_FORMAT, to: DATA_FORMAT, kept: [] });
-    expect((await subjects()).length).toBe(4);
+    expect((await subjects()).length).toBe(6);
   });
 });
 

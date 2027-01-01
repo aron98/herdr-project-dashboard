@@ -166,3 +166,24 @@ test("on any screen the page never scrolls sideways; the graph scrolls in its fr
   // The default workflow is wider than a phone: its frame scrolls.
   if (widths.viewport < 640) expect(frame.scroll).toBeGreaterThan(frame.client);
 });
+
+test("names the engine's problems with the workflow's files", async ({ page, request }) => {
+  const slug = await createProject(request);
+  await page.route("**/v1/health", async (route) => {
+    const response = await route.fetch();
+    // Refused before the sign-in.
+    if (!response.ok()) return route.fulfill({ response });
+    const health = await response.json();
+    health.problems.invalid_files.push({
+      path: `projects/${slug}/workflow.toml`,
+      field: "states.0",
+      message: "needs a name",
+    });
+    await route.fulfill({ response, json: health });
+  });
+  await openWorkflow(page, slug);
+  await expect(page.getByTestId("workflow-problems")).toContainText(
+    `projects/${slug}/workflow.toml states.0: needs a name`,
+  );
+  await expect(page.getByTestId("workflow-graph")).toBeVisible();
+});

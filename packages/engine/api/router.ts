@@ -36,6 +36,11 @@ export interface RouteOptions {
    * project (`:slug`) only. Other routes are for the human token.
    */
   runToken?: boolean;
+  /**
+   * A chat run's token (§9.3, §13.2) may use the route, for its project and
+   * the tickets of it. `runToken` alone doesn't let it, nor this another run.
+   */
+  chatToken?: boolean;
 }
 
 export type Handler = (context: RouteContext) => Response | Promise<Response>;
@@ -45,6 +50,7 @@ interface Route {
   segments: string[];
   handler: Handler;
   runToken: boolean;
+  chatToken: boolean;
 }
 
 export interface Match {
@@ -52,6 +58,8 @@ export interface Match {
   params: Params;
   /** See {@link RouteOptions.runToken}. */
   runToken: boolean;
+  /** See {@link RouteOptions.chatToken}. */
+  chatToken: boolean;
 }
 
 export class Router {
@@ -64,6 +72,7 @@ export class Router {
       segments: split(pattern),
       handler,
       runToken: options.runToken ?? false,
+      chatToken: options.chatToken ?? false,
     });
     return this;
   }
@@ -84,6 +93,15 @@ export class Router {
     return this.add("DELETE", pattern, handler, options);
   }
 
+  /** The routes a run token may use, or a chat run's (see {@link RouteOptions}). */
+  runTokenRoutes(
+    kind: "runToken" | "chatToken" = "runToken",
+  ): { method: string; pattern: string }[] {
+    return this.routes
+      .filter((r) => r[kind])
+      .map((r) => ({ method: r.method, pattern: `/${r.segments.join("/")}` }));
+  }
+
   /**
    * Finds the handler for a request. Throws 404 if no route matches the path,
    * 405 if routes match the path but not the method. `HEAD` falls back to `GET`.
@@ -95,7 +113,8 @@ export class Router {
     for (const route of this.routes) {
       const params = matchSegments(route.segments, path);
       if (!params) continue;
-      const found = { handler: route.handler, params, runToken: route.runToken };
+      const { handler, runToken, chatToken } = route;
+      const found = { handler, params, runToken, chatToken };
       if (route.method === method) return found;
       if (method === "HEAD" && route.method === "GET") get ??= found;
       allowed.add(route.method);

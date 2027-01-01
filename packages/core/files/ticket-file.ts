@@ -33,6 +33,7 @@ export const TICKET_FRONT_MATTER_ORDER: FieldOrder = {
     "discovered_from",
     "permissions",
     "external",
+    "from_outside",
     "created",
     "updated",
   ],

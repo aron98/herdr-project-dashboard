@@ -21,7 +21,7 @@ const TOKENS = {
 } as const;
 const omac: AgentProfile = { argv: ["claude"], sandbox: "omac" };
 const GLOBAL: GlobalConfig = {
-  agents: { implementer: omac, reviewer: omac, planner: omac },
+  agents: { implementer: omac, reviewer: omac, planner: omac, chat: omac },
   permissions: { mail: { skills: ["mail"] }, push: { git_push: true } },
 };
 const NOW = new Date("2026-12-01T12:00:00Z");

@@ -9,6 +9,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseGlobalConfig } from "@herdr-board/core";
+import { copyFile, fakeProgram } from "../../test/fake-program.ts";
 import { clientUrl, startScript, targetFor } from "./commands/engine-install.ts";
 import type { ExecResult } from "./context.ts";
 import { main } from "./main.ts";
@@ -75,7 +76,7 @@ beforeEach(async () => {
     systemctl: FAKE_SYSTEMCTL,
   };
   for (const [name, text] of Object.entries(fakes)) {
-    await writeFile(join(fakeBin, name), text, { mode: 0o755 });
+    await fakeProgram(join(fakeBin, name), text);
   }
   await setNode({ os: "Linux", arch: "x86_64", linger: "yes" });
 });
@@ -93,8 +94,7 @@ async function setNode(facts: { os?: string; arch?: string; linger?: string }): 
 /** A pretend engine binary that reports `version`. */
 async function engineBinary(version: string, extra = ""): Promise<string> {
   const path = join(root, `board-engine-${version}`);
-  await writeFile(path, `#!/bin/sh\n${extra}echo ${version}\n`);
-  await chmod(path, 0o755);
+  await fakeProgram(path, `#!/bin/sh\n${extra}echo ${version}\n`);
   return path;
 }
 
@@ -107,6 +107,8 @@ function cli(
   progressOverride?: Progress,
   /** The answer to a yes/no question; `undefined` as without a terminal. */
   answer?: boolean,
+  /** How long the engine gets to answer; short for one that never will. */
+  startTimeoutMs = 2_000,
 ) {
   const asked: string[] = [];
   const out: string[] = [];
@@ -125,7 +127,7 @@ function cli(
     if (argv[0] === "scp") {
       const [from, to] = argv.slice(-2) as [string, string];
       const target = node(to.slice(to.indexOf(":") + 1));
-      await Bun.write(target, Bun.file(from));
+      await copyFile(from, target);
       return { code: 0, stdout: "", stderr: "" };
     }
     expect(argv.slice(0, 5)).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]);
@@ -174,7 +176,7 @@ function cli(
         return answer;
       },
       fetch: fetcher,
-      startTimeoutMs: 2_000,
+      startTimeoutMs,
       startPollMs: 10,
       ...(fetchOverride ? { fetch: fetchOverride } : {}),
       // `bun build`, through the real compileEngine: it writes the binary and
@@ -390,7 +392,7 @@ describe("board engine install --on <node>", () => {
     const t = cli(["--bind", "100.64.0.5:7317"]);
     // The node can't run what was compiled.
     t.run = ((run) => async () => {
-      await writeFile(join(fakeBin, "chmod"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      await fakeProgram(join(fakeBin, "chmod"), "#!/bin/sh\nexit 1\n");
       return run();
     })(t.run);
     expect(await t.run()).toBe(1);
@@ -456,12 +458,9 @@ describe("board engine install --on <node>", () => {
 
   test("an engine that answers on the node but not at the URL: the way to it is the problem", async () => {
     // The node's curl reaches the engine (401 without the token); this machine can't.
-    await writeFile(
+    await fakeProgram(
       join(fakeBin, "curl"),
       '#!/bin/sh\necho "$*" >> "$HOME/.fake/curl"\nprintf 401\n',
-      {
-        mode: 0o755,
-      },
     );
     const reset = (async () => {
       throw Object.assign(new Error("The socket connection was closed unexpectedly"), {
@@ -478,6 +477,9 @@ describe("board engine install --on <node>", () => {
         "http://127.0.0.1:17317",
       ],
       reset,
+      undefined,
+      undefined,
+      100,
     );
     expect(await t.run()).toBe(1);
     const err = t.err.join("\n");
@@ -493,7 +495,7 @@ describe("board engine install --on <node>", () => {
   });
 
   test("an engine bound to another address than the URL's: the bind is the problem, not the network", async () => {
-    await writeFile(join(fakeBin, "curl"), "#!/bin/sh\nprintf 401\n", { mode: 0o755 });
+    await fakeProgram(join(fakeBin, "curl"), "#!/bin/sh\nprintf 401\n");
     const reset = (async () => {
       throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
     }) as unknown as typeof fetch;
@@ -507,6 +509,9 @@ describe("board engine install --on <node>", () => {
         "http://100.64.0.5:7317",
       ],
       reset,
+      undefined,
+      undefined,
+      100,
     );
     expect(await t.run()).toBe(1);
     const err = t.err.join("\n");
@@ -518,11 +523,17 @@ describe("board engine install --on <node>", () => {
   });
 
   test("an engine that answers nowhere gets the usual message", async () => {
-    await writeFile(join(fakeBin, "curl"), "#!/bin/sh\nprintf 000\nexit 7\n", { mode: 0o755 });
+    await fakeProgram(join(fakeBin, "curl"), "#!/bin/sh\nprintf 000\nexit 7\n");
     const refused = (async () => {
       throw new TypeError("connection refused");
     }) as unknown as typeof fetch;
-    const t = cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"], refused);
+    const t = cli(
+      ["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"],
+      refused,
+      undefined,
+      undefined,
+      100,
+    );
     expect(await t.run()).toBe(1);
     const err = t.err.join("\n");
     expect(err).toContain("didn't answer at http://100.64.0.5:7317");
@@ -532,7 +543,7 @@ describe("board engine install --on <node>", () => {
   test("hc only in ~/.local/bin, off a non-interactive SSH shell's PATH: says how to fix it", async () => {
     await mkdir(node(".local/bin"), { recursive: true });
     await rm(join(fakeBin, "hc"));
-    await writeFile(node(".local/bin/hc"), FAKE_HC, { mode: 0o755 });
+    await fakeProgram(node(".local/bin/hc"), FAKE_HC);
     const t = cli(["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"]);
     expect(await t.run()).toBe(0);
     expect(t.text()).toContain(`herdr-core at ${nodeHome}/.local/bin/hc`);
@@ -759,7 +770,7 @@ describe("the start script, run on the node (board-engine-start)", () => {
     waitS?: number,
   ): Promise<{ code: number; stdout: string; stderr: string }> {
     await mkdir(node(".local/bin"), { recursive: true });
-    await writeFile(node(".local/bin/board-engine"), engine, { mode: 0o755 });
+    await fakeProgram(node(".local/bin/board-engine"), engine);
     await writeFile(
       node(".local/bin/board-engine-start"),
       startScript(join(fakeBin, "hc"), waitS === undefined ? {} : { waitS }),

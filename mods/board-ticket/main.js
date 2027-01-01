@@ -16,7 +16,8 @@
  * - Review: the review rounds, the latest first (§3.1, §8.4): verdict,
  *   risk, findings grouped by severity, the acceptance-criteria checklist,
  *   then Diff (a terminal tab with `git diff` of the commits the round read,
- *   in the ticket's worktree). Approve, Request changes (with a comment)
+ *   in the ticket's worktree). Once posted on the pull request, a round
+ *   links to its review there (§8.5). Approve, Request changes (with a comment)
  *   and Cancel send `POST /v1/tickets/:key/decision`; the person's earlier
  *   decisions are listed under them.
  * - Runs: the ticket's runs, newest first (profile, node, state, start and
@@ -40,6 +41,12 @@
  * tree with editable titles, bodies and dependencies, and Accept and
  * Discard. The inbox opens a `draft` item this way.
  *
+ * With `{ "new": true }` it is **New ticket** (spec §3.1): Details and
+ * Dependencies of an empty ticket, with Create (or ⌘S); the engine's
+ * problems show under the fields, and the dialog then shows the new ticket.
+ * With `{ "plan": true }` it is **New from prompt** (`plan-panel.js`). Both
+ * take a `project`, or ask for one (the palette).
+ *
  * Props: `{ "ticket": "DASH-42", "tab": "details" | "dependencies" | "review"
  * | "runs" | "history", "client_toml": "/path/client.toml" }` or `{ "draft":
  * "2026-11-29-pulse", "client_toml": … }`; `tab` and `client_toml` are
@@ -60,11 +67,30 @@ import {
   terminals,
   theme,
 } from "herdr";
-import { draftFromProps } from "./draft.js";
+import { draftFromProps, PERMISSIONS_PATH } from "./draft.js";
 import { DraftPanel } from "./draft-panel.js";
 import { goToAgent, peekCommand, runsPath } from "./lib/board-agent.js";
 import { createBoardClient, takeAgentRoute } from "./lib/board-io.js";
+import { acceptRow, conflictRows } from "./lib/board-sync.js";
 import { TICKET_MOD } from "./lib/board-toasts.js";
+import {
+  ACCEPT_LABEL,
+  ACCEPT_NOTE,
+  acceptDone,
+  acceptFailed,
+  acceptPath,
+  DIFF_LEGEND,
+  issueLine,
+  localLabelsNote,
+  newTicketPath,
+  PROJECTS_PATH,
+  resolveDone,
+  resolveFailed,
+  resolvePath,
+  TAKE_LABELS,
+} from "./lib/view-actions.js";
+import { PlanPanel } from "./plan-panel.js";
+import { projectChips } from "./project-chips.js";
 import { requestedSet } from "./sets.js";
 import {
   asksFirst,
@@ -74,6 +100,8 @@ import {
   changeSet,
   changesField,
   choiceLabel,
+  createBlocker,
+  createProblems,
   decisionClick,
   decisionLines,
   decisionMessage,
@@ -83,6 +111,7 @@ import {
   dependencyGraph,
   diffCommand,
   duplicateTicketTab,
+  EMPTY_TICKET,
   editsAfterSave,
   escapeAction,
   FIELD_NAMES,
@@ -95,7 +124,10 @@ import {
   keyFromProps,
   latestImplementationRun,
   markedTabs,
+  NEW_TICKET_TABS,
   NODE_GLYPHS,
+  newTicketBody,
+  newTicketDetail,
   pendingEdits,
   problemsAfterEdit,
   pullRequestView,
@@ -112,6 +144,7 @@ import {
   runText,
   saveProblems,
   setsChange,
+  startFromProps,
   TAB_NAMES,
   TABS,
   tabFromProps,
@@ -150,6 +183,25 @@ const STATUS_TEXT = {
   stopped: "Stopped",
 };
 
+/** The linked ticket whose Issue line `herdr-app check` draws. */
+const CHECK_LINKED = {
+  ticket: { key: "CHECK-1", from_outside: "waiting" },
+  sync: {
+    issue: { number: 1, url: "https://github.com/example/check/issues/1" },
+    last_synced: null,
+    conflicts: [
+      { field: "priority", board: 1, github: 2 },
+      { field: "body", board: "Check\n", github: "Checked\n" },
+    ],
+    outside: ["https://github.com/example/other/issues/2"],
+    github_only: [],
+    left: [],
+    pending: ["parent"],
+    held: false,
+    local_comments: 1,
+  },
+};
+
 export default class BoardTicket extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -176,6 +228,23 @@ export default class BoardTicket extends View {
       affects: (change) => change.kind === "project" && sameProject(change),
     });
 
+    const start = this.key === null ? startFromProps(p) : null;
+    /**
+     * A ticket that isn't created yet, and the project it is for.
+     * @type {{ project: string | null; fixed: boolean } | null}
+     */
+    this.creating =
+      start?.kind === "new" ? { project: start.project, fixed: start.project !== null } : null;
+    /** The projects to pick from, when the props name none. */
+    this.projects = this.client.resource(
+      start !== null && start.project === null ? PROJECTS_PATH : null,
+      { affects: (change) => change.kind === "project" },
+    );
+    /** The permission sets a new ticket can ask for (§7.12). */
+    this.sets = this.client.resource(this.creating === null ? null : PERMISSIONS_PATH, {
+      affects: (change) => change.kind === "settings" || change.kind === "project",
+    });
+
     /** @type {Partial<Record<Field, string>>} The form's text where it differs from the ticket. */
     this.edits = {};
     /** @type {Map<string, string[]> | null} The engine's problems with the last save, by field. */
@@ -187,7 +256,7 @@ export default class BoardTicket extends View {
     /** @type {{ text: string; error: boolean } | null} */
     this.message = null;
     this.saving = false;
-    this.editingBody = false;
+    this.editingBody = this.creating !== null;
     /** @type {string[]} The tickets shown before this one (Dependencies' links). */
     this.back = [];
     /** @type {Date | null} The load of the ticket the inputs show. */
@@ -217,6 +286,8 @@ export default class BoardTicket extends View {
     this.runConfirming = null;
     /** @type {{ run: string; action: import("./ticket.js").RunAction } | null} The run action under way. */
     this.runActing = null;
+    /** Whether a conflict's choice or Accept is under way (§14.5, §14.7). */
+    this.settling = false;
 
     const draft = draftFromProps(p);
     /** @type {DraftPanel | null} The draft view, when the props name a draft. */
@@ -224,9 +295,21 @@ export default class BoardTicket extends View {
       draft === null || this.key !== null
         ? null
         : new DraftPanel(draft, this.client, { overlay: this.overlay, handle: this.handle });
+    /** @type {PlanPanel | null} New from prompt, when the props ask for it. */
+    this.planPanel =
+      start?.kind === "plan" || checking()
+        ? new PlanPanel(start?.project ?? null, this.client, {
+            overlay: this.overlay,
+            handle: this.handle,
+            projects: this.projects,
+          })
+        : null;
 
     if (this.overlay !== null) this.handle.focus();
-    if (checking()) return;
+    if (checking()) {
+      this.preview();
+      return;
+    }
     // `startBoardClient`, and the workflow follows the loaded ticket's project.
     cx.spawn(async (cx) => {
       await this.client.run({
@@ -252,6 +335,7 @@ export default class BoardTicket extends View {
     for (const state of Object.values(this.inputs)) state.release();
     this.body.release();
     this.draftPanel?.release();
+    this.planPanel?.release();
     this.comment.release();
     await this.client.stop();
   }
@@ -295,7 +379,28 @@ export default class BoardTicket extends View {
       : null;
   }
 
+  /**
+   * `herdr-app check` has no engine: New ticket is drawn, with projects to
+   * pick, permission sets, an edit and a refusal, New from prompt, and a
+   * linked ticket's Issue line.
+   */
+  preview() {
+    this.creating = { project: null, fixed: false };
+    this.projects.data = { projects: [{ slug: "check", name: "Check" }] };
+    this.sets.data = { sets: [{ name: "registries", description: "Check" }] };
+    this.edits = { title: "Check", permissions: changeSet("", "registries", true, false) };
+    this.problems = new Map([["title", ["Check"]]]);
+    this.message = { text: "Check", error: true };
+  }
+
+  /** What the tabs show: the ticket as read, or the empty one being made. */
+  shownDetail() {
+    if (this.creating !== null) return newTicketDetail(this.creating.project, this.sets.data);
+    return this.ticket() === undefined ? undefined : this.detail.data;
+  }
+
   ticket() {
+    if (this.creating !== null) return EMPTY_TICKET;
     const data = this.detail.data;
     return data !== undefined && data.ticket.key === this.key ? data.ticket : undefined;
   }
@@ -341,7 +446,53 @@ export default class BoardTicket extends View {
     cx.notify();
   }
 
+  /** **Create** (§3.1): sends the new ticket, then shows it. */
+  create(cx) {
+    const creating = this.creating;
+    if (creating === null || this.saving) return;
+    const blocker = createBlocker(creating.project, this.edits);
+    if (blocker !== null || creating.project === null) {
+      this.message = { text: blocker ?? "", error: true };
+      cx.notify();
+      return;
+    }
+    const path = newTicketPath(creating.project);
+    const sent = { ...this.edits };
+    const body = newTicketBody(sent);
+    this.saving = true;
+    this.message = null;
+    this.asking = false;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const answer = /** @type {any} */ (await this.client.request("POST", path, body));
+        const key = answer.ticket.key;
+        this.creating = null;
+        this.key = key;
+        this.editingBody = false;
+        this.problems = null;
+        this.otherProblems = false;
+        this.detail.moveTo(ticketPath(key));
+        await this.detail.reload();
+        // What was typed while Create was under way is an unsaved edit of the new ticket.
+        this.edits = editsAfterSave(sent, this.edits);
+        this.syncedAt = null;
+        this.sync();
+        this.message = { text: `Created ${key}`, error: false };
+      } catch (error) {
+        const problems = createProblems(error, body);
+        this.problems = problems.fields;
+        this.otherProblems = problems.other;
+        this.message = { text: problems.message, error: true };
+      } finally {
+        this.saving = false;
+        cx.notify();
+      }
+    });
+  }
+
   save(cx) {
+    if (this.creating !== null) return this.create(cx);
     const ticket = this.ticket();
     const key = this.key;
     if (ticket === undefined || key === null || this.saving) return;
@@ -395,7 +546,14 @@ export default class BoardTicket extends View {
     this.message = null;
     this.editingBody = false;
     this.syncedAt = null;
+    if (this.creating !== null) this.clearInputs();
     this.sync();
+  }
+
+  /** A new ticket's fields, empty again: there is no load to show. */
+  clearInputs() {
+    for (const state of Object.values(this.inputs)) state.set_value("");
+    this.body.set_value("");
   }
 
   /**
@@ -476,8 +634,19 @@ export default class BoardTicket extends View {
 
   render() {
     const t = theme();
+    if (checking()) {
+      return v_flex()
+        .size_full()
+        .child(this.ticketView(t))
+        .children([this.planPanel?.render(t), ...this.issueRow(t, CHECK_LINKED)]);
+    }
     if (this.draftPanel !== null) return this.draftPanel.render(t);
-    const detail = this.ticket() === undefined ? undefined : this.detail.data;
+    if (this.planPanel !== null) return this.planPanel.render(t);
+    return this.ticketView(t);
+  }
+
+  ticketView(t) {
+    const detail = this.shownDetail();
     return v_flex()
       .id("board-ticket")
       .track_focus(this.handle)
@@ -547,7 +716,7 @@ export default class BoardTicket extends View {
           .flex_none()
           .text_color(t.dim)
           .font_semibold()
-          .child(this.key ?? "No ticket"),
+          .child(this.creating !== null ? this.newTitle() : (this.key ?? "No ticket")),
       )
       .child(
         div()
@@ -558,7 +727,7 @@ export default class BoardTicket extends View {
           .font_semibold()
           .child(detail?.ticket.title ?? ""),
       )
-      .when(detail !== undefined, (el) =>
+      .when(detail !== undefined && this.creating === null, (el) =>
         el.child(
           div()
             .flex_none()
@@ -576,6 +745,11 @@ export default class BoardTicket extends View {
       );
   }
 
+  newTitle() {
+    const project = this.creating?.fixed ? this.creating.project : null;
+    return project === null ? "New ticket" : `New ticket · ${project}`;
+  }
+
   tabBar(t) {
     const marked = markedTabs(this.edits, this.problems);
     return h_flex()
@@ -585,7 +759,7 @@ export default class BoardTicket extends View {
       .border_b(1)
       .border_color(t.border)
       .children(
-        TABS.map((tab) => {
+        (this.creating === null ? TABS : NEW_TICKET_TABS).map((tab) => {
           const on = tab === this.tab;
           return div()
             .id(`tab-${tab}`)
@@ -627,7 +801,8 @@ export default class BoardTicket extends View {
     const dirty = this.dirty();
     const message = this.message;
     if (this.asking && dirty) return this.askFooter(t);
-    if (!dirty && message === null) return div().flex_none();
+    const creating = this.creating !== null;
+    if (!creating && !dirty && message === null) return div().flex_none();
     return h_flex()
       .flex_none()
       .px(16)
@@ -642,9 +817,20 @@ export default class BoardTicket extends View {
           .min_w(0)
           .text_size(SMALL)
           .text_color(message?.error ? t.blocked : t.muted)
-          .child(message?.text ?? "Unsaved changes"),
+          .child(message?.text ?? (creating ? "" : "Unsaved changes")),
       )
-      .when(dirty, (el) =>
+      .when(creating, (el) =>
+        el.child(
+          button(
+            t,
+            "create",
+            this.saving ? "Creating…" : "Create",
+            (_e, cx) => this.create(cx),
+            true,
+          ),
+        ),
+      )
+      .when(dirty && !creating, (el) =>
         el
           .child(
             button(t, "revert", "Revert", (_e, cx) => {
@@ -699,16 +885,36 @@ export default class BoardTicket extends View {
 
   // ── Details ────────────────────────────────────────────────────────────────
 
+  /** A new ticket has no status yet: the engine chooses it (§13.3). */
   details(t, detail) {
     const ticket = detail.ticket;
+    const creating = this.creating;
     return v_flex()
       .gap(8)
+      .when(creating !== null && !creating.fixed, (el) =>
+        el.child(
+          this.row(
+            t,
+            "Project",
+            projectChips(t, this.projects, creating?.project ?? null, (slug, cx) => {
+              if (this.creating !== null) this.creating.project = slug;
+              this.message = null;
+              cx.notify();
+            }),
+          ),
+        ),
+      )
       .child(this.inputRow(t, "title"))
       .child(this.choiceRow(t, ticket, "type"))
-      .child(this.row(t, "Status", div().text_color(t.muted).child(ticket.status)))
-      .children(this.pullRequestRow(t, detail))
+      .when(creating === null, (el) =>
+        el
+          .child(this.row(t, "Status", div().text_color(t.muted).child(ticket.status)))
+          .children(this.pullRequestRow(t, detail))
+          .children(this.issueRow(t, detail)),
+      )
       .child(this.inputRow(t, "parent"))
       .child(this.inputRow(t, "labels"))
+      .children(this.localLabels(t, detail))
       .child(this.choiceRow(t, ticket, "priority"))
       .child(this.choiceRow(t, ticket, "risk"))
       .child(this.choiceRow(t, ticket, "agent"))
@@ -761,6 +967,115 @@ export default class BoardTicket extends View {
         el.child(div().text_size(SMALL).text_color(t.blocked).child(`⚠ ${pr.error}`)),
       );
     return [this.row(t, "Pull request", control)];
+  }
+
+  /**
+   * The Issue line (§3.1, §14): the issue's link, when it was last synced,
+   * what isn't the same on GitHub, the waiting conflicts with Keep board's
+   * and Take GitHub's, and Accept on an outsider's issue (§14.7).
+   */
+  issueRow(t, detail) {
+    const line = issueLine(detail);
+    if (line === null) return [];
+    const { issue } = line;
+    const key = detail.ticket.key;
+    const small = (/** @type {string} */ text) =>
+      div().text_size(SMALL).text_color(t.dim).child(text);
+    const control = v_flex()
+      .gap(4)
+      .child(
+        h_flex()
+          .gap(8)
+          .items_center()
+          .when(issue !== null, (el) =>
+            el.child(linkText(t, "issue-link", issue?.label ?? "", issue?.url)),
+          )
+          .child(small(line.summary).min_w(0)),
+      )
+      .when(line.accept, (el) =>
+        el.child(
+          acceptRow(t, {
+            label: ACCEPT_LABEL,
+            note: ACCEPT_NOTE,
+            busy: this.settling,
+            accept: (cx) =>
+              this.settle({ path: acceptPath(key) }, cx, acceptDone(key), (error) =>
+                acceptFailed(key, error),
+              ),
+          }),
+        ),
+      )
+      .children(
+        conflictRows(t, line.conflicts, {
+          labels: TAKE_LABELS,
+          legend: DIFF_LEGEND,
+          busy: this.settling,
+          resolve: (field, take, cx) =>
+            this.settle(
+              { path: resolvePath(key), body: { field, take } },
+              cx,
+              resolveDone(key, field, take),
+              (error) => resolveFailed(key, field, error),
+            ),
+        }),
+      )
+      .children(line.notes.map(small))
+      .when(line.outside.length > 0, (el) =>
+        el.child(
+          h_flex()
+            .gap(8)
+            .flex_wrap()
+            .text_size(SMALL)
+            .child(div().text_color(t.dim).child("Relates to"))
+            .children(
+              line.outside.map(({ url, label }, i) =>
+                linkText(t, `issue-outside-${i}`, label, url),
+              ),
+            ),
+        ),
+      );
+    return [this.row(t, "Issue", control)];
+  }
+
+  /** Under the labels: those the issue sync keeps on the board (§14.3). */
+  localLabels(t, detail) {
+    const text = localLabelsNote(detail);
+    if (text === null) return [];
+    return [this.row(t, "", div().text_size(SMALL).text_color(t.dim).child(text))];
+  }
+
+  /**
+   * Settles a waiting field (§14.5) or accepts the ticket (§14.7); the
+   * footer says how it went.
+   *
+   * @param {{ path: string; body?: unknown }} what
+   * @param {{ text: string; error: boolean }} done
+   * @param {(error: unknown) => { text: string; error: boolean }} failed
+   */
+  settle(what, cx, done, failed) {
+    const key = this.key;
+    if (this.settling || key === null) return;
+    this.settling = true;
+    this.message = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let said = done;
+      try {
+        await this.client.request("POST", what.path, what.body);
+      } catch (error) {
+        said = failed(error);
+      }
+      try {
+        // Another ticket may be shown by now (Dependencies' links).
+        if (key !== this.key) return;
+        this.message = said;
+        await this.detail.reload();
+        this.sync();
+      } finally {
+        this.settling = false;
+        cx.notify();
+      }
+    });
   }
 
   /** A label, the control, and the engine's problems with that field under it. */
@@ -970,6 +1285,8 @@ export default class BoardTicket extends View {
   // ── Dependencies ───────────────────────────────────────────────────────────
 
   dependencies(t, detail) {
+    // A new ticket has no graph yet, only what it will depend on.
+    if (this.creating !== null) return this.inputRow(t, "depends_on");
     const graph = dependencyGraph(detail);
     const ticket = detail.ticket;
     return v_flex()
@@ -1194,6 +1511,11 @@ export default class BoardTicket extends View {
               .child(passed ? "✓ pass" : "✕ reject"),
           )
           .child(div().text_size(SMALL).text_color(t.muted).child(`risk ${r.risk}`))
+          .when(r.url !== null, (el) =>
+            el.child(
+              linkText(t, `round-pr-${r.round}`, "on the pull request", r.url).text_size(SMALL),
+            ),
+          )
           .child(div().flex_1())
           .child(div().text_size(SMALL).text_color(t.dim).child(r.when)),
       )
@@ -1495,7 +1817,7 @@ export default class BoardTicket extends View {
         runs.map((r) => {
           const text = runText(r, runs);
           const sets = runSetsText(r);
-          const offer = runTabOffer(r, latest, active, workflowProblem);
+          const offer = runTabOffer(r, latest, active, workflowProblem, this.ticket());
           const route = goToAgent(r, app);
           const peek = peekCommand(r, app);
           return v_flex()

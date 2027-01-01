@@ -56,10 +56,12 @@ test("lists the nodes with their roles, reachability and agents", async ({ page 
   await expect(gpu).toContainText("machine gpu-box is unreachable: it is switched off");
   await expect(gpu).toHaveClass(/tone-bad/);
 
-  // Check again asks the engine afresh.
-  const checked = page.waitForResponse((r) => r.url().endsWith("/v1/nodes"));
-  await page.getByRole("button", { name: "Check again" }).click();
+  // Check now checks every node, and the list then reads what it found.
+  const checked = page.waitForResponse((r) => r.url().endsWith("/v1/nodes/check"));
+  const listed = page.waitForResponse((r) => r.url().endsWith("/v1/nodes"));
+  await page.getByRole("button", { name: "Check now" }).click();
   expect((await checked).ok()).toBe(true);
+  expect((await listed).ok()).toBe(true);
   await expect(page.getByTestId("node-self")).toBeVisible();
 });
 

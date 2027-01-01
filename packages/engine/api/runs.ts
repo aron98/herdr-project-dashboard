@@ -134,25 +134,29 @@ export function runRoutes(router: Router, context: ApiContext): void {
     { runToken: true },
   );
 
-  router.get("/v1/tickets/:key/runs", ({ params }) => {
-    const key = params.key as string;
-    const project = store.projectOfKey(key);
-    if (!project || !store.ticket(project.slug, key)) {
-      throw notFound(`unknown ticket: ${key}`, { ticket: key });
-    }
-    const runs = store
-      .runs()
-      .filter((r) => r.project === project.slug && r.ticket === key)
-      .sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
-    // The hand-offs that wait, and until when (§7.11), as the dispatcher last found them.
-    const waits = store.accounts?.waiting() ?? [];
-    const listed: ListedRun[] = runs.map((run) => {
-      if (run.limit === undefined || !waitsForHandoff(store, project, run)) return run;
-      const wait = waits.find((w) => w.handoff && w.run === run.id);
-      return { ...run, handoff_wait: { until: wait?.until ?? null } };
-    });
-    return json({ runs: listed });
-  });
+  router.get(
+    "/v1/tickets/:key/runs",
+    ({ params }) => {
+      const key = params.key as string;
+      const project = store.projectOfKey(key);
+      if (!project || !store.ticket(project.slug, key)) {
+        throw notFound(`unknown ticket: ${key}`, { ticket: key });
+      }
+      const runs = store
+        .runs()
+        .filter((r) => r.project === project.slug && r.ticket === key)
+        .sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at));
+      // The hand-offs that wait, and until when (§7.11), as the dispatcher last found them.
+      const waits = store.accounts?.waiting() ?? [];
+      const listed: ListedRun[] = runs.map((run) => {
+        if (run.limit === undefined || !waitsForHandoff(store, project, run)) return run;
+        const wait = waits.find((w) => w.handoff && w.run === run.id);
+        return { ...run, handoff_wait: { until: wait?.until ?? null } };
+      });
+      return json({ runs: listed });
+    },
+    { chatToken: true },
+  );
 
   const runOr404 = (id: string | undefined): Run => {
     const run = id === undefined ? undefined : store.run(id);
@@ -227,5 +231,6 @@ const ACTION_STATUS: Record<string, number> = {
   unknown_permission_set: 409,
   needs_sandbox: 409,
   needs_ssh_remote: 409,
+  chat_run: 409,
   node_unavailable: 503,
 };

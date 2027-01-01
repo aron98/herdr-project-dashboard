@@ -1,21 +1,25 @@
 /**
  * The commands that mirror the API (§13.3, §13.4): `project add`,
- * `ticket new | show | list | edit | move`, `inbox`, `workflow show | validate`.
+ * `ticket new | show | list | edit | move | accept`, `inbox`, `workflow show | validate`.
  * Each prints the API's answer with `--json`, and a short text otherwise.
  */
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
+  awaitsAcceptance,
   BUILTIN_PROFILES,
   CONFIG_DEFAULTS,
   type Health,
   inboxSubject,
+  type ListedRun,
   loadWorkflow,
   type Project,
   permissionRequests,
   type Ticket,
   type Workflow,
+  workflowFileProblems,
 } from "@herdr-board/core";
+import { historyText, type StatusChange } from "@herdr-board/core/ticket-dialog";
 import type { InboxEntry } from "@herdr-board/engine";
 import { loadGlobalConfig } from "@herdr-board/engine/main";
 import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts";
@@ -35,10 +39,11 @@ export const TICKET_FIELDS_USAGE = `  --type <epic|story|task|bug>   --title <te
 export const TICKET_USAGE = `Usage: board ticket new <project> --title <text> [fields] [--status <todo state>]
        board ticket new [<project>] --discovered-from <KEY> --title <text> [fields]
                         [--reason <why it needs its permission sets>]
-       board ticket show <KEY>
+       board ticket show <KEY> [--runs] [--history]
        board ticket list <project> [--status <s,…>] [--type <t,…>] [--query <words>]
        board ticket edit <KEY> [fields] [--clear <field,…>] [--no-permission <set>]
        board ticket move <KEY> <state>
+       board ticket accept <KEY>
 
 Fields:
 ${TICKET_FIELDS_USAGE}
@@ -46,7 +51,11 @@ ${TICKET_FIELDS_USAGE}
 
 --discovered-from is for an agent run (its BOARD_TOKEN): it reports a problem
 found while working on <KEY>. The ticket starts in triage; a probable
-duplicate of an open ticket is added to that ticket as a comment instead.`;
+duplicate of an open ticket is added to that ticket as a comment instead.
+
+accept is for a ticket made of a GitHub issue that someone outside [sync]
+people wrote: no agent reads or runs it until you accept it. Moving it does
+so too; accept leaves it where it is.`;
 
 export const INBOX_USAGE = `Usage: board inbox [--project <slug>]
        board inbox dismiss <id>`;
@@ -128,6 +137,7 @@ export async function ticketCommand(argv: readonly string[], context: CliContext
   if (sub === "list") return ticketList(rest, context);
   if (sub === "edit") return ticketEdit(rest, context);
   if (sub === "move") return ticketMove(rest, context);
+  if (sub === "accept") return ticketAccept(rest, context);
   throw unknown("ticket", sub, TICKET_USAGE);
 }
 
@@ -178,12 +188,41 @@ async function ticketNew(argv: readonly string[], context: CliContext): Promise<
 }
 
 async function ticketShow(argv: readonly string[], context: CliContext): Promise<number> {
-  const args = parseArgs(argv, {});
+  const args = parseArgs(argv, { runs: "boolean", history: "boolean" });
   const [key] = positionals(args, ["the ticket's key"], TICKET_USAGE);
   const client = await EngineClient.connect(context);
-  const detail = await client.get<TicketDetail>(`/v1/tickets/${encodeURIComponent(key as string)}`);
-  print(context, detail, showTicket(detail));
+  const path = `/v1/tickets/${encodeURIComponent(key as string)}`;
+  const detail = await client.get<TicketDetail>(path);
+  const runs = args.booleans.has("runs")
+    ? (await client.get<{ runs: ListedRun[] }>(`${path}/runs`)).runs
+    : undefined;
+  const history = args.booleans.has("history")
+    ? (await client.get<{ history: StatusChange[] }>(`${path}/history`)).history
+    : undefined;
+  print(context, { ...detail, ...(runs ? { runs } : {}), ...(history ? { history } : {}) }, [
+    ...showTicket(detail),
+    ...(runs ? ["", "Runs:", ...showRuns(runs)] : []),
+    ...(history ? ["", "History:", ...showHistory(history)] : []),
+  ]);
   return 0;
+}
+
+/** A ticket's runs, oldest first, each with what became of it. */
+function showRuns(runs: readonly ListedRun[]): string[] {
+  if (runs.length === 0) return ["  none"];
+  return runs.flatMap((r) => {
+    const about = [r.kind, r.state, `on ${r.node}`, r.account].filter(Boolean).join(", ");
+    const more = [r.summary, r.error].filter((l) => l !== undefined).map((l) => `    ${l}`);
+    return [`  ${r.id}  ${r.started_at}  ${about}`, ...more];
+  });
+}
+
+function showHistory(history: readonly StatusChange[]): string[] {
+  if (history.length === 0) return ["  none"];
+  return history.map((change) => {
+    const { what, who, when } = historyText(change);
+    return `  ${when}  ${what}  by ${who}`;
+  });
 }
 
 function showTicket(detail: TicketDetail): string[] {
@@ -204,6 +243,12 @@ function showTicket(detail: TicketDetail): string[] {
       permissionRequests(t)
         .map((r) => r.set)
         .join(", "),
+    ],
+    [
+      "from outside",
+      awaitsAcceptance(t)
+        ? `waits for you: read it, then move it or run board ticket accept ${t.key}`
+        : t.from_outside,
     ],
     ["not before", t.not_before],
     ["due", t.due],
@@ -302,6 +347,18 @@ async function ticketMove(argv: readonly string[], context: CliContext): Promise
   return 0;
 }
 
+async function ticketAccept(argv: readonly string[], context: CliContext): Promise<number> {
+  const args = parseArgs(argv, {});
+  const [key] = positionals(args, ["the ticket's key"], TICKET_USAGE);
+  const client = await EngineClient.connect(context);
+  const detail = await client.post<TicketDetail>(
+    `/v1/tickets/${encodeURIComponent(key as string)}/accept`,
+    {},
+  );
+  print(context, detail, [`Accepted ${detail.ticket.key} (${detail.ticket.status})`]);
+  return 0;
+}
+
 /** The editable ticket fields given on the command line (§13.3). */
 export async function ticketFields(
   args: ParsedArgs,
@@ -365,7 +422,10 @@ export async function inboxCommand(argv: readonly string[], context: CliContext)
   const rows = result.items.map((i) => [
     i.kind,
     inboxSubject(i),
-    (i.title ?? i.reason ?? "").replace(/\s+/g, " ").trim(),
+    // A draft's id is what `board draft show` takes (§9.3).
+    `${i.draft != null ? `${i.draft}: ` : ""}${i.title ?? i.reason ?? ""}`
+      .replace(/\s+/g, " ")
+      .trim(),
     i.id,
   ]);
   print(
@@ -477,15 +537,7 @@ async function workflowValidate(args: ParsedArgs, context: CliContext): Promise<
   } else {
     const client = await EngineClient.connect(context);
     const health = await client.get<Health>("/v1/health");
-    const dir = `projects/${slug}`;
-    for (const f of health.problems.invalid_files) {
-      const ours =
-        f.path === dir ||
-        f.path === `${dir}/project.toml` ||
-        f.path === `${dir}/workflow.toml` ||
-        (!f.path.startsWith("projects/") && f.path.endsWith("workflow.toml"));
-      if (ours) problems.push(`${f.path}${f.field ? ` ${f.field}` : ""}: ${f.message}`);
-    }
+    problems.push(...workflowFileProblems(slug as string, health.problems.invalid_files));
     if (problems.length === 0) {
       // A project that isn't loaded and has no problem doesn't exist: a 404.
       await client.get(`/v1/projects/${encodeURIComponent(slug as string)}/workflow`);

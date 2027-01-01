@@ -112,6 +112,38 @@ describe("trackRun (§7.8)", () => {
   });
 });
 
+describe("a chat run (§9.3)", () => {
+  const chat = { kind: "chat", state: "working" } as const;
+
+  test("rests between messages: still working, without a stop grace", () => {
+    for (const state of ["idle", "done"]) {
+      expect(trackRun(chat, { type: "status", state })).toEqual({ grace: "keep" });
+      expect(trackRun(chat, { type: "turn", state })).toEqual({ grace: "keep" });
+      expect(trackRun(chat, { type: "found", state })).toEqual({ grace: "keep" });
+    }
+    expect(trackRun(chat, { type: "grace" })).toEqual({ grace: "keep" });
+    expect(trackRun(chat, { type: "submission", resting: true })).toEqual({ grace: "keep" });
+  });
+
+  test("is blocked while its agent asks something, and working again once it rests", () => {
+    expect(trackRun(chat, { type: "status", state: "blocked" }).next).toEqual({ state: "blocked" });
+    const asking = { kind: "chat", state: "blocked" } as const;
+    expect(trackRun(asking, { type: "status", state: "idle" })).toEqual({
+      next: { state: "working" },
+      grace: "keep",
+    });
+  });
+
+  test("fails when its terminal ends by itself or is gone", () => {
+    const finished = { type: "finished", exitCode: 0, signal: null, reason: "exited" } as const;
+    expect(trackRun(chat, finished).next).toMatchObject({
+      state: "failed",
+      error: expect.stringContaining("the chat's terminal ended"),
+    });
+    expect(trackRun(chat, { type: "gone" }).next?.state).toBe("failed");
+  });
+});
+
 describe("stopGraceMs", () => {
   test("the project's, else the global one, else 2 minutes", () => {
     expect(stopGraceMs({ stop_grace: "30s" }, { stop_grace: "5m" })).toBe(30_000);

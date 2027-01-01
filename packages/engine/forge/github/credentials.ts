@@ -11,6 +11,7 @@ import { access, readFile, stat } from "node:fs/promises";
 import type { ForgeProblem, GitHubConfig } from "@herdr-board/core";
 import { expandHome } from "../../dispatch/checkout.ts";
 import { GitHubApp, readPrivateKey } from "./app.ts";
+import { RateLimits } from "./limits.ts";
 
 /**
  * How long `/v1/health` takes the latest {@link GitHubAppService.state} as
@@ -43,6 +44,8 @@ export interface GitHubAppServiceOptions {
  * holds) is kept while the settings and the key file stay the same.
  */
 export class GitHubAppService {
+  /** GitHub's budget, shared by the pull requests and the issue sync (§14.6). */
+  readonly limits = new RateLimits();
   private kept: { stamp: string; state: GitHubAppState } | undefined;
   private problem: string | undefined;
   private personProblem: string | undefined;
@@ -145,6 +148,7 @@ export class GitHubAppService {
         app: new GitHubApp({
           appId: config.app_id,
           privateKey: key,
+          limits: this.limits,
           ...(this.options.apiUrl !== undefined ? { apiUrl: this.options.apiUrl } : {}),
           ...(this.options.fetch !== undefined ? { fetch: this.options.fetch } : {}),
           ...(this.options.now !== undefined ? { now: this.options.now } : {}),

@@ -6,7 +6,7 @@ import {
   BOARD_CONTRACT,
   CONTRACT_HEADER as CORE_CONTRACT_HEADER,
 } from "../../packages/core/index.ts";
-import { matchRoute } from "./src/routes.ts";
+import { matchRoute, ROUTES } from "./src/routes.ts";
 import {
   BRIDGE_CONTRACT,
   BRIDGE_VERSION,
@@ -50,28 +50,26 @@ test("the sidecar gets the run's URL, id and one-time code, never a token", () =
   expect(JSON.stringify(manifest)).not.toContain("BOARD_TOKEN");
 });
 
-test("exactly the six operations and /status run without a prompt", () => {
+test("exactly the forwarded operations and /status run without a prompt", () => {
   const endpoints = manifest.sidecar.approvals.endpoints;
   expect(endpoints.every((e) => e.approval === "none")).toBe(true);
   expect(endpoints.map((e) => e.match)).toContain(`GET ${manifest.sidecar.health.path}`);
-  const examples: Record<string, string> = { "{key}": "DASH-1", "{slug}": "dash", "{id}": "r_1" };
+  const examples: Record<string, string> = {
+    "{key}": "DASH-1",
+    "{slug}": "dash",
+    "{chat}": "c_0123456789ab",
+    "{schedule}": "weekly",
+    "{draft}": "2026-12-01-chat-split",
+  };
   const operations = endpoints
     .filter((e) => e.match !== "GET /status")
     .map((e) => {
       const [method, pattern] = e.match.split(" ") as [string, string];
       const path = pattern.replace(/\{[a-z]+\}/g, (p) => examples[p] as string);
-      return matchRoute(method, path)?.operation ?? "none";
+      const query = new URLSearchParams({ project: "dash" });
+      return matchRoute(method, path, query)?.operation ?? "none";
     });
-  expect<string[]>(operations.sort()).toEqual(
-    [
-      "draft_submit",
-      "permissions_request",
-      "review_submit",
-      "submit",
-      "ticket_new",
-      "ticket_show",
-    ].sort(),
-  );
+  expect<string[]>(operations.sort()).toEqual(ROUTES.map((r) => r.operation).sort());
 });
 
 test("the install script and the board shim are executable", async () => {

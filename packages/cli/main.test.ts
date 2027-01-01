@@ -192,6 +192,20 @@ describe("a project's tickets through the default workflow, with the CLI only", 
       "in_progress",
     );
 
+    // Its runs and its state changes, when asked for (§9.3).
+    const more = await ok("ticket", "show", "SCR-1", "--runs", "--history");
+    expect(more).toContain("\nRuns:\n  none\n");
+    expect(more).toMatch(/\nHistory:\n( {2}.*\n)* {2}.*in_progress.* {2}by human/);
+    const both = await okJson<{ runs: unknown[]; history: unknown[] }>(
+      "ticket",
+      "show",
+      "SCR-1",
+      "--runs",
+      "--history",
+    );
+    expect(both.runs).toEqual([]);
+    expect(both.history.length).toBeGreaterThan(0);
+
     // Edit the title and body; clear the dependency.
     expect(
       await ok("ticket", "edit", "SCR-5", "--title", "Fifth, renamed", "--body", "New body.\n"),

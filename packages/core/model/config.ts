@@ -39,11 +39,11 @@ export const SANDBOXES = ["none", "omac"] as const;
 export const SandboxSchema = z.enum(SANDBOXES);
 export type Sandbox = z.infer<typeof SandboxSchema>;
 
-/** The profiles the default workflow and the planner use. */
-export const BUILTIN_PROFILES = ["implementer", "reviewer", "planner"] as const;
+/** The profiles the default workflow, the planner and the project chat use. */
+export const BUILTIN_PROFILES = ["implementer", "reviewer", "planner", "chat"] as const;
 
 /** The built-in prompt templates (`prompts/<name>.md`), one per run kind (§7.7). */
-export const BUILTIN_PROMPTS = ["implement", "review", "plan"] as const;
+export const BUILTIN_PROMPTS = ["implement", "review", "plan", "chat"] as const;
 
 /** `builtin:<name>` or a path relative to `~/.config/herdr-board/` (§12.3). */
 export const PromptRefSchema = z
@@ -108,6 +108,7 @@ export const BUILTIN_AGENT_PROFILES: Readonly<Record<string, AgentProfile>> = {
   implementer: { argv: ["claude"], task: "argv", sandbox: "none", prompt: "builtin:implement" },
   reviewer: { argv: ["claude"], task: "argv", sandbox: "none", prompt: "builtin:review" },
   planner: { argv: ["claude"], task: "argv", sandbox: "none", prompt: "builtin:plan" },
+  chat: { argv: ["claude"], task: "argv", sandbox: "none", prompt: "builtin:chat" },
 };
 
 export function effectiveTaskDelivery(profile: AgentProfile): TaskDelivery {
@@ -217,6 +218,8 @@ export const CONFIG_DEFAULTS = {
   cleanup: { terminals: "at_close" },
   /** Self-update (§4.6): `off` without `[update]`; checks every 6 h. */
   update: { channel: "off", interval: "6h" },
+  /** Project chat (§9.3). */
+  chat: { idle_timeout: "30m", keep: "30d" },
 } as const;
 
 /** Settings the global config sets and each project may override (§12). */
@@ -256,6 +259,30 @@ export const GitHubConfigSchema = z.strictObject({
 });
 export type GitHubConfig = z.infer<typeof GitHubConfigSchema>;
 
+// ── Bitbucket Data Center (§8.6, §12.1) ──────────────────────────────────────
+
+/**
+ * `[bitbucket.<name>]`: a Bitbucket Data Center or Server the projects'
+ * repositories are on (§8.6). The engine never calls it: its calls run on a
+ * node, which has the token.
+ */
+export const BitbucketConfigSchema = z.strictObject({
+  /** Its base URL, as in the browser, with the context path if it has one. */
+  url: z
+    .url({ protocol: /^https$/ })
+    .refine(
+      (url) => !/[?#]/.test(url) && !/^[a-z]+:\/\/[^/]*@/i.test(url),
+      "must be the base URL alone, without a user, a query or a fragment",
+    ),
+  /** The host its SSH clone addresses name, when it isn't the URL's. */
+  ssh_host: z.string().min(1).optional(),
+  /** An HTTP access token's file on the node that makes the calls; `~` is the home folder there. */
+  token_file: z
+    .string()
+    .regex(/^(~\/|\/)/, "must be an absolute path on the node, or start with ~/"),
+});
+export type BitbucketConfig = z.infer<typeof BitbucketConfigSchema>;
+
 // ── Self-update (§4.6, §12.1) ───────────────────────────────────────────────
 
 /** `[update] channel`: `stable` installs new releases by itself, `off` only says so (§4.6). */
@@ -285,7 +312,30 @@ export const UpdateConfigSchema = z.strictObject({
 });
 export type UpdateConfig = z.infer<typeof UpdateConfigSchema>;
 
+// ── Project chat (§9.3, §12.1) ───────────────────────────────────────────────
+
+export const ChatConfigSchema = z.strictObject({
+  /** An open chat without a message for this long ends. */
+  idle_timeout: DurationSchema.optional(),
+  /** An ended chat is deleted this long after its last message. */
+  keep: DurationSchema.optional(),
+});
+export type ChatConfig = z.infer<typeof ChatConfigSchema>;
+
 // ── Global config: ~/.config/herdr-board/config.toml (§12.1) ──────────────────
+
+const WEB_URL_RULE =
+  'must be an HTTPS origin, "https://<host>" or "https://<host>:<port>", without a path';
+
+/** Whether `value` is `https://<host>[:<port>]` and nothing more (a lone final `/` is allowed). */
+function isHttpsOrigin(value: string): boolean {
+  if (!/^https:\/\/[^/?#@\s\\]+\/?$/i.test(value)) return false;
+  try {
+    return new URL(value).hostname !== "";
+  } catch {
+    return false;
+  }
+}
 
 export const GlobalConfigSchema = z
   .strictObject({
@@ -307,12 +357,19 @@ export const GlobalConfigSchema = z
      * workers can reach.
      */
     public_url: z.url({ protocol: /^https?$/ }).optional(),
+    /**
+     * The web board's outside address (§13.2): the HTTPS origin a proxy on
+     * the engine's machine (`tailscale serve`) answers at.
+     */
+    web_url: z.string().refine(isHttpsOrigin, { message: WEB_URL_RULE }).optional(),
     default_node: IdSchema.optional(),
     commit_interval: DurationSchema.optional(),
     worktree_root: z.string().min(1).optional(),
     ...overridableShape,
     nodes: z.record(IdSchema, NodeSchema).optional(),
     github: GitHubConfigSchema.optional(),
+    /** The Bitbucket Data Center instances projects are on (§8.6), by a name of the person's. */
+    bitbucket: z.record(IdSchema, BitbucketConfigSchema).optional(),
     inbox: z
       .strictObject({ weights: z.partialRecord(InboxKindSchema, z.number()).optional() })
       .optional(),
@@ -324,6 +381,8 @@ export const GlobalConfigSchema = z
     tiers: TiersSchema.optional(),
     /** Self-update (§4.6); without it, channel `off`. */
     update: UpdateConfigSchema.optional(),
+    /** Project chat (§9.3). */
+    chat: ChatConfigSchema.optional(),
   })
   .superRefine((config, ctx) => {
     checkPermissionSets(config, ctx);

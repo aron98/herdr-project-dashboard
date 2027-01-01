@@ -33,6 +33,7 @@ export {
   canvasSize,
   centre,
   HEAD,
+  workflowFileProblems,
 } from "./lib/workflow-editor.js";
 
 /** @typedef {import("./lib/workflow-editor.js").WorkflowEditor} WorkflowEditor */

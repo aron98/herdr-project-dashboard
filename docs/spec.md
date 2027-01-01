@@ -175,10 +175,10 @@ line: glyph, ticket key, title, why it is here, and age.
 | `agent_stopped` | `✕` | A run ended without submitting, or failed |
 | `state_removed` | `⇄` | A workflow change removed the ticket's state, so it moved to the first `todo` state or the one chosen in the workflow editor (§6.4; informational) |
 | `integration_failed` | `⚠` | The ticket's branch didn't integrate cleanly, or its pull request couldn't be approved or set to merge, so it stays in `human_review` (§8.5) |
-| `pr_closed` | `⊗` | The ticket's pull request was closed without merging; an approved ticket goes back to human review (§8.5) |
+| `pr_closed` | `⊗` | The ticket's pull request was closed without merging, or deleted; an approved ticket goes back to human review (§8.5) |
 | `pr_blocked` | `⧖` | The ticket's pull request can't merge: fix runs used up, or it waits for something the board can't do, such as an approval a rule asks for (§8.5) |
-| `pr_failed` | `↯` | A step on the ticket's pull request failed (a push, opening it, posting a review) and is being tried again (§8.5) |
-| `pr_merged` | `⇲` | The ticket's pull request was merged, but the ticket can't follow it to `done`: it is cancelled, or it entered its state after the merge; it stays where it is (informational, §8.5) |
+| `pr_failed` | `↯` | A step on the ticket's pull request failed (a push, opening it, posting a review) and is being tried again (§8.5), or waits for a node its forge is reached from (§8.6) |
+| `pr_merged` | `⇲` | The ticket's pull request was merged, but the ticket can't follow it to `done`: it is cancelled, or it entered its state after the merge; or, under `merge`, a review's move merged its branch while the ticket was moved elsewhere. It stays where it is (informational, §8.5) |
 | `review_exhausted` | `↻` | The review loop reached its round limit |
 | `triage` | `＋` | An agent discovered a new ticket |
 | `draft` | `✎` | A breakdown proposal is ready for acceptance |
@@ -227,6 +227,13 @@ Actions per item:
   sandboxed profile the item says the set can't be granted and offers only
   Refuse. In the inbox mod they show under the selected item, with the keys
   `a` and `x`.
+- **Accept**, for the `triage` item of a ticket that waits for the person
+  to accept an outsider's text (§14.7; the item's `awaits_acceptance` says
+  so). It doesn't ask first; a line beside it says that agents may read and
+  run the ticket from then on. In the inbox mod it and a `sync_conflict`
+  item's buttons show under the selected item, Accept with the key `a`.
+  The selection stays on its item when others come or go; when the selected
+  item itself went, the first `a` only names the ticket it would accept.
 - **Restart**, **Take over** and **Cancel run** act on the item's run
   (§7.8): all three for an implementation run's `agent_stopped`, Take over
   and Cancel run for its `agent_blocked`, and only Cancel run for the item
@@ -236,7 +243,8 @@ Actions per item:
   chat (End chat, §9.3). Restart and Take over need the ticket in an `active` state, so an
   implementation run's item whose ticket is in another state, such as
   `review`, offers only Cancel run too (the item's `state_category` says
-  which). Take over and
+  which). While the ticket waits for the person to accept an outsider's text
+  (§14.7) no run of it can start, so Restart isn't offered. Take over and
   Cancel run ask first (Enter and Esc keep the run). The engine's refusal is
   shown with its reason (`not_restartable`, `cannot_take_over`,
   `at_capacity`, `not_latest`, `accounts_exhausted`, …); after an action, a line says what it did,
@@ -287,7 +295,9 @@ No parent     │ ...
   Clicking the badge opens the pull request in the browser; dropping a card
   on it doesn't. In a project
   linked to GitHub's issues (§14), an issue badge, `#<number>`, marked
-  while a field waits on a conflict, opens the issue. Blocked cards are
+  while a field waits on a conflict, opens the issue; on a column of the mod
+  too narrow for both badges the pull request's stays, and the hover line
+  names the issue. Blocked cards are
   dimmed.
 
 | Glyph | Card state |
@@ -368,7 +378,7 @@ Tabs:
    where it is; in `merging`, only Request changes and Cancel, §8.4), with
    the person's earlier decisions and their comments, and the fix requests
    from the pull request (§8.5). Under `pr` each round links to its review
-   on the pull request.
+   on the pull request, once it is posted there.
    Cancel asks first: in the default workflow `cancelled` has no way out,
    and its `cleanup` effect removes the ticket's worktrees.
 4. **Runs**: the agent runs for this ticket (profile, node, state, start
@@ -387,7 +397,8 @@ Tabs:
    engine's refusals are shown with their reason. Until the project's
    workflow has loaded, which says whether the ticket's state is `active`,
    the actions wait with a line saying so; if it can't be loaded, the line
-   says why and only Cancel run is offered.
+   says why and only Cancel run is offered. While the ticket waits to be
+   accepted (§14.7), Restart isn't offered and a line says so.
 5. **History**: status changes, with who made them and when
    (`GET /v1/tickets/:key/history`). A time git can only bound (commits are
    batched, §5.6) reads as `≤ time`: the change was made at or before it.
@@ -517,7 +528,14 @@ own (`cron`, `timezone`, `spawn_into` from the workflow's states, `enabled`,
 `skip_if_open`), with the next run times the engine computes. **Save**
 sends it; the engine's problems (`invalid_schedule`) show under the fields.
 **Delete** asks first, and says the tickets it created stay. Unsaved edits
-behave as in the ticket dialog.
+behave as in the ticket dialog, and are asked about before another schedule
+or a new one opens.
+
+Every write names the version it is based on (§13.3). A change made
+elsewhere to a field nobody is editing is followed; one to an edited field
+is shown with both values, and Save waits for **Keep mine** or **Take
+theirs**. Opened from the palette ("Board: schedules"), without a project,
+the view asks for the project first.
 
 #### Settings view
 
@@ -542,7 +560,18 @@ Its pages, in a side list:
   override**), its **Issue sync** (§14: the linked repository, direction
   and other `[sync]` settings, the status, progress, last poll and last
   error, the waiting conflicts, **Link** with a dry run first, **Sync
-  now** and **Unlink**), and **New project**.
+  now** and **Unlink**), and **New project**. Link is offered only after a
+  dry run of exactly what the form says; it asks what the engine wants
+  confirmed, and Unlink asks first. A confirmation sends the very link that
+  was asked about, and a question goes once the form, or the linked
+  repository, is another one. Unlinked, here or elsewhere, the page drops
+  its unsaved edits of the `[sync]` settings: saving them would link the
+  project again. A sync's start, progress and end aren't
+  in the change feed, so both views ask for the status again every 3 s
+  while it links or syncs and every 30 s otherwise, also when a request
+  failed or the project isn't linked. A `sync_failed` item
+  opens the page at the section: `/projects/<slug>/settings#sync` on the
+  web, `props: {project, section: "sync"}` in the mod.
 
 Every page follows §12.5: fields validated by the engine as they are
 edited (`dry_run`), the settings that stay in files shown read-only with
@@ -665,7 +694,8 @@ large screen; the web shows the same graph to look at.
   - Home › Settings
 
   The addresses of the new pages are `/projects/<slug>/schedules` (with
-  `?id=<id>` for a schedule open in the editor, `?id=new` for a new one),
+  `?id=<id>` for a schedule open in the editor, `?id=~new` for a new one,
+  which no schedule's id can be),
   `/projects/<slug>/settings`, `/projects/<slug>/tickets/new`,
   `/projects/<slug>/chat` (the open chat, else the newest, as the board
   mod's Chat shows; with `?id=<id>` for one chat, which gives it the chat
@@ -678,14 +708,27 @@ large screen; the web shows the same graph to look at.
   page has loaded it, and stays while the page reloads. The project part
   also opens a quick switcher: a filter (Enter opens the first project
   matching what the filter says, Esc closes it) and every project, each
-  opening the same page of that project (its board, workflow or filtered
-  inbox), or its board from a ticket, draft or agent. It replaces the
-  board's project menu. On phones the breadcrumb shows its last two parts,
+  opening the same page of that project (its board, workflow, settings,
+  Schedules page, Chat or filtered inbox), or its board from a ticket, draft or
+  agent. It replaces the board's project menu. On phones the breadcrumb shows its last two parts,
   with the rest in an overflow menu (…) of plain links, and the page
   doesn't scroll sideways. So on a ticket's tab and on the Agent page,
   where the project part is in the overflow, a phone has no switcher on
   the page: the project's link in the overflow leads to its board, whose
   project part has the switcher (D92).
+- **Chat** works as the board mod's Chat (§3.1), from the board's toolbar:
+  the list beside the chat, above it on phones, and the same questions,
+  waits and refusals. The input stays in reach while the messages scroll;
+  ⌘Enter or Ctrl+Enter sends. What is typed for a chat stays when the person
+  looks at another one of the project, and leaving the project's chats with
+  it unsent asks first; text whose Send is out is unsent again only when that
+  Send fails. While another chat is open, New chat and Reopen ask:
+  go to that one, or end it first, which then goes on with the new or
+  reopened chat; when that is refused, the message also says that the open
+  chat was ended. A question is about the chat it names: when that chat ends,
+  is reopened or deleted, or another one is shown, the question is taken
+  back. An answer that comes once the person is at another chat or project
+  neither shows there nor takes them away from it.
 - **Live:** every page follows the change feed (`/v1/events/ws`) and updates
   in place. When the connection drops, a thin bar says so and the page
   reconnects with backoff. The backoff (here and on the Agent page's
@@ -698,7 +741,8 @@ large screen; the web shows the same graph to look at.
   it. The first message of
   every later connection reloads the page too. One part doesn't
   follow the feed: the Settings page's Nodes section loads on open and on
-  **Check again**, since each `GET /v1/nodes` asks herdr-core afresh for
+  **Check now**, which checks every node (`POST /v1/nodes/check`) and reads
+  the list again, since each `GET /v1/nodes` asks herdr-core afresh for
   reachability (§13.3) and the feed carries no reachability changes.
 - **Moving cards:** by dragging on large screens. On phones, the card's menu
   offers **Move to…** with only the allowed target states
@@ -718,8 +762,9 @@ large screen; the web shows the same graph to look at.
   diff and confirmations are full-screen sheets.
 - **Unsaved edits:** the Ticket, New ticket, Draft, Settings, Project
   settings, New project and Schedules pages keep edits until Save, Create or
-  Accept, as the dialog and the draft view do. Leaving the page with edits
-  (a link within the board, Back or Forward) asks on the page first, as Esc
+  Accept, as the dialog and the draft view do; so does the board's New from
+  prompt sheet with a typed prompt, until it is sent. Leaving the page with
+  edits (a link within the board, Back or Forward) asks on the page first, as Esc
   does in the dialog (§3.1); another tab of the same ticket keeps them. A
   comment typed for a review decision counts as an edit while the ticket can
   take a decision. Signing out asks too. While the page asks about Back or
@@ -1093,7 +1138,7 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
    `workflow.toml`, byte for byte, when the node has none. The global
    `config.toml`'s settings go too (agent profiles, `[review]`, limits,
    `stop_grace`, `due_warning`, `[inbox.weights]`, `[nodes.*]` …): only
-   `data_dir`, `bind`, `public_url`, `allow_public_bind`, `tls_cert`,
+   `data_dir`, `bind`, `public_url`, `web_url`, `allow_public_bind`, `tls_cert`,
    `tls_key` and `[update]` (§4.6) are the node's own. A node config with
    nothing else (as `install` writes it) is rewritten with the local
    settings and the node's own, the old file kept as
@@ -1591,10 +1636,12 @@ start-up, before it serves requests:
   runs' records and token hashes in `runtime/runs.jsonl` included). Requests
   refused with `updating` during the probation reach the previous engine when
   their clients retry. A file edited by hand during the probation keeps its
-  edit when the new engine committed it as `manual` (§5.6) and the migration
-  left that file as it was; the edits are one commit on top of the restored
-  one. Any other file changed since (one the migration rewrote, so it is in
-  the new format, or one the new engine ended before committing) goes back,
+  edit when the new engine committed it as `manual` (§5.6), the migration
+  left that file as it was and the previous engine can read it; the edits are
+  one commit on top of the restored one. Any other file changed since (one
+  the migration rewrote, so it is in the new format, one written by hand that
+  the previous engine can't read, such as a file made in the new format, or
+  one the new engine ended before committing) goes back,
   and its change is only on the branch. The rollback item, and with it `board
   engine status`, names the branch, the files carried back and the files that
   weren't. An edit made while a migration step runs can't be told from the
@@ -1678,7 +1725,8 @@ always-on machine) and how workers and this computer reach it: the same
 (the engine listens on the machine's Tailscale address, from `tailscale ip
 -4` there), or **tunnels** (the engine listens on `127.0.0.1`; every other
 machine keeps an SSH tunnel to it). `--engine`, `--reach` and `--bind` answer
-without asking.
+without asking. With tunnels it also asks whether to open the web board to
+the tailnet with `tailscale serve` (`--tailscale-serve`, below).
 - Here: it creates the global config with `bind` (a config with another
   `bind` is refused, naming both), runs `board init` and `board engine
   start`, and writes `client.toml` with the engine's URL when it isn't the
@@ -1705,6 +1753,67 @@ without asking.
   new machine's update channel (§4.6); with `--yes` it isn't asked, and is
   `off`. An install that
   fails is left to do, and the command exits with 1.
+- **`--tailscale-serve`** puts [`tailscale serve`](https://tailscale.com/kb/1312/serve)
+  in front of an engine on `127.0.0.1`, here or on another machine, so any
+  device on the tailnet opens the web board at
+  `https://<machine>.<tailnet>.ts.net`; the engine's `bind` and the workers'
+  tunnels stay as they are (`--reach` is `tunnel` when it isn't given; an
+  engine on another address, or one that serves HTTPS itself, is refused). It
+  can be added to an engine that is set up already: its address comes from its
+  own config, whatever its port on `127.0.0.1` (`localhost` is refused, naming
+  `127.0.0.1:<port>`: an engine there may listen on `::1` only, as it does on
+  macOS; a different `--bind` is refused, as are a `--reach` other than `tunnel`, and `--bin` for an engine
+  that runs), and when this computer reaches it (`client.toml` names that
+  machine, or the engine there has this computer's token), its install, this
+  computer's tunnel, the key's line in `authorized_keys` and `client.toml`
+  stay as they are. Before anything is asked or changed it refuses, and exits
+  with 1: an engine whose config has another address or HTTPS, one that
+  answers but is too old (below), one here that runs but doesn't answer at the
+  address in its config (`bind` changed since it started) or couldn't start
+  again for `web_url` (settings it would refuse, or a `client.toml` that
+  `install` or `move` pointed at another machine), one on another machine that this
+  computer is set up for but that doesn't answer, or that has to restart for
+  `web_url` but has no `~/.local/bin/board-engine-start` (§4.5; the message
+  gives the command to run on that machine instead), a machine whose answer
+  can't be read (what its login shell prints is ignored), and an engine that answers
+  but isn't the one on the machine named: with `--engine here` (the default),
+  this computer's port can be its tunnel to the engine's machine. An engine
+  is this computer's only when one here holds the data folder's lock (§5.6).
+  On any machine, its `Board-Engine-Id` (§13.2) must be the one in
+  `runtime/engine.lock` of the data folder there, which is random at each
+  start, and it must have read the `config.toml` that is there (`version` in
+  `GET /v1/settings`). The same engine must answer at the exact address
+  `tailscale serve` is given, asked on its own machine (on another one over
+  SSH with `curl`, which must be installed there). `here` is also refused, tunnel up or
+  not, when no engine runs here and `client.toml` names the machine it was
+  installed on; the message gives the command with `--engine <that machine>`. An
+  engine here that isn't running is started first. On the engine's machine it asks Tailscale for its
+  state and its name, and what it serves; then, each shown and made only with
+  a yes, it runs `tailscale serve --bg --https=443 http://127.0.0.1:<port>`,
+  adds `web_url` (§13.2) with that name to the engine's config, and restarts
+  the engine if it runs without it. It says where the web board is only once
+  the engine's settings have that `web_url` in use, and otherwise fails. The
+  port and the config are read again after each question: a port in use by
+  then is left alone, a setting changed meanwhile is kept, and the config is
+  replaced in one step, keeping its permissions and a symbolic link to it.
+  Running it again changes nothing. A `web_url` with that name and another port, set by hand, is kept, and its
+  port is the one served. It stops, changing nothing, saying why and what to
+  do, and exits with 1 (the rest of the setup goes on) when Tailscale is
+  missing, doesn't answer or isn't signed in; when HTTPS certificates are off
+  for the tailnet; when the port serves something else already, or anything
+  through Tailscale Funnel (the existing serve settings are kept); when
+  `web_url` names another machine; or when the engine is too old. `web_url` is
+  written only once the running engine's settings schema (`GET
+  /v1/settings/schema`) lists it: an engine from before it, whose schema lacks
+  it or which has none (404), would refuse its config and not start again.
+  Only a failed connection counts as an engine that isn't running. A
+  `tailscale serve` that fails, or ends without serving, sets no `web_url`;
+  when it serves and `web_url` then can't be set, the message says both. An
+  engine here that runs outside herdr-core can't be restarted by setup: the
+  restart is left to do, and the command exits with 1. It
+  never uses Tailscale Funnel, which would put the board on the public
+  internet. To turn it off: `tailscale serve --https=443 off` on the
+  engine's machine, remove `web_url` from its config and restart the engine.
 
 **`board nodes add <name> (--ssh <target> | --tunnel)`** adds a worker. The
 worker is the machine `--ssh` names (as SSH reaches it from here and from the
@@ -1916,7 +2025,8 @@ restarts it), each tunnel service made by hand that forwards one of the
 board's own ports (below), the token, whether
 the engine answers (if not: where it runs, and that the tunnel or the
 engine is the thing to look at), its version against this `board`'s, this
-computer's clock against the engine's (its `Date` header), and every node,
+computer's clock against the engine's (its `Date` header), the web board's
+outside address when the engine has one (`web_url`, §13.2; below), and every node,
 which the engine checks now for it (`POST /v1/nodes/check`, readiness
 included, not the last periodic check's): unreachable (herdr-core's reason),
 not ready (each problem), each warning (the workers' agents, their clocks,
@@ -1928,6 +2038,18 @@ line counts the nodes with problems, the App's problems (when the engine
 checks it) and the warnings of both; with `--json` it prints the findings
 and the engine's answer about the nodes. A node that is unreachable or not
 ready is a problem. It changes nothing.
+
+For `web_url` it sends a sign-in without a token to that address and to the
+engine, and compares the engine ids in the answers (`Board-Engine-Id`,
+§13.2), so nothing that answers there is sent the token. An address that
+doesn't answer is a problem when the engine runs on this computer (it holds
+the data folder's lock here), and a
+warning otherwise, since this computer may not be on the tailnet. One that
+leads to something else, to another engine or to none (502), or from which
+the engine refuses sign-ins (it hasn't restarted with `web_url` yet, or the
+proxy changes `Host`) is a problem. Each names the command that sets it up
+again, and first the `bind` to set when the engine's isn't on `127.0.0.1`
+(`localhost` isn't either), or the restart it needs to read a changed one.
 
 A tunnel service's process runs while ssh still connects (up to its 20 s
 `ConnectTimeout`, longer behind a proxy), and one that keeps failing runs for
@@ -2037,6 +2159,7 @@ permissions:           # optional: permission sets its runs ask for (§7.12)
   - { set: registries, by: human }
   - { set: mail, by: "agent:R-118", reason: "Mail the release notes" }
 external: { adapter: github, repo: aron98/herdr-project-dashboard, number: 123, url: "https://github.com/aron98/herdr-project-dashboard/issues/123" }  # set by the issue sync (§14)
+from_outside: waiting  # set by the issue sync: someone not in `[sync] people` wrote the issue; the person accepts it (§14.7)
 created: 2026-11-29T16:40:00Z
 updated: 2026-11-29T17:02:11Z
 ---
@@ -2080,6 +2203,14 @@ Rules:
 - `external` is set and removed by the issue sync (§14); the API doesn't
   change it. A hand edit is taken (it links the ticket to another issue of
   the linked repository) when it names an issue no other ticket names.
+- `from_outside` is on a ticket the issue sync makes of an issue whose body
+  an account outside `[sync] people` wrote or edited, and records whether
+  the person has accepted it (§14.7): `waiting`, then `accepted`. A ticket
+  imported before this was recorded is `unknown` (§14.7), which waits as
+  `waiting` does until the sync has read its issue. No field of a `POST` or
+  `PATCH` changes it; the ticket's state says nothing of it, and it stays
+  when the workflow changes, the project is unlinked or the issue is gone.
+  A hand edit of it is the person's word and is taken.
 - The section `## Acceptance criteria` is what the reviewer checks against
   (§8). A ticket without it is accepted, but its card shows a warning badge
   and the review runs without a checklist.
@@ -2175,7 +2306,8 @@ project, §12.2) where the values are used.
 `Project.workflow` is the project's effective workflow (§6.4).
 `Run.kind`: `implement | review | plan | chat`; a planning run records its
 `prompt` (§9.1), a chat run its `chat` and, once ended, why (`ended`:
-`person`, `idle` or `deleted`, §9.3); runs also record their `project` and,
+`person`, `idle` or `deleted`, §9.3) and, until a task that is typed in has
+reached its agent, `task_due` (§9.3); runs also record their `project` and,
 once submitted, the one-line `summary` from `board submit`, the submitted
 commit (`head`) and when it came (`submitted_at`). A run that failed before its agent got the task records why
 (`error`), which its `agent_stopped` item shows (D56). A run whose worktree
@@ -2309,6 +2441,8 @@ Update all direct dependencies to their latest minor versions…
   `runtime/engine.lock` at start-up and refuses to start if another engine
   holds it. The lock is an operating-system file lock (`flock`), so it ends
   with the process however it ends: a crashed engine leaves no stale lock.
+  The file says who took it last (process, machine, time) and that engine's
+  random id, the `Board-Engine-Id` it answers with (§13.2).
 - Writes are atomic (write to a temporary file in the same folder, flush it,
   then rename). The engine removes temporary files an interrupted write left
   behind when it starts.
@@ -2571,6 +2705,10 @@ A ticket is **ready** for an implementation run when all of these hold:
    checks this again as the run moves the ticket: a set asked for since the
    run was planned that isn't pre-approved cancels the start, and the
    ticket waits for it, so no run starts without a set its ticket asks for.
+6. It doesn't wait for the person to accept an outsider's text
+   (`from_outside`, §14.7), whatever its state is and the workflow lets
+   agents do there. This holds for every run of a ticket: a review, a
+   rework run, a restart (a 409 `not_restartable`) and a hand-off wait too.
 
 The dispatcher runs whenever something relevant changes (a ticket, a run, a
 schedule) and at least every 30 seconds.
@@ -2781,7 +2919,15 @@ sequenceDiagram
   the ticket moves to (`implementer` in the default workflow, and when the
   state names none).
 - **Failures:** if the ticket can no longer move when the run would start
-  (it changed after it was picked), the run is `cancelled`. Once it moved, a
+  (it changed after it was picked), the run is `cancelled`. So is a run
+  whose ticket leaves the state it runs for (or is deleted) while it is
+  starting, of any kind of start (a new ticket, a rework run, a restart, a
+  review run): the engine looks again after every step up to the launch of
+  the agent, so none is started, and one launched in that very moment is
+  killed. A hand-off has its own rule (§7.11). A run cancelled so is marked
+  `dropped` and doesn't count as its round's rework run (§8.3), and neither
+  does a run it was to replace (the person's restart of a stopped rework
+  run): a ticket moved back gets one. Once the ticket moved, a
   failure of the checkout, the template or `hc run` makes the run `failed`
   with the reason in its `error`; the ticket stays in its `active` state and
   the inbox shows `agent_stopped` (§7.8). So does an `omac` run whose node
@@ -2849,7 +2995,10 @@ Profiles can point to their own template (§12.3).
 | terminal exited without a submission | `failed` | `agent_stopped` |
 
 - A run whose agent stopped at its account's usage limit is handed off to
-  another account at once, without the stop grace (§7.11).
+  another account at once, without the stop grace (§7.11). For a chat run,
+  the engine looks for the limit as soon as the status says that the agent
+  rests, before the `turn` event: that rest ends the agent's turn in the
+  chat (§9.3).
 - **Chat runs (§9.3)** map differently, since a chat agent rests between
   messages and that is its normal state:
 
@@ -3180,7 +3329,8 @@ flowchart LR
   message over 4 KiB, the first or a later one, closes it with 1009
   (§13.2): clients send a long paste in pieces of up to 4 KiB.
 - On connect, the engine answers with one text message,
-  `{"type": "attached", "run", "ticket", "terminal", "history"}`, then sends the
+  `{"type": "attached", "run", "ticket", "project", "chat", "terminal",
+  "history"}` (`chat` is a chat run's `{ id, title }`, §9.3, else `null`), then sends the
   recent history (`read`, default 2,000 lines) and the live stream as binary
   messages. The stream opens before the history is read, and what it shows
   meanwhile follows the history, so no output is lost (some may come twice). The client sends keys as binary messages (or
@@ -4208,7 +4358,8 @@ and `board permissions` list the sets (§13.3, §13.4).
    its latest submission); one that fails or stops shows as `agent_stopped`
    and isn't started again by itself (D65). A review run that hasn't
    submitted when its ticket leaves the state (the person moved it) is ended
-   as `cancelled`, freeing its slot (D73).
+   as `cancelled`, freeing its slot (D73); one still starting then never
+   launches its agent (§7.6).
 2. The reviewer writes its result as JSON (schema in §5.4) and submits it with
    `board review submit <KEY> --file "$TMPDIR/review.json"`, in the
    scratch folder outside its read-only worktree (§7.12).
@@ -4311,8 +4462,9 @@ reach the forge, where the work is shared, checked and kept, and a
 person's local clone may be anywhere.
 
 A project in `pr` mode **works as `none`** when its remote isn't on a
-supported forge (§8.6), or its forge has no credentials configured (no
-`[github]` App, §12.1), and says so: `GET /v1/projects/:slug` gives
+supported forge (§8.6: GitHub, or a Bitbucket named in `[bitbucket.*]`,
+§12.1), or is on GitHub without the board's App (`[github]`, §12.1), and
+says so: `GET /v1/projects/:slug` gives
 `integration: { mode, effective, problem }` (§13.3), the board's toolbar
 and the web Settings page show the problem ("`git.example.com` isn't a
 supported forge: tickets close without a pull request", "pull requests need
@@ -4384,7 +4536,8 @@ into `base_branch`, and the engine moves it along with the ticket:
   replaced.
 - **Finding it again:** the engine keeps the ticket's pull request in
   `runtime/prs.json` (§5.1): its number and address, the commit it pushed
-  last, the heads its own branch updates produced, and the state the last
+  last, the heads its own branch updates produced, the address of each review
+  it posted (for the ticket's Review tab, §3.1), and the state the last
   poll saw. Without a record (a new data folder, an invalid file), it
   looks the pull request up by its head branch, `board/<KEY>`; a ticket
   without one opens one at its next submission. The lease doesn't depend
@@ -4428,7 +4581,8 @@ into `base_branch`, and the engine moves it along with the ticket:
   the latest reason, and it goes once the step has worked. A refused push
   (commits the board didn't push) isn't tried again before the next
   submission (above). Approving a ticket whose pull request doesn't exist yet
-  fails as below.
+  fails as below. A step on a forge that is reached from a node waits while
+  that node can't be reached, rather than failing (§8.6).
 
 #### Merging
 
@@ -4443,6 +4597,25 @@ into `base_branch`, and the engine moves it along with the ticket:
   in a repository that doesn't allow auto-merge, once the forge reports it
   mergeable, at a later poll. A pull request the engine can't find, or a
   forge that refuses the approval or the merge, is a failure (below).
+- **Only the approved submission merges.** While the ticket's latest
+  submission is still to be pushed, Approve takes a ticket whose pull request
+  is open to `merging` without asking the forge for anything: the push comes
+  first, then the approval, then the merge, which the engine makes itself at
+  a later poll. Until the pull request shows the pushed commit, a poll of it
+  merges nothing and starts no rework. A submission whose push was refused
+  can't be approved: a failure that says so. So is Approve without a record
+  of the pull request (above) when its head isn't the submitted commit. A
+  merge the engine makes at a later poll comes only once every agent review
+  and every decision of the person's is posted, and takes only a head the
+  engine pushed or that its own branch updates made. A review that can't be
+  posted doesn't hold the merge for good: the ticket's `pr_failed` item says
+  that the merge waits for it, and after five failed tries in a row (about a
+  quarter of an hour) of posting it, or of the pull request's update before
+  it, the item says that the merge no longer waits. The review stays on the
+  board. With commits someone
+  else pushed since, the ticket waits in `merging` with a `pr_blocked` item:
+  the person merges on the forge, or requests changes, so that the next run
+  takes them in.
 - **`done` means merged.** Under `pr` the ticket waits in `merging`, a
   `review` state without `notify` (so it raises no inbox item), until the
   engine sees the pull request merged; then it takes the system transition
@@ -4475,7 +4648,10 @@ into `base_branch`, and the engine moves it along with the ticket:
   `merging → human_review`, guard `pr_closed`). In any state but a
   `cancelled` one, a `pr_closed` notice is raised; it replaces the ticket's
   `human_review` item, as `integration_failed` does (§11). Approving again
-  reopens the pull request; the next submission does too.
+  reopens the pull request; the next submission does too. A pull request
+  **deleted** on the forge (Bitbucket can) counts as closed, and the item
+  says that it was deleted. It can't be reopened: Approve fails saying so,
+  and the next submission opens a new one.
 - **A done ticket reopened:** its merged work is in the base, so its next
   implementation run starts `board/<KEY>` afresh from `origin/<base_branch>`
   (§7.5), and its next submission opens a new pull request.
@@ -4659,8 +4835,12 @@ changes (§8.4), the review that follows counts as a further round.
   branch has integrated (under `pr`: auto-merge is on, or the pull request
   merged), the move follows if the ticket is still in the state it was
   moved from, even if an edit changed a guard meanwhile (the merge can't be
-  taken back); a ticket moved elsewhere meanwhile stays there, and the
-  person's answer says the branch was integrated.
+  taken back); a ticket moved elsewhere meanwhile stays there, whatever
+  moves it could make from there, and the person's answer (a 409
+  `transition_rejected`) says the branch was integrated. After a review
+  there is no one to answer: under `merge`, unless the ticket is in a
+  `done` state by then, a `pr_merged` item says that its work is in the
+  base (under `pr`, the poll that sees the merge does).
 
 ### 8.6 Forges
 
@@ -4673,8 +4853,8 @@ checks and check logs. The lifecycle (§8.5) is the same for every forge.
 | Forge | State | Where its steps run |
 |---|---|---|
 | **GitHub** (`github.com`) | Built in M6 | API calls from the engine, as the board's GitHub App; pushes from the run's node, with a token for that push only |
-| **Bitbucket** (Data Center and Server first, Cloud where it costs little) | M6.15 | On the engine when it can reach the forge; otherwise on a node with the project's required capability (M5.12), through the node runtime, with the credentials kept on that node. While that node is unreachable, the steps and polls wait, with an inbox item |
-| GitLab, Forgejo, Gitea, Azure DevOps and others | Not supported | A `pr` project there works as `none` (§8.5); `merge` and `none` work as everywhere |
+| **Bitbucket** (Data Center and Server) | Built in M6 | API calls from a node with the capabilities the project requires (§7.3), through the node runtime, with a token that stays on that node; pushes from the run's node, with its own git credentials. While no such node can be reached, steps and polls wait, with an inbox item (below) |
+| Bitbucket Cloud, GitLab, Forgejo, Gitea, Azure DevOps and others | Not supported | A `pr` project there works as `none` (§8.5); `merge` and `none` work as everywhere |
 
 **A forge without a feature** keeps the same states, and the adapter does
 this instead:
@@ -4758,6 +4938,80 @@ requests come from the App, not from the person's account.
 - Creating the App and installing it is the person's step; its setup
   guide is [`docs/github-app.md`](github-app.md): the permissions above,
   where the key goes, the installation and the repository settings.
+
+**Bitbucket Data Center** (and Server, version 8 or newer) is reached from a
+**node**, never by the engine itself: such a Bitbucket is often behind a VPN
+that only some machines are in. Bitbucket Cloud has another API and isn't
+supported.
+
+- **Which projects:** the config names each Bitbucket (`[bitbucket.<name>]`,
+  §12.1). A project is on it when its `repo` names a repository there:
+  `https://<host>/scm/<PROJECT>/<repo>.git`, or over SSH
+  `ssh://git@<host>:<port>/<PROJECT>/<repo>.git` or
+  `git@<host>:<PROJECT>/<repo>.git`. A `repo` on any other host is an
+  unsupported forge (§8.5).
+- **Which node:** a worker that has every capability the project requires
+  (`[placement] requires`, §7.3): the project's default node (§4.3) if it
+  does, else the others that do. Of several, the first that is connected
+  makes the call; when it goes away, the next try takes another. A project
+  that requires nothing is called for from its default node. The node needs
+  `curl`, and HTTPS access to Bitbucket.
+- **The token stays on the node.** `token_file` is a path on it, holding an
+  HTTP access token of the account the board acts as, with write permission
+  for the repositories; only its owner may read the file (`0600`). Every
+  node that may make the calls needs one. The engine knows the path only: it
+  runs a small script on the node (the node runtime's `exec`, §4.4), which
+  reads the file and hands the token to `curl` through a pipe, so it is in
+  no command line, no environment, and in nothing the engine receives,
+  stores or logs. An answer that contains the token is held back on the
+  node, and fails the step. A missing file, or one others can read, fails
+  the step too, with a reason that names it. An agent without a sandbox runs
+  as the node's user and can read the file, as it can the node's git
+  credentials (§7.9); an `omac` sandbox keeps it out.
+- **Pushes** go from the run's node to the project's `repo` with that node's
+  own git credentials, as its clone fetches with (§7.5), without asking for
+  any and without running the clone's hooks. The lease is the one of §8.5. A
+  push that a hook or rule on Bitbucket declines is a failure that is tried
+  again (§8.5 "Failures"), not a refusal for good. In `merge` mode,
+  `push_base` pushes as to any remote that isn't GitHub.
+
+What it does differently:
+
+| Step | On Bitbucket |
+|---|---|
+| Draft | A draft since 8.17. An older one ignores it: the pull request opens as an ordinary one, and marking it ready does nothing |
+| Agent reviews | Comments: one on the line for each finding in the diff, then one with the body. Bitbucket has no review that is posted as a whole, so each comment ends with a line that names it (`herdr-board: <KEY> review 2`, `herdr-board: <KEY> review 2, finding 1`), and a review that was cut short goes on where it stopped, posting nothing twice. The Review tab links a round to the comment with its body. Only comments by the token's account count: a copy of such a line in someone else's comment means nothing. Of several nodes, each needs a token of the same account |
+| The person's decisions | Comments by the token's account. It is the pull request's author, whom Bitbucket lets neither approve nor ask for changes, so an approval a merge check asks for is given on Bitbucket |
+| Cancel | The pull request is declined |
+| Auto-merge | Not used: the engine merges at the poll that finds nothing in the way, with the strategy `squash`, `no-ff` (for `merge`) or Bitbucket's "Rebase, fast-forward" (for `rebase`; found in the repository's settings by its flag, `rebase + merge --ff-only`), which the repository must allow. Bitbucket takes a pull request's version for a merge, not a commit; the engine reads both just before and merges only the head it knows, but a commit pushed in the moment between the two requests goes along |
+| Checks | The build statuses of the head commit. They count as required when the repository asks for a minimum number of successful builds, or a required-builds condition names them for any branch or exactly the base branch. A condition for a branch pattern or the branching model isn't matched by the engine: the ticket waits with a `pr_blocked` item, and no fix run starts |
+| Check logs | The build's description only, with its link |
+| Blocked | What Bitbucket's merge checks say, word for word, in the `pr_blocked` item |
+| Behind the base | Never reported, and there is no update of the branch: a merge check that asks for it shows as blocked |
+| Polling | A few requests for each followed pull request, at the interval of `[github] poll_interval`. One that can't be read moves nothing, and the others are read all the same |
+
+**While Bitbucket can't be reached** (no node with the capability is
+connected, it goes away in the middle of a call, or it is connected but
+`curl` gets no connection, as with its VPN down), the lifecycle **waits**
+instead of failing:
+
+- a step on a pull request is tried again every 30 seconds, without the
+  growing wait of a failed one, and goes on by itself once Bitbucket is
+  reached. The ticket shows one `pr_failed` item for the whole wait, whose
+  reason begins with "waits for" and names the node;
+- a poll that finds nobody to ask moves nothing. A ticket in the integrating
+  state (`merging`) shows the same item, since it waits for that poll; the
+  others show none. `/v1/health` lists Bitbucket after 10 minutes, as any
+  forge (§8.5);
+- **Approve** of a ticket whose pull request is open takes it to `merging` at
+  once: the decision is stored, and when Bitbucket is reached, a submission
+  that is still to be pushed, the approval and the merge follow, in that
+  order (§8.5 "Merging"). Without an open pull request there is nothing to
+  wait for, and Approve fails as on any forge (§8.5).
+
+A request whose answer got lost may have arrived. The engine takes it for
+neither done nor failed: the next try reads what is there first, and so
+finds the pull request it opened, the comments it posted, or the merge.
 
 ---
 
@@ -4936,12 +5190,25 @@ sequenceDiagram
   runtime's `send` when the agent rests (`idle` or `done`, §7.8). Messages
   that arrive while the agent works wait, `queued`, and are delivered
   together, in order, when it rests next.
+- A message is **typed in at most once** in a run. When herdr-core says it
+  wasn't typed in (the node can't be reached, the agent is blocked), it
+  stays `queued` and is tried again; while its terminal can't be reached,
+  trying again changes nothing in the chat. When no answer comes (`send` timed out,
+  or herdr-core went away meanwhile), the text may be in the terminal: it
+  counts as delivered and isn't typed again, and an engine note says that it
+  isn't known whether the message arrived, so the person looks in the
+  terminal or sends it again. The same holds for one being typed in as the
+  engine stops: if the agent does nothing about it, the note that it
+  answered nothing says so.
 - The agent answers with `board chat reply` (`POST /v1/chats/:id/replies`,
   run token), once or several times per message. Only these replies reach
   the chat: what the agent prints in its terminal doesn't. A turn that ends
   (the agent rests) with no reply since the message it was given adds a
   note from the engine to the chat that the agent answered nothing, with
-  **Go to agent** (§7.10).
+  **Go to agent** (§7.10). The rest an agent reported before a message was
+  typed in doesn't end that message's turn: only one after the agent was
+  seen at work does, or one that still lasts 30 seconds later (the agent
+  never picked the message up).
 - The views follow the change feed (`kind: "chat"`, §13.1) and read the
   messages they don't have yet (`GET /v1/chats/:id?after=<seq>`). Answers
   arrive a reply at a time, not as they are typed; while the agent works,
@@ -4979,8 +5246,16 @@ The run's terminal has the labels `board.run`, `board.project` and
 empty and `BOARD_CHAT` holds the chat's id. The task is the `chat` template
 (§12.3), delivered as the profile says (§7.6); the person's messages always
 come by `send`, so a chat's harness must take typed input, as every
-interactive agent does. The worktree is removed when the run ends (a failure
-is only logged).
+interactive agent does. A task that can't be delivered (`task = "send"`)
+fails the run, which the chat says with why. The run records that its task is
+still to be typed in (`task_due`) from before its agent starts until it is
+in: an engine that starts again and finds it so fails the run in the same
+way, instead of typing messages into an agent that doesn't know what they
+are. The worktree is removed when
+the run ends (a failure is only logged), after the engine has killed any
+agent the run still has there: one that never got its task, or that couldn't
+be killed when its start was called off. While the node can't be reached,
+the engine keeps trying both.
 
 **One chat at a time.** A project has at most one **open** chat, one that
 hasn't ended (below): its run is unfinished, or its hand-off waits for an
@@ -5007,8 +5282,24 @@ planning run does. An idle chat gives its place back when it ends.
 - the person deletes it (below).
 
 The engine then kills the agent; the run becomes `stopped` and records why
-(`ended`: `person`, `idle` or `deleted`). Its token is revoked, as for any
-ended run. A chat run raises no `agent_stopped` item, since resting is its
+(`ended`: `person`, `idle` or `deleted`). A chat ended while its run is
+still starting, without a terminal yet, starts no agent: the run is
+`cancelled`, with `ended` too. When the agent can't be killed because its
+node can't be reached, End chat is refused (503 `node_unavailable`) and the
+chat stays open; the idle timeout tries again. An open chat is known by its
+run, so all this holds **whatever happened to its files** (History, below),
+also after an engine restart:
+- With an **invalid** file, End chat ends it, and so does the idle timeout,
+  counted from when its agent came to rest, since the messages can't be read.
+  Neither writes nor deletes the file. The project's list of chats has the
+  chat while it is open, with what is wrong (`problem`), so it can be found
+  and ended. Deleting it, and everything else, is refused (409
+  `invalid_file`) and changes nothing.
+- When its files are **gone** (the person removed them), the chat is deleted:
+  the engine ends its run (`ended: deleted`) within seconds, or at once when
+  a chat of the project is opened or reopened.
+
+The ended run's token is revoked, as for any run. A chat run raises no `agent_stopped` item, since resting is its
 normal state: a resting chat run stays `working`, no stop grace applies
 and a draft doesn't make it `submitted` (§7.8). A chat run whose terminal exits
 by itself, or that can't start, is `failed` with its `error`, shown in the
@@ -5025,18 +5316,24 @@ doing (`agent`: `working`, `resting` or `blocked`, §7.8; `null` once it
 has ended), and its **messages**, each with a
 `seq` (counted within the chat), the time, `from` (`person`, `agent` or
 `engine`), the `text`, the run it was sent to or by, `queued` until a
-person's message is delivered, and for the engine's notes what they are
-about (a draft the chat submitted, the agent resting without a reply, the
-run blocked, ended, failed or handed off).
+person's message is delivered (and again when its run failed or reached a
+usage limit before the agent replied, below), and for the engine's notes what they are
+about (a draft the chat submitted, the agent resting without a reply, a
+message that may not have arrived, the run blocked, ended, failed or handed
+off).
 - Chats are kept in `runtime/chats/<project>/<id>.json` (the chat) and
   `<id>.jsonl` (its messages, one per line), written with mode `0600`, **not
   in the data folder's git**: a chat is a conversation, not the project's
   state, and what the person types into one (a pasted log, a token by
   mistake) shouldn't stay in a history that can't forget. What a chat
   produces that matters, its drafts and the tickets accepted from them, is
-  committed as any draft and ticket is (§5.6). An invalid chat file is
-  reported and never written over (§5.6); its chat can't be opened until
-  the person fixes or removes it.
+  committed as any draft and ticket is (§5.6). The person may
+  change, replace or remove these files at any time: the engine reads one
+  that changed again before it writes or deletes it. An invalid chat file is
+  reported and never written over or deleted (§5.6), nor is the other file
+  of its chat; the chat can't be opened until the person fixes the file, and
+  removing both files deletes it. Without its `.jsonl` a chat has no
+  messages.
 - An ended chat is kept for `[chat] keep` (default 30 days, §12.1) after
   its last message, then deleted. The person can delete a chat sooner
   (`DELETE /v1/chats/:id`), which ends it first if it is open. Drafts it
@@ -5055,6 +5352,16 @@ run blocked, ended, failed or handed off).
   once the agent rests: reconciliation reads the agent's status, and an
   agent already resting gets it at once, without waiting for a `turn`
   event.
+- **Unanswered messages** aren't lost with their run: when a run fails, or
+  stops at a usage limit, before the agent replied to the messages it was
+  last given, they are `queued` again, and the next run (the hand-off's, or
+  the reopened chat's) gets them typed in as requests instead of finding
+  them in its history, which it takes as data.
+- The API gives with each chat, besides its fields and runs, whether it is
+  `open`, the `seq` of its last message (`last_seq`), the `seq`s of the
+  messages that wait (`queued`), so a view that reads only new messages
+  knows when an older one was delivered, and, while its hand-off waits,
+  `handoff_wait: { until }` (`null` when no account is what it waits for).
 
 **Messages.** A person's message holds at most 8,000 characters and a reply
 at most 32,000; longer ones are refused (400 `message_too_long`). A message
@@ -5182,7 +5489,7 @@ cause is resolved:
 |---|---|---|
 | `human_review` | A ticket in a `review` state whose `on_enter` has `notify` (D32) | The ticket stays in that state, unless an `integration_failed`, `pr_closed` or `pr_blocked` item explains it |
 | `review_exhausted` | The same, when the latest review rejected and no rounds are left | The ticket stays in that state |
-| `triage` | A ticket in any other state whose `on_enter` has `notify` (D32) | The ticket stays in that state |
+| `triage` | A ticket in any other state whose `on_enter` has `notify` (D32), or that waits for the person to accept an outsider's text (`from_outside`, §14.7), in any state that isn't `done` or `cancelled` | The ticket stays in that state, or waits |
 | `agent_blocked` | A run in state `blocked`, also a planning run | The run is blocked |
 | `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it, until that hand-off is refused (`handoff_refused`, §7.12); never a chat run, whose chat shows how it ended (§9.3) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
@@ -5197,8 +5504,9 @@ workflow change moved a ticket (`state_removed`), a merge failed
 ticket was closed without human review (`auto_done`), no node could take a
 ticket's run (`agent_stopped`, §7.3), and the ticket's pull request was
 closed (`pr_closed`), can't merge (`pr_blocked`), has a step that fails
-(`pr_failed`) or was merged although the ticket can't follow it
-(`pr_merged`, §8.5), or the issue sync refused a change from GitHub (`sync_refused`),
+(`pr_failed`, also while it waits for a forge that can't be reached, §8.6)
+or was merged although the ticket can't follow it
+(`pr_merged`, §8.5; also a branch merged so under `merge`), or the issue sync refused a change from GitHub (`sync_refused`),
 fails (`sync_failed`) or lost a ticket's issue (`sync_unlinked`, §14). For
 these the engine records a **notice** in
 `runtime/inbox.json` with the ticket, the state it was in and when it was
@@ -5281,6 +5589,7 @@ allow_public_bind = false       # allow a public bind address (§13.1)
 tls_cert = ""                   # HTTPS certificate and key (§13.1); empty = plain HTTP
 tls_key = ""
 # public_url = "https://homelab.tailnet.example:7317"  # the engine's URL for agents (BOARD_URL, §7.6); default: the bind address
+# web_url = "https://homelab.tailnet.example"  # the web board's outside address, behind an HTTPS proxy such as tailscale serve (§13.2)
 default_node = "self"           # "self" = the control node itself
 max_agents = 3
 max_reviewers = 2
@@ -5343,7 +5652,12 @@ git_author = "Board Agent <agent@example.com>"  # optional: runs' git identity h
 app_id = 123456
 private_key_file = "~/.config/herdr-board/github-app.pem"  # mode 0600, on the control node only
 # person_token_file = "~/.config/herdr-board/github-person-token"  # optional: the person's decisions posted as the person (§8.5, Q7)
-poll_interval = "60s"           # how often open pull requests (§8.5) and linked repositories' issues (§14.6) are read
+poll_interval = "60s"           # how often open pull requests (§8.5, on every forge) and linked repositories' issues (§14.6) are read
+
+[bitbucket.company]             # a Bitbucket Data Center (§8.6), reached from the nodes a project requires; the name is free
+url = "https://bitbucket.example.com"  # its base URL, with the context path if it has one; https only
+# ssh_host = "git.example.com"  # optional: the host its SSH clone addresses name, when it isn't the URL's
+token_file = "~/.config/herdr-board/bitbucket-token"  # on those nodes, not here: an HTTP access token, mode 0600
 
 [inbox.weights]
 agent_blocked = 100
@@ -5447,7 +5761,7 @@ How the engine passes them depends on the sandbox:
 
 A leading `~` in `data_dir`, `tls_cert`, `tls_key` and the `[github]`
 files is the control node's home folder; in `worktree_root` and a project's
-`clone` paths (§12.2) it is
+`clone` paths (§12.2), and in a `[bitbucket.*]` `token_file`, it is
 the home folder of the node the path is on, asked of that node. Prompt
 paths can't use `~` (§12.3), and `client.toml`'s `token_file` (§12.4) is
 expanded on the client's machine.
@@ -5711,7 +6025,7 @@ the views are another way to write them (D102).
 | A project's `[sync]` (§14) other than `repo` | At the project's next sync. `people` takes effect for changes read after it; a direction changed to `export` writes the board's values over GitHub's at the next sync, and one changed to `two_way` takes the base as it stands. Adding or removing `[sync]` (by hand, or through `PATCH`) links or unlinks the project as `board sync link` and `unlink` do (§14.1), with the same checks: a `PATCH` that fails one is refused with its error, and after a hand edit that fails one the sync waits (`failing`) and imports nothing; a changed `repo` is refused (`sync_relink`), and after a hand edit of it the sync waits (`failing`, with `sync_relink`) until it is set back or `[sync]` removed. |
 | `[update]` (§4.6) | At once: the next check comes one new `interval` after the last scheduled one, or now when that has passed (the first check after a start stays a minute after it); `channel` and `source` are used from the next check on. |
 | `allow_public_bind` | At the next start of the engine. |
-| `bind`, `tls_cert`, `tls_key`, `data_dir`, `worktree_root` (they stay in files, below, so only a hand edit changes them) | At the next start of the engine, never while it runs: the engine doesn't rebind, read the certificate or key again, switch data folders or put new worktrees under another root. |
+| `bind`, `tls_cert`, `tls_key`, `web_url`, `data_dir`, `worktree_root` (they stay in files, below, so only a hand edit changes them) | At the next start of the engine, never while it runs: the engine doesn't rebind, read the certificate or key again, switch data folders or put new worktrees under another root. |
 | A project's `slug` and `key_prefix` | Never: they can't change (below). |
 
 A hand edit of `config.toml` ("Edits by hand", above) follows the same
@@ -5756,7 +6070,7 @@ why:
 | Setting | Why |
 |---|---|
 | `data_dir`, `worktree_root` | Paths the engine's data and the tickets' worktrees are under; changing one would leave them behind, and the engine doesn't move them (`board engine move` moves a whole setup, §4.5). |
-| `bind`, `tls_cert`, `tls_key` | The address and certificate the views reach the engine with: a wrong value would lock the views out of the engine they'd need to fix it. They need a restart, and the key file holds a secret. `board engine start` checks them before it starts the engine (§4.5). |
+| `bind`, `tls_cert`, `tls_key`, `web_url` | The address and certificate the views reach the engine with: a wrong value would lock the views out of the engine they'd need to fix it. They need a restart, and the key file holds a secret. `board engine start` checks them before it starts the engine (§4.5). |
 | A project's `slug` and `key_prefix` | The `slug` is the project's folder name (§5.1), and the `key_prefix` begins every ticket's key and file name; changing either would orphan the tickets and every reference to them. Set once, with the project (New project, `POST /v1/projects`). |
 | The human token, `sessions.json`, `client.toml` | Secrets, and the client's own settings on its own machine (§12.4, §13.2); never sent over the API. `board token rotate` replaces the token. |
 | Prompt template files (§12.3) | The views set a profile's `prompt` (`builtin:<name>` or a path, validated by §12.3), not the template's text. |
@@ -5816,7 +6130,9 @@ them as the person would (§14).
   set, or a file that can't be read or used, stops the engine. Plain HTTP on a non-loopback address is
   allowed only on Tailscale addresses (`100.64.0.0/10`), whose traffic
   WireGuard already encrypts. Otherwise the engine refuses to start. An SSH
-  tunnel to `127.0.0.1` is always possible.
+  tunnel to `127.0.0.1` is always possible, and so is an HTTPS proxy on the
+  engine's machine in front of it, such as `tailscale serve` (`web_url`,
+  §13.2).
 - **Change feed**, two forms with the same content:
   - `GET /v1/events?since=<cursor>` is a long poll. It returns at once if there
     are changes after `cursor`, otherwise after **20 s** with no changes. Each
@@ -5906,6 +6222,16 @@ them as the person would (§14).
   and its messages as they are typed in), attaches to nothing and acts on
   no run. A token that
   is neither the human token nor an unfinished run's is a 401.
+- **What a run is answered** passes one filter, whichever endpoint made the
+  answer, errors included, since an agent doesn't read what an account
+  outside `[sync] people` wrote on GitHub (§14.7). It takes out the comments
+  from outside (§14.4), every `sync` (a ticket's, with the values left or
+  waiting on GitHub, and a project's settings), the `sync_conflict` and
+  `sync_refused` inbox items, and the reason of a `triage` item, which names
+  the labels the board took off the issue. Of a ticket that waits for the
+  person to accept an outsider's text (`from_outside`, §14.7) it leaves the
+  body empty and the acceptance criteria out (`criteria: null`), wherever the answer has the ticket, such
+  as the open ticket a discovered one duplicates (§9.2).
 - **Web sessions:** the web board's sign-in page posts the human token to
   `POST /v1/session` (`{"token": "…"}`), which must come from the engine's
   own origin. The engine answers with a session cookie (`HttpOnly`,
@@ -5925,6 +6251,23 @@ them as the person would (§14).
   session's WebSockets and clears the cookie (and the name it had before it
   ended in the port, `board_session` or `__Host-board_session`); a session that expires has its WebSockets closed
   within a minute (close code 1008).
+- **The web board's outside address:** `web_url` (§12.1) is the HTTPS origin
+  at which a proxy on the engine's machine, such as `tailscale serve`
+  (§4.7), passes requests on to the engine. The browser then speaks HTTPS
+  while the engine sees plain HTTP. A request whose `Host` is `web_url`'s
+  counts as sent to that origin: sign-in, changing requests and WebSocket
+  upgrades are accepted from it, and the cookie is the HTTPS one (`Secure`,
+  `__Host-board_session_<port>`). The engine's own origin keeps working at
+  its own address, and every other origin is refused at both. Only `Host` is
+  read, which a page can't choose: `X-Forwarded-*`, `Forwarded` and
+  Tailscale's identity headers are ignored, so the person still signs in with
+  the human token. `web_url` is `https://<host>` or `https://<host>:<port>`;
+  anything else (plain HTTP, a path) stops the engine. It isn't `public_url`,
+  the address agents get: a worker behind a tunnel isn't on the tailnet.
+  Every answer of `POST /v1/session` carries `Board-Engine-Id`, a random id
+  the engine makes at each start, with which `board doctor` tells whether an
+  address leads to this engine (§4.7). `runtime/engine.lock` has it too, with
+  which `board setup` tells whose engine answers.
 - **Rotating the token:** `board token rotate` calls `POST /v1/token/rotate`
   (the human token as a bearer token only), so it works from any machine
   that reaches the engine. The engine writes a new human token to its token
@@ -5952,6 +6295,7 @@ them as the person would (§14).
 | `POST /v1/projects/:slug/tickets` | Create a ticket |
 | `GET /v1/tickets/:key` / `PATCH` | Read / update fields and body; the read says why its run waits for a node (`node_warning`, §7.3) |
 | `POST /v1/tickets/:key/transition` | `{ "to": "refined" }`; validated against actor and guards |
+| `POST /v1/tickets/:key/accept` | Human token only: accept the outsider's text of a ticket that waits for it, leaving the ticket where it is (§14.7) |
 | `GET /v1/tickets/:key/transitions` | Which transitions are allowed now, and why not for the others (used while dragging) |
 | `GET /v1/tickets/:key/history` | The ticket's state changes, with who made them and when (the ticket dialog's History) |
 | `POST /v1/tickets/:key/submit` | Run token: implementation finished |
@@ -6015,7 +6359,7 @@ with the author `human`:
   in use, each `{ setting, running, file }`. A missing `config.toml` reads as empty, with
   the version `null`. With a project, `GET /v1/projects/:slug` answers the
   same fields for its `project.toml` beside `project` (`sources` then also
-  name `project`); a run token reads `project` only.
+  name `project`); a run token reads `project` only, without its `[sync]`.
   `marks` is on a project's settings only: what weakens the sandbox of its
   runs, as the views show it (§7.12).
 - `PATCH /v1/settings` takes `{ patch, version, confirm?, dry_run? }`:
@@ -6147,6 +6491,11 @@ with the author `human`:
   without a node runtime it is a 503 `unavailable`. A branch that
   integrated with something to tell the person (`push_base`, §8.5) adds
   `warnings`, `[{ message }]`, to the answer; so does a decision.
+- `POST /v1/tickets/:key/accept` takes no fields, records that the person
+  accepts the ticket's text (`from_outside: accepted`, §14.7) and answers as
+  `GET /v1/tickets/:key`. A ticket that doesn't wait for it is a 409
+  `nothing_to_accept`. The person's transition and decision accept it too,
+  unless they cancel the ticket.
 - `POST /v1/tickets/:key/decision` (human token) takes `{ decision,
   comment? }` (§8.4), moves the ticket with the actor `human`, stores the
   decision (§5.4) and answers as `GET /v1/tickets/:key` with the stored
@@ -6189,12 +6538,17 @@ with the author `human`:
   changing endpoint (403 `run_token_refused`).
 - Schedules (§5.5): `GET /v1/projects/:slug/schedules` answers
   `{ schedules }` and `GET /v1/projects/:slug/schedules/:id` answers
-  `{ schedule }`, each with the file's fields, its `body` and `next_run`
-  (the next cron time, `null` while disabled). `POST
+  `{ schedule }`, each with the file's fields, its `body`, `next_run`
+  (the next cron time, `null` while disabled) and `version`, which changes
+  with the file's fields and body. `POST
   /v1/projects/:slug/schedules` takes the fields and the template's `body`
   and answers `201 { schedule }`; `PATCH /v1/projects/:slug/schedules/:id`
   takes a JSON merge patch and answers `{ schedule }`; the `id` can't
-  change. A schedule that breaks §5.5 (a field, a template that sets `key`,
+  change. `PATCH` and `DELETE` take `?version=`, the version the change is
+  based on: when the schedule has another by now, nothing is written, and
+  the answer is a 409 `schedule_conflict` with `details` `{ schedule,
+  version }`, the version it has. The views always send it; without it (the
+  CLI) the write applies to the schedule as it is. A schedule that breaks §5.5 (a field, a template that sets `key`,
   `status`, `created`, `updated`, `schedule` or `discovered_from`, a `cron`
   the engine can't parse in its time zone, a `spawn_into` that isn't a state
   of the project's workflow) is a 400 `invalid_schedule` with
@@ -6235,7 +6589,8 @@ with the author `human`:
   `retry_at` of a link that failed and will be tried again, and the
   `refused` hidden lines (duplicates, §14.6) and the `missing` issues
   (tickets whose `external` names an issue the repository doesn't list,
-  §14.6). `POST
+  §14.6); under `status = "project"` also `project_cost`, the points the
+  last poll of the project's items cost (§14.6). `POST
   /v1/projects/:slug/sync/link` takes the `[sync]` settings (all optional,
   §12.2) with `import` (`open`, `all` or `none`), `into` (a `todo` state),
   `dry_run` and `confirm`, writes `[sync]` and answers `202 { sync }` with
@@ -6248,24 +6603,33 @@ with the author `human`:
   what is missing; no `people` for a repository an organization owns a
   400 `invalid_settings`; without `confirm`, a 409
   `confirmation_required` (§12.5) naming `sync.people` (the logins whose
-  changes the board takes) and, for a public repository, `sync.repo`
-  (`confirm: true` confirms both; a dry run needs none); an `into` that isn't a `todo` state a
+  changes the board takes) and, for a public repository, `sync.repo`, with
+  the `repo` and `people` it asks about, which a view sends with the
+  confirmation (`confirm: true` confirms both; a dry run needs none); an `into` that isn't a `todo` state a
   400 `invalid_settings`. `POST /v1/projects/:slug/sync/unlink` removes
   `[sync]` and answers `{ sync }`. `POST /v1/projects/:slug/sync/now`
   takes an optional `{ export: [keys] }`, to export again tickets whose
-  issue is gone (§14.5), and answers `202 { sync }`; on a project that
+  issue is gone (§14.5), or a closed ticket that never had one, and answers `202 { sync }`; on a project that
   isn't linked it is a 409 `not_linked`. `POST /v1/tickets/:key/sync/resolve`
-  answers `{ ticket }` once the chosen value is written; a field that
-  doesn't wait is a 409 `no_conflict`, and taking GitHub's state when the
-  workflow refuses that transition a 409 `transition_refused` with its
-  reasons. `GET /v1/tickets/:key` gives a linked ticket's `sync`: `{ issue:
+  answers `{ ticket }` once the chosen value is written, and never without
+  it: when someone outside `people` changed the issue's value since, it is
+  put back and the earlier one, which the person was shown, is taken. A field that
+  doesn't wait, or GitHub's value under `export` (§14.2), is a 409
+  `no_conflict`; keeping the board's value when the person has written
+  another one on GitHub since is a 409 `conflict_changed`, and the field
+  waits with that one; taking GitHub's state when the
+  workflow refuses that transition, or another value the ticket can't have,
+  a 409 `transition_refused` with its reasons, and a GitHub that can't be
+  reached a 503 `unavailable`; the field then goes on waiting. `GET /v1/tickets/:key` gives a linked ticket's `sync`: `{ issue:
   { number, url } (null before it is exported), last_synced, conflicts: [{ field, board, github }],
   outside: [urls], github_only: [{ relation, issue }], left: [{ field,
-  github }], pending: [field], held }`: `outside` the relationships to other repositories,
+  github }], pending: [field], held, local_comments }`: `outside` the relationships to other repositories,
   `github_only` those left alone on GitHub (§14.3), `left` the values left
   on GitHub (§14.5), `pending` the relationships (`parent`, `depends_on`)
-  not yet on GitHub because the other ticket has no issue (§14.5), and `held` saying that a discovered ticket waits in
-  triage before it is exported. A `PATCH` of `external` is a 400
+  not yet on GitHub because the other ticket has no issue (§14.5), `held` saying that a discovered ticket waits in
+  triage before it is exported, and `local_comments` counting its `## Comments`
+  entries that stay on the board (§14.4). No answer to a run token has any of
+  that, or a comment from outside `people` (§13.2). A `PATCH` of `external` is a 400
   `invalid_ticket`.
 - Planning runs and drafts (§9.1): `POST /v1/projects/:slug/plan` takes
   `{ prompt }` (not blank) and answers `201 { run }`, a run that failed to
@@ -6350,7 +6714,7 @@ the cause.
   "version": "0.13.1",
   "contract": 1,
   "min_contract": 1,
-  "data_format": 2,
+  "data_format": 3,
   "update": {
     "channel": "stable",
     "can_switch": true,
@@ -6426,16 +6790,20 @@ Read responses (D45), all JSON objects:
   whether `not_before` is still ahead (`deferred`) and `due` has passed
   (`overdue`), decided by the engine in its host's time zone (D39), so the
   views don't read a date alone in their own; and its pull request's badge
-  (§3.1) as `pr: { number, url, state, checks, merge }`, or `null`.
+  (§3.1) as `pr: { number, url, state, checks, merge }`, or `null`, and its
+  issue's as `issue: { number, url, conflict }` in a linked project
+  (`conflict`: a field waits, §14.5), or `null`.
 - `/v1/projects/:slug/tickets`: `{ tickets }` in key order, front matter
   without the body. `status` and `type` take one or more values (commas or
   repeated); `q` matches words in the key, title, labels and body, ignoring
   case. An unknown `type` is a 400 `invalid_query`.
 - `/v1/tickets/:key`: `{ project, ticket, entered_at, criteria,
   dependencies, dependents, children, reviews, decisions, fixes, pr }`;
-  `reviews` are its review rounds (§5.4), `decisions` the person's decisions
+  `reviews` are its review rounds (§5.4), each with the `url` of its review
+  on the pull request once the engine posted it (§8.5), `decisions` the person's decisions
   and `fixes` the fix requests (§5.4), oldest first. `pr` is the ticket's
-  pull request as the engine last saw it (§8.5), or `null`: `{ forge, repo,
+  pull request as the engine last saw it (§8.5), or `null`: `{ forge
+  (github or bitbucket), repo,
   number, url, state (draft, ready, merged or closed), auto_merge, head,
   checks: [{ name, required, state (pending, passing or failing), url }],
   merge (mergeable, behind, conflict, draft, waiting, blocked or unknown),
@@ -6501,7 +6869,7 @@ back (a `board` of another version); `board_version` is what
 ### 13.4 CLI
 
 `board` mirrors the API: `board init`, `board project add`, `board ticket new
-| show | list | edit | move`, `board submit`, `board review submit`,
+| show | list | edit | move | accept`, `board submit`, `board review submit`,
 `board draft submit | show | accept | discard`, `board plan`,
 `board chat [list | end | rename | delete | reply]`,
 `board schedule list | show | new |
@@ -6523,7 +6891,9 @@ unknown option is refused with exit code 2 and the usage.
 `board ticket show <KEY>` prints a ticket; `--runs` adds its runs
 (`GET /v1/tickets/:key/runs`) and `--history` its state changes
 (`GET /v1/tickets/:key/history`), and with `--json` they come as `runs`
-and `history` next to the ticket's own fields. `board inbox [--project
+and `history` next to the ticket's own fields. `board ticket accept <KEY>`
+accepts an outsider's issue where it is (§14.7); `show` says when a ticket
+waits for that. `board inbox [--project
 <slug>]` lists the inbox, or one project's items (`GET
 /v1/inbox?project=`), each with its kind, ticket (else its project's draft or
 planning run, or `board-engine` for an update item, §4.6), title (else the
@@ -6554,10 +6924,10 @@ two_way|export] [--status label|project|none] [--project <url>] [--people
 [--dry-run] [--yes]` links it (`--yes` confirms the elevated settings
 linking writes, the logins in `people` and a public repository; without
 it, the CLI asks on a terminal and refuses otherwise); `board sync
-unlink <project>` and `board sync now <project> [--export <KEY>…]` unlink
+unlink <project>` and `board sync now <project> [--export <KEY,…>]` unlink
 and sync now; `board sync resolve <KEY> <field> --take board|github`
-settles a conflict. These are the only `board` commands that write
-settings (`[sync]`).
+settles a conflict. `link` and `unlink` are the only `board` commands that
+write settings (`[sync]`).
 No other `board` command writes settings: they are edited in the views or
 in the files (§12.5). A client that writes a project's settings with the bare
 merge patch (§13.3) can't confirm an elevated setting; it sends `{ patch,
@@ -6609,6 +6979,7 @@ board has a counterpart in both the web board (§3.4) and the mods (§3.1):
 | `board ticket list` | Board: filter | Board: filter |
 | `board ticket edit` | Ticket: Details (its requested permission sets for `--permission` / `--no-permission`, §7.12), Dependencies | Ticket dialog: Details (the same), Dependencies |
 | `board ticket move` | Board: drag, or the card's **Move to…** | Board: drag |
+| `board ticket accept` | Ticket: the Issue line's **Accept**; Home: the ticket's `triage` item (§14.7) | Ticket dialog: the Issue line, and Inbox: the same |
 | `board plan` | Board: New from prompt | Board: New from prompt; palette "Board: new from prompt" |
 | `board draft show` / `accept` / `discard` | Draft page | Draft view |
 | `board chat` / `board chat list` / `board chat end` / `board chat rename` / `board chat delete` | Chat page: the messages and Send, the list, End chat, Rename, Delete | Board mod: Chat, the same |
@@ -6637,6 +7008,8 @@ them as exceptions:
 |---|---|
 | `board init`, `board engine start`, `board engine install`, `board engine move` | They make, start or move the engine; the views need a running engine to talk to, and these work on machines over SSH. |
 | `board nodes setup`, `board nodes connect` | They work over SSH on a worker, or on the client's own SSH configuration; the views reach only the engine. A node's problems in the views name the command to run (§4.3). |
+| `board setup`, `board nodes add`, `board nodes check` | The guided setup (§4.7) of the machines themselves: over SSH, or on the machine the command runs on. The views' **Add node** writes only the node's settings, and **Check now** shows what a node lacks. |
+| `board engine update` | It installs a new engine in place of the one the views talk to. The inbox's `update_available` item names the command (§4.6). |
 | `board token rotate` | A web session can't rotate the token (§13.2), and a mod would have to write the client's token file. |
 | `board mods install`, `board mods uninstall` | They change the Herdr app's own files on the client's machine. |
 | `board workflow validate --file` | It checks a local file that the engine hasn't seen. |
@@ -6755,7 +7128,8 @@ least to the state. The first import of a repository's existing issues
 - **States from GitHub:** an issue closed as *completed* takes the ticket
   to the workflow's first `done` state, one closed as *not planned* to the
   first `cancelled` state; a reopened issue goes to the state its
-  `status:` label or project field names, else to the first `todo` state.
+  `status:` label or project field names, else (none, or a closed state's,
+  as the board itself had left it) to the first `todo` state.
   A changed `status:` label or project field takes the ticket to that
   state. Each is taken only when its author is in `[sync] people` (§14.5:
   the `closed`, `reopened` and label events' actors, or the project
@@ -6845,7 +7219,11 @@ least to the state. The first import of a repository's existing issues
   line with the time, the author's `@login` and a hidden
   `<!-- github-comment: <id> -->`, then the text quoted with `> `, so
   nothing in it changes the ticket's own sections or acceptance criteria.
-  A comment edited on GitHub replaces its entry's text.
+  A comment edited on GitHub replaces its entry's text. The comments an
+  issue has when it is linked come in too; the sync record lists the issue
+  until they all have, so a pass cut short doesn't lose them. An entry is
+  marked as from outside only by what GitHub says of the comment: when it
+  doesn't say who edited it, the pass fails (§14.6).
 - **Comments from outside `people`** (§14.5): a comment written by an
   account not in `[sync] people`, or edited by one (the comment's
   `userContentEdits`, as for the body, §14.5), is kept on the ticket, but
@@ -6875,7 +7253,19 @@ least to the state. The first import of a repository's existing issues
   run's), nor does rewriting it alone (the id holds it back).
 - **From the board:** an entry of the person's is posted as a comment by
   the board's App, whose first line names the person as its writer, and
-  the entry gets the hidden id. An edit of the entry updates the comment.
+  the entry gets the hidden id. An edit of the entry updates the comment,
+  unless the comment was edited on GitHub since: then each side keeps its
+  own text until one of them is changed again, and a `sync_refused` notice
+  says so.
+  The comment ends with a hidden `<!-- herdr-board-comment: <id> -->` made
+  from the entry, so one posted just before the engine stopped, or whose
+  post got no clear answer (§14.6), is found and not posted again; if the
+  person changed the entry meanwhile, that comment is updated.
+  An entry goes out with the text it has when its request is sent, and not at
+  all if it was deleted while it waited its turn. From before its post until
+  it has its comment's id, the base keeps which comment it is posted as: an
+  edit of its text or its time meanwhile, or a save of an older text without
+  the id, is of the same entry and never makes a second comment.
 - **Comments written by runs stay local**, by the rule above: agent text
   doesn't reach GitHub without the person. To publish what a run wrote,
   the person writes it in an entry of their own.
@@ -6894,8 +7284,41 @@ who wrote each (§14.4), and the project's poll cursor, in
 - **A sync of a ticket** compares, field by field, the ticket, the issue
   and the base. A field changed on one side only is written to the other;
   a field changed on both sides to the same value just moves the base.
+- **Changes made while the sync works** are neither lost nor written over,
+  but for the limit below:
+  - Right before each write, once it has waited its turn (§14.6), the
+    engine reads the issue again. When it isn't as the write was worked out
+    from, nothing is written: the ticket's sync is worked out again from
+    what the issue is now, up to five times, then at the next poll.
+  - Labels, sub-issues and blockers are added and removed one by one, never
+    sent as a whole list. A parent is taken off the issue it was read with
+    and set only while there is none, both of which GitHub refuses when
+    someone else was faster.
+  - The same holds for the ticket: a write is held back when the ticket isn't
+    as it was worked out from, and the base gets the ticket's values that were
+    sent, never those it has when the answer comes. A change the person makes
+    on the board meanwhile is the next sync's, also after a restart. A ticket
+    deleted while its issue is made has that issue closed as any deleted
+    ticket's; one whose file is back while its issue is closed, or after,
+    has it opened again.
+  - The base keeps what the engine read and wrote, never what the answer to
+    a write shows beyond that. An issue that was written, or was read in
+    the second it changed, is read again at the next poll (§14.6).
+  - **The limit:** GitHub has no conditional update for an issue's title,
+    body, state or type, for a project field or for a comment. An edit of
+    the same field that reaches GitHub between that last read and the write
+    sent right after it (one request apart) is written over. The engine
+    finds it afterwards in the issue's timeline and edit history, and a
+    `sync_refused` notice says whose it was and what it said (for a body or
+    a comment, that it is in GitHub's edit history). For a project field
+    other than `Status`, GitHub keeps no history, so there such an edit
+    can't be found. The record says up to where the history was read before
+    a write starts, so this also holds after one cut short. A label taken off and put back in that instant isn't
+    either.
 - **Labels** are a set: labels added or removed on either side are added
-  or removed on the other, so they never conflict. The prefixed labels
+  or removed on the other, so they never conflict. GitHub's labels ignore
+  case, so two spellings are one label. A ticket's blockers (`depends_on`)
+  are a set too; its `parent` is a single value. The prefixed labels
   (`type:`, `priority:`, `risk:`, `status:`, §14.3) aren't in the set: each
   prefix is compared as its field, a single value, and so can conflict.
 - **The body** is merged line by line against the base (as `git
@@ -6983,8 +7406,9 @@ who wrote each (§14.4), and the project's poll cursor, in
   state (the first `todo` state whose `on_enter` has `notify`, else the
   first `todo` state, §9.2), whoever opened them and whatever their
   `status:` label or project field says, with a `triage` item (§11). The
-  person accepts one by moving it on; until then no agent runs it. An
-  issue's other values are taken only as far as `people` set them: its
+  person accepts one by moving it on; until then no agent runs it, and
+  what an outsider wrote waits for the person's own acceptance in any state
+  (§14.7). An issue's other values are taken only as far as `people` set them: its
   issue type and its labels, the `type:`, `priority:` and `risk:` labels
   included, come from the issue only when their timeline event's actor is
   a login in `people` (or the App). From anyone else (an outsider, or an
@@ -6993,28 +7417,41 @@ who wrote each (§14.4), and the project's poll cursor, in
   removes those labels and that issue type from the new issue, which the
   `triage` item says. This applies to issues opened after the link; the
   issues already there when linking keep theirs (§14.6).
-  A matching hidden line is taken only when trusted (§14.3).
+  A matching hidden line is taken only when trusted (§14.3). An issue that
+  was opened and closed again before the engine read it isn't imported.
 - **New tickets on the board** become new issues, and the ticket gets its
   `external`, except while a ticket discovered by a run (§9.2) is in its
   triage state: **an agent's ticket doesn't become a public issue until the
-  person accepts it**, by moving it out of triage. A ticket from an
+  person accepts it**, by moving it out of triage. Nor does a ticket with an
+  outsider's text whose own issue is gone, until the person accepts it
+  (§14.7): the App would post that text as the board's. A ticket from an
   accepted draft (§9.1) is the person's. A closed ticket that has never
   been on GitHub isn't exported unless `[sync] export_closed = true`.
 - **A deleted ticket** (its file removed, §5.6): its issue is closed as
   *not planned*, with a comment that the ticket was deleted on the board.
+  The comment has a hidden id as §14.4's do, so it is made once, also when
+  closing the issue fails after it and is tried again.
 - **An issue that is gone** (deleted, transferred to another repository,
   or no longer readable): a deleted issue never shows in the lists the
   poll reads, so the engine finds out from any read or write of the issue
   that answers 404 or 410, or says the issue now lives in another
   repository (a transfer's redirect), and from a **sweep** every hour that
   reads every linked issue number of the project (100 to a GraphQL
-  request). Then the ticket stays, its `external` is removed, and
+  request). One such answer isn't enough: the issue counts as gone only when
+  GitHub's REST and GraphQL APIs both say so. While they disagree, that is a
+  failure of its ticket (§14.6), and nothing is unlinked, closed or
+  forgotten. Then the ticket stays, its `external` is removed, and
   a `sync_unlinked` notice says so. The ticket is exported again only if
-  the person asks (`board sync now --export <KEY>`).
+  the person asks (`board sync now --export <KEY>`). The same holds for a
+  ticket whose `external` the person takes off by hand. A repository that
+  can't be read, or has its issues turned off, unlinks nothing: that is a
+  failure (§14.6).
 - **A lost base** (no file, an invalid one, a link made again): equal fields
   take their value as the base; a field that differs is left on GitHub when
   the issue's value is one the first import wouldn't take (by its author, or
-  an untyped issue's type), and otherwise a conflict, shown as above. While
+  an untyped issue's type), and otherwise a conflict, shown as above; but an
+  issue's open or closed state that the board's App set last is no change of
+  GitHub's, so the ticket's is written to it. While
   `runtime/sync/<slug>.json` is invalid, the engine never writes over it and
   the project's sync waits, with a `sync_failed` notice, until the person
   fixes or removes it.
@@ -7046,32 +7483,75 @@ who wrote each (§14.4), and the project's poll cursor, in
   lists returned, less a minute: it moves only when something changed, so
   an unchanged repository's REST requests stay the same and get `304 Not
   Modified`, and a change made during a poll isn't missed; reading one
-  twice does nothing, since it matches the base. The project's items have
-  a cursor of their own, the newest field value `updatedAt` read, less a
-  minute, so an item read once isn't taken as changed (and its issue read
-  again) on every later poll.
+  twice does nothing, since it matches the base. It moves only as far as the
+  poll before also read, so each change is read by two polls, and one that a
+  list wrongly left out once is still found. The project's items need
+  no cursor: each one's field value is compared with the base's, so an
+  item is taken as changed (and its issue read) only while the two differ,
+  which also finds one taken out of the project.
 - **The board's changes** go to GitHub within 10 s of being made, a
   ticket's burst of changes (an agent's moves) as one update of its issue.
   Each write updates the base, so the poll that reads it back finds
-  nothing to do.
+  nothing to do. The issue's fields go in one request, its labels in one
+  for those added and one for each removed, with a read before each.
+- **`updated_at` has whole seconds,** so two changes in one second share
+  it. The engine takes it as seen only from a read that GitHub answered at
+  least two seconds later (by the answer's `Date`). After its own write, or
+  a read sooner than that, the base says that the issue isn't settled, and the
+  next poll reads it again whatever its `updated_at`. The timeline's events and
+  the body's edits already read are told from new ones of the same second
+  by their ids.
 - **Rate limits:** the forge's budget is shared with the pull requests and
   handled as §8.5 says. Pull request steps go first, then the sync's
-  writes, then its reads. Writes that create content (an issue, a comment)
-  are at least a second apart and stay under GitHub's secondary limits, so
-  a large first export takes a while (500 issues an hour); the sync status
-  shows its progress.
+  writes, then its reads: with less than 5 % of the budget left the sync
+  reads nothing, and with less than 2 % it writes nothing, until the reset.
+  All its writes, those of the first import and export included, are at
+  least a second apart, across every linked project, and it creates at most
+  500 issues and comments an hour, so it stays under GitHub's secondary
+  limits and a large first export takes a while; the sync status shows its
+  progress. When GitHub answers with a rate limit all the same, primary or
+  secondary, the sync waits as long as GitHub says (`waiting`, with until
+  when): that is no failure, and raises no notice.
 - **Failures:** a step that fails is tried again as §8.5's are (a minute,
   then doubling up to six hours). The first failure raises a `sync_failed`
   notice for the project with the reason; a later one replaces it, and it
   goes once the sync works. A forge that has failed for 10 minutes is
-  listed in `/v1/health`.
+  listed in `/v1/health`. What GitHub refuses of a single ticket (a title
+  it finds too long, say) is a failure that names the ticket: that ticket is
+  tried again, and the others go on syncing.
+- **No clear answer:** after a timeout, a connection that breaks, a 5xx or
+  an answer that can't be read, GitHub may have made what it was asked for.
+  The engine looks before it asks again, at the next try as after a restart:
+  for an issue by the hidden line of its ticket, for a comment by its hidden
+  id. Labels, sub-issues, blockers and the project's item are read
+  with their issue before each sync of it, so only what is missing is
+  written; adding an issue to a project it is in changes nothing. An issue
+  made whose export couldn't be finished (GitHub refuses to close it, say)
+  stays in the record as being exported until it is, and no other is made.
+- **"I don't know" is never an answer:** the sync changes, marks or makes
+  nothing because GitHub failed to say something. An answer that can't be
+  read, lacks what was asked for or is empty where it can't be is a failure
+  like a 5xx, shown and tried again. So is not knowing who the App is
+  (`GET /app`): no link, pass or export runs without it, since the App's own
+  writes would count as an outsider's, and a failed answer isn't kept.
+  A list whose gaps mean "not there, so make it" (a repository's issues, an
+  issue's comments) is checked against the newest 100 GitHub's other API
+  gives, read again once, and else fails. An organization that seems to have
+  no issue types is asked twice.
+- **An import cut short:** until a new issue's own writes are done (its
+  hidden line, what is taken off it, its relationships), the sync record
+  keeps the issue as it was read, so the next try, also after a restart,
+  finishes them and takes nothing of the issue for a change of its ticket.
 - **The first import,** when linking: the repository's issues (not pull
   requests), in number order. `--import open` (the default) takes open
   issues, `all` closed ones too (*completed* into the first `done` state,
   *not planned* into the first `cancelled` state), `none` none. Open issues
   go into the `todo` state `--into` names (default: triage, as new issues
-  do); never into another category, so no agent starts on an imported
-  ticket before the person moves it. Each issue's values are taken as a
+  do); never into another category. A workflow may let agents start from
+  that state (`refined` in the default one), so the state itself holds back
+  no run: an issue only `people` wrote may start there at once, and one an
+  outsider wrote waits in any of them until the person accepts it (§14.7).
+  Each issue's values are taken as a
   new issue's are (§14.5), so labels an outsider set aren't. An issue is
   matched to a ticket only by the ticket's `external` or the issue's
   hidden line when that is trusted, never by title; duplicates match
@@ -7118,15 +7598,48 @@ who wrote each (§14.4), and the project's poll cursor, in
   change of state; its comments and its discovered tickets in triage stay
   local (§14.4, §14.5).
 - **Text from GitHub is untrusted:** anyone can open an issue or comment
-  on a public repository. Imported issues start in triage, so an issue's
-  body reaches an agent only after the person has read and accepted it.
-  Edits of synced fields by accounts not in `people`, the body's included
+  on a public repository, so an outsider's text reaches an agent only after
+  the person has read and accepted it. A ticket made of an issue whose body
+  an account not in `people` wrote or edited (or may have: a deleted
+  account, or more edits than the engine reads, 50) is marked
+  `from_outside: waiting` (§5.2) as it is made, whichever state it goes
+  into (`--into`, §14.6). While it waits, no run of any kind starts on it
+  (§7.1), whatever transitions the workflow gives agents, and no answer to
+  a run token (§13.2), prompt or file of a run has its body or acceptance
+  criteria. Its key, title and state are shown, as a dependency's are in
+  `.board/ticket.md` (§7.5). A `triage` item (§11) asks the person,
+  whatever state it is in.
+- **Only the person accepts it,** on the board: by moving it (a transition,
+  or a decision in review) to any state but a `cancelled` one, or, when it
+  is already where they want it, with `POST /v1/tickets/:key/accept`
+  (`board ticket accept <KEY>`, §13.3). That is recorded on the ticket
+  (`from_outside: accepted`) and never worked out from its state. Nothing
+  else accepts it: a move by a run, the engine, the sync (one a login in
+  `people` made on GitHub included), an import, a take over (§7.8), a
+  workflow change (§6.4) or a hand edit of `status`, nor an edit of its
+  fields. The record stays through workflow changes, unlinking and linking
+  again, the loss of its issue, and restarts.
+- **Later edits:** an accepted ticket stays accepted. What an outsider
+  writes into its issue afterwards isn't taken but put back (§14.5), so
+  agents go on reading the text the person accepted, with the changes the
+  board and `people` made since.
+- **Tickets imported before this was recorded** wait too, whatever state
+  they are in, since nothing says who moved them there. A data folder step
+  (§4.6, to format 3) marks each ticket with an `external`, except those
+  whose issue the project's link made, `from_outside: unknown` before
+  anything else of the engine starts. The first poll reads their issues: it
+  makes each `waiting`, or takes the mark off when only `people` and the App
+  wrote the body. In a project that is no longer linked a ticket stays
+  `unknown` until the person accepts it or links again. A run already under
+  way on such a ticket goes on; its next one waits.
+- **Edits from outside:** edits of synced fields by accounts not in `people`, the body's included
   (by its `userContentEdits`) and the project field's under `status =
   "project"` (write access to the organization's project isn't enough),
   aren't taken (§14.5); a new issue keeps only the labels and type a
   login in `people` set, so an outsider can't give it a risk or priority;
   and comments from accounts not in `people` are kept on the ticket but
-  left out of `.board/ticket.md` and every prompt (§14.4). So no one else
+  left out of `.board/ticket.md`, every prompt (§14.4) and every answer to
+  a run token, as are the values left on GitHub (§13.2). So no one else
   can change what an accepted ticket asks for, its risk (which steers
   human review, §8.4) or its state, take it through a transition only
   `human` may take (accepting it, approving it), or add instructions to
@@ -7172,9 +7685,12 @@ label). No other tracker is supported (§1.2).
 | Something on the chat's node types into its terminal as if it were the person | Only a program running as the node user can reach `hc` there (a sandboxed agent can't, §7.9): the person, or an unsandboxed agent, which already voids the node's guarantees (§7.12). The chat can't tell such text from the engine's; it can at most get answers and drafts the person reads, since its token reads its project, replies in its chat and submits drafts, nothing more (§9.3) |
 | Token leaks | `0600` token file; run tokens are short-lived and revoked when the run ends; tokens are never written to tickets or logs |
 | Corrupted state | Single writer with a lock; atomic writes; git history |
-| Cross-site requests against the web board | Session cookie is `SameSite=Strict`; changing requests and WebSocket upgrades must come from the engine's own origin (§13.2) |
+| Cross-site requests against the web board | Session cookie is `SameSite=Strict`; changing requests and WebSocket upgrades must come from the engine's own origin, or from `web_url` for requests sent to it (§13.2) |
+| A proxy in front of the engine, or a client pretending to be one, claims another origin or person | Only `Host` is compared, with the one address the config names; `X-Forwarded-*` and Tailscale's identity headers are ignored, and signing in takes the human token (§13.2) |
+| The web board is opened to more people than meant through `tailscale serve` | Everyone the tailnet lets reach the machine can open the sign-in page, and nothing more without the human token; narrow it with the tailnet's access rules. `board setup` never uses Tailscale Funnel, and refuses a port that Funnel has put on the public internet (§4.7) |
 | Script injection through ticket text in the web board | Markdown is rendered without raw HTML; a strict Content-Security-Policy allows only the board's own scripts and styles. Hostile text can't stall or blank the page either: at most 100 000 characters are read as markdown and nesting stops at 16 levels, a text that fails to draw is shown as written, and a page that fails says so while the others work (§3.4) |
-| Traffic read on the network | HTTPS, or Tailscale's encryption; plain HTTP only on loopback (§13.1) |
+| Traffic read on the network | HTTPS, or Tailscale's encryption; plain HTTP only on loopback, also behind `tailscale serve` (§13.1, §13.2) |
+| The board's Bitbucket token leaks | It stays in a `0600` file on the nodes that call Bitbucket; the engine knows only the path. It reaches `curl` through a pipe, never a command line or environment, and an answer that contains it is held back on the node. An unsandboxed agent under the same OS user can read the file, as it can the node's git credentials; an `omac` sandbox keeps it out (§8.6) |
 | A sandboxed agent steals a run token | The token stays in the `board-bridge` sidecar outside the sandbox (§7.9) |
 | Someone types into an agent's terminal | Attaching needs the human token; run tokens can't attach; attach sessions are logged (§7.10) |
 | The board's GitHub App key leaks, or an agent pushes or merges | The private key stays on the control node (`0600`, never in the data folder's git, never sent to a worker); push tokens are limited to one repository and Contents, reach a worker only for the engine's own `git push`, are never put in an agent's environment or terminal, and are revoked when the push ends. Only an `omac` sandbox keeps them out of an agent's reach: an unsandboxed agent under the same OS user can read the `git push` process's environment while it runs, and so push to branches and tags no rule protects; `board doctor` warns about a base branch without such a rule (§8.6) |

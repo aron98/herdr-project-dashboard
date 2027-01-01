@@ -1,7 +1,7 @@
 name: board-bridge
 type: skill
 version: 0.12.0
-description: Lets a sandboxed agent run of the Herdr Project Dashboard reach the board engine (submit, review submit, ticket new, draft submit, ticket show, permissions request).
+description: Lets a sandboxed agent run of the Herdr Project Dashboard reach the board engine (submit, review submit, ticket new, draft submit, ticket show, permissions request; a project chat's reply and reads).
 author: herdr-project-dashboard
 
 sidecar:
@@ -16,8 +16,9 @@ sidecar:
     timeout_ms: 10000
   limits:
     max_body_bytes: 1048576
-  # The six operations run without a prompt: the run token limits them to
-  # the run's own ticket, and the sidecar refuses every other route.
+  # These run without a prompt: the run token limits them to the run's own
+  # ticket, or a chat's to its own project and chat (spec §13.2), and the
+  # sidecar refuses every other route.
   approvals:
     endpoints:
       - match: "GET /status"
@@ -33,6 +34,31 @@ sidecar:
       - match: "POST /v1/drafts"
         approval: none
       - match: "POST /v1/tickets/{key}/permissions/request"
+        approval: none
+      # A project chat's (spec §9.3).
+      - match: "POST /v1/chats/{chat}/replies"
+        approval: none
+      - match: "GET /v1/projects/{slug}"
+        approval: none
+      - match: "GET /v1/projects/{slug}/board"
+        approval: none
+      - match: "GET /v1/projects/{slug}/tickets"
+        approval: none
+      - match: "GET /v1/projects/{slug}/workflow"
+        approval: none
+      - match: "GET /v1/projects/{slug}/schedules"
+        approval: none
+      - match: "GET /v1/projects/{slug}/schedules/{schedule}"
+        approval: none
+      - match: "GET /v1/tickets/{key}/runs"
+        approval: none
+      - match: "GET /v1/tickets/{key}/history"
+        approval: none
+      - match: "GET /v1/tickets/{key}/transitions"
+        approval: none
+      - match: "GET /v1/inbox"
+        approval: none
+      - match: "GET /v1/drafts/{draft}"
         approval: none
   install_scripts:
     macos: install/install.sh

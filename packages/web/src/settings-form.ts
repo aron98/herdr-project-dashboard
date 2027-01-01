@@ -46,6 +46,7 @@ export interface FieldGroup {
 
 const GLOBAL_TITLES: Record<string, string> = {
   "": "Engine",
+  chat: "Project chat",
   review: "Review",
   inbox: "Inbox weights",
 };

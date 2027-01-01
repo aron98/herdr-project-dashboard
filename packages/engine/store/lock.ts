@@ -22,6 +22,8 @@ export interface LockHolder {
   pid: number;
   host: string;
   since: string;
+  /** {@link EngineLock.id}; missing in the record of an engine from before it. */
+  id?: string;
 }
 
 /** Thrown when another engine holds the lock. */
@@ -38,6 +40,12 @@ export class EngineLockedError extends Error {
 
 export interface EngineLock {
   readonly path: string;
+  /**
+   * Random, made each time the lock is taken, and written into the lock file.
+   * The engine sends it as `Board-Engine-Id` (§13.2), so an engine that
+   * answers somewhere can be told to be the one that holds this folder (§4.7).
+   */
+  readonly id: string;
   /** Releases the lock. Calling it again does nothing. */
   release(): void;
 }
@@ -134,10 +142,12 @@ export function acquireEngineLock(path: string, options: { libc?: Libc } = {}): 
     if (errno === EWOULDBLOCK) throw new EngineLockedError(path, readHolder(path));
     throw new EngineLockError(path, `flock failed (${errnoName(errno)})`);
   }
+  const id = crypto.randomUUID();
   const holder: LockHolder = {
     pid: process.pid,
     host: hostname(),
     since: new Date().toISOString(),
+    id,
   };
   ftruncateSync(fd, 0);
   writeSync(fd, `${JSON.stringify(holder)}\n`, 0);
@@ -145,6 +155,7 @@ export function acquireEngineLock(path: string, options: { libc?: Libc } = {}): 
   let held = true;
   return {
     path,
+    id,
     release() {
       if (!held) return;
       held = false;
@@ -185,12 +196,30 @@ export function isEngineLocked(path: string, options: { libc?: Libc } = {}): boo
 
 function readHolder(path: string): LockHolder | undefined {
   try {
-    const value = JSON.parse(readFileSync(path, "utf8")) as Partial<LockHolder>;
+    return parseLockHolder(readFileSync(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Who took the lock last, from the lock file's text; `undefined` for one that
+ * is being written right now, or isn't ours. The record stays when the engine
+ * ends, so it doesn't say that one runs.
+ */
+export function parseLockHolder(text: string): LockHolder | undefined {
+  try {
+    const value = JSON.parse(text) as Partial<LockHolder>;
     if (typeof value.pid === "number" && typeof value.host === "string") {
-      return { pid: value.pid, host: value.host, since: String(value.since ?? "") };
+      return {
+        pid: value.pid,
+        host: value.host,
+        since: String(value.since ?? ""),
+        ...(typeof value.id === "string" ? { id: value.id } : {}),
+      };
     }
   } catch {
-    // Being written right now, or not ours: say only that it is locked.
+    // Not JSON.
   }
   return undefined;
 }

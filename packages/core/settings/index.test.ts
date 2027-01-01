@@ -14,7 +14,7 @@ describe("SETTINGS", () => {
     const keys = SETTINGS.map((s) => `${s.file}:${s.setting}`);
     expect(new Set(keys).size).toBe(keys.length);
     expect(notEditable("global").sort()).toEqual(
-      ["bind", "data_dir", "tls_cert", "tls_key", "worktree_root"].sort(),
+      ["bind", "data_dir", "tls_cert", "tls_key", "web_url", "worktree_root"].sort(),
     );
     expect(notEditable("project").sort()).toEqual(["key_prefix", "slug"]);
     expect(SETTINGS.filter((s) => s.elevated).map((s) => s.setting)).toEqual([

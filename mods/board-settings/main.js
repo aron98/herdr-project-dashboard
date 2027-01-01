@@ -9,9 +9,11 @@
  *   and **Remove**), **Agent profiles** (add, edit, remove), **Accounts**
  *   (§7.11: the pool in order, each account's usage-limit mark with
  *   **Clear**, the accounts, `[pool]` and `[tiers.*]`), **Permissions**
- *   (the permission sets: add, edit, remove) and one page per
- *   project (its settings, clones and profiles, with **Override for this
- *   project** and **Remove override**).
+ *   (the permission sets: add, edit, remove), one page per
+ *   project (its settings, its issue sync (`sync-panel.js`, §14), clones
+ *   and profiles, with **Override for this
+ *   project** and **Remove override**) and **New project**
+ *   (`new-project-panel.js`).
  * - The fields come from the engine's schema (`GET /v1/settings/schema`).
  *   Each shows its value and where it comes from (built-in, global or
  *   project); an empty field takes the setting out of the file. Settings
@@ -26,7 +28,7 @@
  * - Unsaved edits are kept while the tab is open (across pages); Close asks
  *   inside the tab before dropping them.
  *
- * Props: `{ "project"?: "<slug>", "page"?: "nodes" | "profiles" | "accounts" | "permissions", "client_toml"?: "/path/client.toml" }`.
+ * Props: `{ "project"?: "<slug>", "section"?: "sync", "page"?: "nodes" | "profiles" | "accounts" | "permissions" | "new-project", "client_toml"?: "/path/client.toml" }`.
  */
 
 import { h_flex, Input, InputState, v_flex } from "gpui-base";
@@ -34,6 +36,8 @@ import { div, View } from "gpui-kit";
 import { checking, focused, notify, panes, props, readTextFile, run, theme } from "herdr";
 import { createBoardClient, startBoardClient } from "./lib/board-io.js";
 import { CONFIG_DEFAULTS, SETTINGS } from "./lib/contract.js";
+import { linkCheck } from "./lib/view-actions.js";
+import { NewProjectPanel } from "./new-project-panel.js";
 import {
   ACCOUNTS_PATH,
   accountNames,
@@ -51,6 +55,7 @@ import {
   closeAction,
   confirmText,
   createEditor,
+  dropSyncEdits,
   editField,
   editorKey,
   editText,
@@ -64,6 +69,7 @@ import {
   isLoopbackUrl,
   KEEP_CHANGING_TEXT,
   keepMine,
+  LINKED_REPO,
   localFileText,
   NODES_CHECK_PATH,
   NODES_PATH,
@@ -99,6 +105,7 @@ import {
   SOURCE_TEXT,
   setNames,
   setSetting,
+  settingKinds,
   settingLine,
   stayInFilesText,
   TAKES_EFFECT_TEXT,
@@ -107,6 +114,7 @@ import {
   toggled,
   writeBody,
 } from "./settings.js";
+import { SyncPanel } from "./sync-panel.js";
 
 /** @typedef {import("./settings.js").Page} Page */
 /** @typedef {import("./settings.js").SettingsEditor} SettingsEditor */
@@ -130,6 +138,9 @@ import {
  * @property {number} seq Bumped by each dry run, so an older answer is dropped.
  */
 
+/** The board's mod (`mods/board-view`), which a new project opens in. */
+const BOARD_MOD = "board-view";
+
 const TEXT = 13;
 const SMALL = 11.5;
 const TOOLBAR_H = 40;
@@ -143,6 +154,9 @@ const STATUS_TEXT = {
   unconfigured: "Not set up",
   stopped: "Stopped",
 };
+
+/** The project whose link form `herdr-app check` draws, beside `check`, which is linked. */
+const CHECK_LINK = "check-link";
 
 export default class SettingsViewMod extends View {
   init(_props, cx) {
@@ -212,16 +226,30 @@ export default class SettingsViewMod extends View {
     this.input.on("blur", (_e, cx) => this.commitEdit(cx));
     this.nameInput = InputState.new({ placeholder: "name (an id: a-z, 0-9, - and _)" });
     this.nameInput.on("submit", (_e, cx) => this.finishAdding(cx));
+    /** The New project page's form; kept while the tab is open, like the edits. */
+    this.newProject = new NewProjectPanel(this.client, {
+      handle: this.handle,
+      created: (slug, cx) => this.projectCreated(slug, cx),
+    });
+
+    /** The shown project's issue sync (§14); its link form is kept too. */
+    this.syncPanel = new SyncPanel(this.client, {
+      handle: this.handle,
+      unlinked: (slug, cx) => this.dropSyncEdits(slug, cx),
+    });
 
     if (checking()) {
       this.preview();
       return;
     }
+    this.syncPanel.show(this.projectShown());
     startBoardClient(this.client, cx, () => this.sync());
     // A mark ends by itself, without a change in the feed: the page follows.
     cx.timer.every(30_000, (cx) => {
       if (this.page.kind === "accounts") cx.notify();
     });
+    // A sync's start, progress and end aren't in the feed either.
+    cx.timer.every(1000, (cx) => void this.pollSync(new Date(), cx));
     // The files' text, for the line of a setting that stays in files (§12.5):
     // read again when a file's version changes. Only an engine on this
     // machine has files here; elsewhere the view names the file only.
@@ -241,20 +269,24 @@ export default class SettingsViewMod extends View {
     this.wake?.();
     this.input.release();
     this.nameInput.release();
+    this.newProject.release();
+    this.syncPanel.release();
     await this.client.stop();
   }
 
   /**
    * During `herdr-app check` there is no engine: every page is drawn from
    * sample answers, with an edit, problems, a review, a confirmation and a
-   * conflict, so the check goes through each part of the view.
+   * conflict, so the check goes through each part of the view. The pages
+   * list one setting of each kind ({@link settingKinds}); `view.test.ts`
+   * draws them with every setting.
    */
   preview() {
     const effective = {
       nodes: { self: { roles: ["control", "worker"] }, "gpu-box": { roles: ["worker"] } },
       agents: {},
     };
-    this.schema.data = { settings: /** @type {any} */ (SETTINGS) };
+    this.schema.data = { settings: settingKinds(/** @type {any} */ (SETTINGS)) };
     this.settings.data = {
       file: "~/.config/herdr-board/config.toml",
       version: "check",
@@ -310,6 +342,7 @@ export default class SettingsViewMod extends View {
       settings: { name: "Check", key_prefix: "CHK", nodes: { self: { clone: "~/src/check" } } },
       marks: ["runs unsandboxed: Check"],
     };
+    this.previewSync();
     let global = createEditor("global", this.settings.data);
     global = setSetting(global, "max_agents", 5);
     global = rebase(global, {
@@ -331,13 +364,53 @@ export default class SettingsViewMod extends View {
     };
     state.confirm = ["allow_public_bind", "permissions.registries"];
     state.reviewing = true;
-    this.editing = { key: "global", path: "stop_grace", type: "duration" };
+    this.editing = { key: "global", path: "chat.idle_timeout", type: "duration" };
     this.adding = "node";
+    this.newProject.setNodes(["self", "gpu-box"]);
+    this.newProject.problems = new Map([["slug", ["Check"]]]);
+    this.newProject.message = { text: "Check", error: true };
     this.asking = true;
     this.notice = { text: "Check", error: false };
   }
 
+  /** The issue sync of `check`, linked; its form to link is drawn too (`everyPage`). */
+  previewSync() {
+    this.syncPanel.show("check");
+    this.syncPanel.status.data = {
+      sync: {
+        linked: true,
+        settings: { repo: "example/check" },
+        state: "failing",
+        error: "Check",
+        progress: null,
+        last_poll: null,
+        next_poll: null,
+        tickets: 1,
+        conflicts: 1,
+        refused: [{ ticket: "CHK-1", issues: [1, 2], reason: "Check" }],
+      },
+    };
+    const form = this.syncPanel.form(CHECK_LINK);
+    const would = {
+      import: 1,
+      export: 1,
+      match: 0,
+      refused: [],
+      left: [],
+      github_only: [],
+      outside: [],
+    };
+    form.check = linkCheck(form.text, would);
+    form.problems = new Map([["people", ["Check"]]]);
+    this.syncPanel.form("check").message = { text: "Check", error: true };
+  }
+
   // ── Data ───────────────────────────────────────────────────────────────────
+
+  /** The project whose page is shown, if one is. */
+  projectShown() {
+    return this.page.kind === "project" ? this.page.slug : null;
+  }
 
   /** @param {Page} page */
   projectPathOf(page) {
@@ -377,6 +450,7 @@ export default class SettingsViewMod extends View {
   sync() {
     if (this.settings.data !== undefined) {
       this.editors.global = followFile(this.editors.global, "global", this.settings.data);
+      this.newProject.setNodes(Object.keys(this.settings.data.effective?.nodes ?? { self: {} }));
     }
     const page = this.page;
     if (page.kind === "project" && this.project.data?.version !== undefined) {
@@ -410,14 +484,35 @@ export default class SettingsViewMod extends View {
     this.page = page;
     this.adding = null;
     this.project.moveTo(this.projectPathOf(page));
+    this.syncPanel.show(this.projectShown());
     if (page.kind === "project") {
       cx.spawn(async (cx) => {
-        await this.project.reload();
+        await Promise.all([this.project.reload(), this.syncPanel.status.reload()]);
         this.sync();
         cx.notify();
       });
     }
     cx.notify();
+  }
+
+  /** The new project's board opens, and its settings are shown here (§3.1). */
+  projectCreated(slug, cx) {
+    this.notice = { text: `Created ${slug}`, error: false };
+    if (this.page.kind === "new-project") this.open({ kind: "project", slug }, cx);
+    if (checking()) return;
+    run("tab.new", {
+      name: `Board · ${slug}`,
+      mod: BOARD_MOD,
+      props: {
+        project: slug,
+        ...(this.configPath !== null && { client_toml: this.configPath }),
+      },
+    });
+  }
+
+  /** Whether closing the tab would lose something. */
+  unsaved() {
+    return this.dirtyKeys().length > 0 || this.newProject.dirty() || this.syncPanel.dirty();
   }
 
   /** @param {Page} page */
@@ -535,6 +630,30 @@ export default class SettingsViewMod extends View {
     this.editing = null;
     this.editors[key] = revertEditor(editor);
     delete this.files[key];
+    cx.notify();
+  }
+
+  /** Asks for the sync's status when it is time to, and follows an unlink made elsewhere. */
+  async pollSync(now, cx) {
+    const asked = await this.syncPanel.poll(now);
+    const { slug } = this.syncPanel;
+    if (slug !== null && this.syncPanel.sync()?.linked === false) this.dropSyncEdits(slug, cx);
+    if (asked) cx.notify();
+  }
+
+  /** Drops the edits of a project's `[sync]` settings: it isn't linked any more. */
+  dropSyncEdits(slug, cx) {
+    const key = editorKey({ kind: "project", slug });
+    const isSync = (path) => path?.startsWith("sync.") === true;
+    if (this.editing?.key === key && isSync(this.editing.path)) this.editing = null;
+    const state = this.fileState(key);
+    state.problems = state.problems.filter((p) => !isSync(p.field));
+    const editor = this.editors[key];
+    if (editor === undefined) return;
+    const kept = dropSyncEdits(editor);
+    if (kept === editor) return;
+    this.editors[key] = kept;
+    this.validate(key, cx);
     cx.notify();
   }
 
@@ -828,7 +947,7 @@ export default class SettingsViewMod extends View {
   // ── Closing ────────────────────────────────────────────────────────────────
 
   requestClose(cx) {
-    switch (closeAction({ dirty: this.dirtyKeys().length > 0, asking: this.asking })) {
+    switch (closeAction({ dirty: this.unsaved(), asking: this.asking })) {
       case "ask":
         this.asking = true;
         break;
@@ -847,6 +966,8 @@ export default class SettingsViewMod extends View {
       const editor = this.editors[key];
       if (editor !== undefined) this.editors[key] = revertEditor(editor);
     }
+    this.newProject.clear();
+    this.syncPanel.clear();
     this.asking = false;
     cx.notify();
     this.closeTab();
@@ -863,6 +984,7 @@ export default class SettingsViewMod extends View {
     const command = e.modifiers.platform || e.modifiers.control;
     if (e.key === "s" && command) {
       cx.stop_propagation();
+      if (this.page.kind === "new-project") return this.newProject.create(cx);
       const state = this.fileState(editorKey(this.page));
       if (state.reviewing) this.save(cx);
       else this.review(cx);
@@ -917,17 +1039,21 @@ export default class SettingsViewMod extends View {
         el.child(this.conflictPanel(t, key, /** @type {SettingsEditor} */ (editor))),
       )
       .when(state.reviewing, (el) => el.child(this.reviewPanel(t, key)))
-      .when(this.asking && this.dirtyKeys().length > 0, (el) => el.child(this.askBar(t)));
+      .when(this.asking && this.unsaved(), (el) => el.child(this.askBar(t)));
   }
 
   /** `herdr-app check` goes through every page. */
   everyPage(t) {
     return [
       ...GLOBAL_PAGES.map((p) => this.pageContent(t, /** @type {Page} */ ({ kind: p.kind }))),
+      this.pageContent(t, { kind: "new-project" }),
       this.pageContent(t, { kind: "project", slug: "check" }),
+      // Its chips are the New project page's.
+      this.syncPanel.linkForm(t, this.syncPanel.form(CHECK_LINK), ["people"]),
     ];
   }
 
+  /** Revert and Review… are for the settings files: the New project page has its own Create. */
   toolbar(t) {
     const status = this.client.state.status;
     const key = editorKey(this.page);
@@ -948,7 +1074,7 @@ export default class SettingsViewMod extends View {
           .font_semibold()
           .child(`Settings · ${pageTitle(this.page, this.projects.data)}`),
       )
-      .when(this.dirtyKeys().length > 0, (el) =>
+      .when(this.unsaved(), (el) =>
         el.child(div().text_color(t.muted).text_size(SMALL).child("• unsaved")),
       )
       .when(this.notice !== null, (el) =>
@@ -969,17 +1095,20 @@ export default class SettingsViewMod extends View {
             .child(STATUS_TEXT[status] ?? status),
         ),
       )
-      .child(
-        button(t, "revert", "Revert", (_e, cx) => this.revert(cx), {
-          disabled: !dirty || state.saving,
-        }),
-      )
-      .child(
-        button(t, "review", "Review…", (_e, cx) => this.review(cx), {
-          primary: true,
-          disabled: !dirty || state.saving,
-          tooltip: "Review the changes before saving (⌘S)",
-        }),
+      .when(this.page.kind !== "new-project", (el) =>
+        el
+          .child(
+            button(t, "revert", "Revert", (_e, cx) => this.revert(cx), {
+              disabled: !dirty || state.saving,
+            }),
+          )
+          .child(
+            button(t, "review", "Review…", (_e, cx) => this.review(cx), {
+              primary: true,
+              disabled: !dirty || state.saving,
+              tooltip: "Review the changes before saving (⌘S)",
+            }),
+          ),
       )
       .child(button(t, "close", "Close", (_e, cx) => this.requestClose(cx)));
   }
@@ -990,7 +1119,11 @@ export default class SettingsViewMod extends View {
     const item = (page, title) => {
       const on = pageKey(page) === current;
       const editor = this.editorOf(page);
-      const dirty = page.kind === "project" && editor !== undefined && isDirty(editor);
+      const dirty =
+        page.kind === "new-project"
+          ? this.newProject.dirty()
+          : page.kind === "project" &&
+            ((editor !== undefined && isDirty(editor)) || this.syncPanel.dirty(page.slug));
       return div()
         .id(`page-${pageKey(page)}`)
         .px(10)
@@ -1026,11 +1159,13 @@ export default class SettingsViewMod extends View {
             .text_color(t.dim)
             .child(this.projects.error?.message ?? "None"),
         ),
-      );
+      )
+      .child(item({ kind: "new-project" }, "New project"));
   }
 
   /** @param {Page} page */
   pageContent(t, page) {
+    if (page.kind === "new-project") return this.newProject.render(t);
     const editor = this.editorOf(page);
     if (editor === undefined) return this.placeholder(t, page);
     const key = editorKey(page);
@@ -1047,7 +1182,7 @@ export default class SettingsViewMod extends View {
       case "permissions":
         return this.permissionsPage(t, key, editor, state);
       case "project":
-        return this.projectPage(t, key, editor, state);
+        return this.projectPage(t, key, editor, state, page);
     }
   }
 
@@ -1488,7 +1623,8 @@ export default class SettingsViewMod extends View {
     return this.sets.data?.sets.find((s) => s.name === name)?.approved_by ?? [];
   }
 
-  projectPage(t, key, editor, state) {
+  /** @param {Extract<Page, { kind: "project" }>} page */
+  projectPage(t, key, editor, state, page) {
     const schema = this.schemaSettings();
     const global = this.globalSettings();
     const fields = plainFields(schema, "project");
@@ -1500,21 +1636,24 @@ export default class SettingsViewMod extends View {
       ...profiles.map((n) => `agents.${n}`),
     ];
     const below = (field) => projectBelow(field.path, field.info, global);
+    const row = (field) => this.fieldRow(t, key, editor, state, field, below(field));
+    const isSync = (field) => field.path.startsWith("sync.");
+    const syncRows = fields.filter((f) => isSync(f) && f.path !== LINKED_REPO).map(row);
+    const sync = [subheading(t, "Issue sync"), this.syncPanel.render(t, page.slug, syncRows)];
+    // Opened on its issue sync (§3.1), the page starts with it.
+    const syncFirst = page.section === "sync";
     return v_flex()
       .gap(12)
       .child(heading(t, `Project · ${editor.base.settings?.name ?? key.slice("project:".length)}`))
       .child(this.pageHeader(t, editor, state, shown))
       .children((this.project.data?.marks ?? []).map((mark) => problemLine(t, `⚠ ${mark}`)))
+      .children(syncFirst ? sync : [])
       .children(
-        sections(fields).map(([title, list]) =>
-          v_flex()
-            .gap(6)
-            .child(subheading(t, title))
-            .children(
-              list.map((field) => this.fieldRow(t, key, editor, state, field, below(field))),
-            ),
+        sections(fields.filter((field) => !isSync(field))).map(([title, list]) =>
+          v_flex().gap(6).child(subheading(t, title)).children(list.map(row)),
         ),
       )
+      .children(syncFirst ? [] : sync)
       .child(subheading(t, "Clones (per node)"))
       .children(
         nodes.flatMap((name) =>
@@ -1913,13 +2052,14 @@ export default class SettingsViewMod extends View {
 
 /** @param {Page} page @param {any} projects */
 function pageTitle(page, projects) {
+  if (page.kind === "new-project") return "New project";
   if (page.kind !== "project") return GLOBAL_PAGES.find((p) => p.kind === page.kind)?.title ?? "";
   return projects?.projects?.find((p) => p.slug === page.slug)?.name ?? page.slug;
 }
 
 /** @param {string} name */
 function isBuiltinName(name) {
-  return ["implementer", "reviewer", "planner"].includes(name);
+  return ["implementer", "reviewer", "planner", "chat"].includes(name);
 }
 
 /** A field's label: its path without the node's, profile's, account's or permission set's part. */

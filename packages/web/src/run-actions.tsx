@@ -117,18 +117,20 @@ export function RunActions({
 
 /**
  * The question before an action. The answer that changes nothing has the
- * focus, so Enter picks it, and so does Esc.
+ * focus, so Enter picks it, and so does Esc. `other` is a third answer.
  */
 export function Confirm({
   label,
   question,
   keep,
   act,
+  other,
 }: {
   label: string;
   question: { text: string; keep: string; act: string };
   keep: () => void;
   act: () => void;
+  other?: { label: string; choose: () => void } | undefined;
 }) {
   const keepButton = useRef<HTMLButtonElement>(null);
   useEffect(() => keepButton.current?.focus(), []);
@@ -144,6 +146,11 @@ export function Confirm({
       <button type="button" onClick={keep} ref={keepButton}>
         {question.keep}
       </button>
+      {other && (
+        <button type="button" onClick={other.choose}>
+          {other.label}
+        </button>
+      )}
       <button type="button" class="danger" onClick={act}>
         {question.act}
       </button>

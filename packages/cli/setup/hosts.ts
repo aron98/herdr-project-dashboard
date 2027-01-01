@@ -60,6 +60,44 @@ export class SshHost implements Host {
   }
 }
 
+const ANSWER = "board-setup-answer-begins";
+const ANSWER_END = "board-setup-answer-ends";
+
+/**
+ * Runs a script whose output is read: only what the script itself printed is
+ * returned, whatever the machine's login shell prints around it. Throws when
+ * a script that ended well has no such output, so that an answer that
+ * couldn't be read is never taken for one.
+ */
+export async function ask(
+  host: Host,
+  script: string,
+  options: RunOptions = {},
+): Promise<ExecResult> {
+  const result = await host.run(
+    `echo ${ANSWER}\n(\n${script})\ncode=$?\nprintf '\\n%s\\n' ${ANSWER_END}\nexit $code\n`,
+    options,
+  );
+  const begin = result.stdout.indexOf(`${ANSWER}\n`);
+  const from = begin + ANSWER.length + 1;
+  const to = result.stdout.lastIndexOf(`\n${ANSWER_END}`);
+  if (begin >= 0 && to >= from) return { ...result, stdout: result.stdout.slice(from, to) };
+  if (result.code !== 0) return result;
+  const look = host.local
+    ? ""
+    : `see what its login shell does with a script (echo 'echo hello' | ssh ${host.name} sh -s must print hello), then `;
+  throw new CliError(
+    `can't read what ${host.name} answered: the output of setup's script isn't in what came back; ${look}run board setup again`,
+  );
+}
+
+/** {@link ask}, for a script that must end well: what it printed. */
+export async function askText(host: Host, script: string, what: string): Promise<string> {
+  const result = await ask(host, script, { step: labelOf(what, host.name) });
+  if (result.code !== 0) throw new CliError(`${what} on ${host.name} failed: ${why(result)}`);
+  return result.stdout;
+}
+
 export function hostFor(target: string | undefined, context: CliContext): Host {
   const exec = execFor(context, spawnExec);
   return target === undefined ? new LocalHost(exec) : new SshHost(target, exec);

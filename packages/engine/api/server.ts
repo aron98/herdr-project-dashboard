@@ -9,6 +9,7 @@ import type { NextRunOf, Project, Run, Schedule, Ticket } from "@herdr-board/cor
 import { WS_MAX_MESSAGE } from "@herdr-board/core";
 import type { WebBundle } from "@herdr-board/web/bundle";
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
+import type { ChatService } from "../dispatch/chats.ts";
 import type { StartRunResult } from "../dispatch/start.ts";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
 import type { NodesService } from "../nodes/service.ts";
@@ -41,6 +42,7 @@ import {
 } from "./attach.ts";
 import { type ResolvedBind, resolveBind } from "./bind.ts";
 import { answerBridge, type BridgeExchange, bridgeExchange, bridgeRunId } from "./bridge.ts";
+import { chatRoutes } from "./chats.ts";
 import {
   checkRequestContract,
   ENGINE_CONTRACT,
@@ -76,11 +78,13 @@ import { nodesRoutes } from "./nodes.ts";
 import { permissionRoutes } from "./permissions.ts";
 import { readRoutes } from "./read.ts";
 import { type Caller, type Match, Router } from "./router.ts";
+import { type AwaitsAcceptance, acceptanceIn, answerForRun } from "./run-answer.ts";
 import { runRoutes } from "./runs.ts";
 import { scheduleRoutes } from "./schedules.ts";
 import {
   clearSessionCookies,
   HumanAuth,
+  requestUrl,
   requireOwnOrigin,
   sessionCookie,
   setSessionCookie,
@@ -99,6 +103,14 @@ export const API_PREFIX = "/v1";
 /** Web sign-in and sign-out (§13.2). */
 export const SESSION_PATH = "/v1/session";
 
+/**
+ * On every answer of `POST /v1/session`: an id the engine makes at each start,
+ * so `board doctor` can tell, without sending a token, that two addresses lead
+ * to the same engine (§4.7). It is in `runtime/engine.lock` too, so `board
+ * setup` can tell that the engine at an address is the one on a machine.
+ */
+export const ENGINE_ID_HEADER = "Board-Engine-Id";
+
 /** Replaces the human token (`board token rotate`, §13.2). */
 export const ROTATE_PATH = "/v1/token/rotate";
 
@@ -112,6 +124,8 @@ export interface ServerOptions {
   allowPublicBind?: boolean;
   /** `tls_cert` and `tls_key` (§13.1): serve HTTPS when both are set. */
   tls?: TlsPaths;
+  /** `web_url` (§13.2): the HTTPS origin a proxy in front of the engine answers at. */
+  webUrl?: string;
   /** Called with start-up warnings (a public bind). Logs to stderr by default. */
   onWarning?: (message: string) => void;
   /** The nodes and their reachability (§4.3); without it there is no `/v1/nodes`. */
@@ -136,6 +150,8 @@ export interface ServerOptions {
   /** See {@link ApiContext}. */
   dispatcher?: RunStarter;
   tracker?: SubmissionListener;
+  /** The project chats (§9.3); without it, the chat endpoints answer 503. */
+  chats?: ChatService;
   /** The board's GitHub App (§8.6); see {@link ApiContext}. */
   github?: GitHubAppService;
   /** See {@link ApiContext}. */
@@ -230,6 +246,8 @@ export interface ApiContext {
   /** Restarts runs; without it, restarts are refused (503). */
   dispatcher?: RunStarter | undefined;
   tracker?: SubmissionListener | undefined;
+  /** The project chats (§9.3); without it, their endpoints answer 503. */
+  chats?: ChatService | undefined;
   /** The board's GitHub App (§8.6): pushes, `/v1/health` and `POST /v1/forges/check`. */
   github?: GitHubAppService | undefined;
   /** The engine's version and contract range (§4.6); this build's when left out. */
@@ -267,6 +285,7 @@ export function apiRouter(context: ApiContext): Router {
   runRoutes(router, context);
   attachRoutes(router);
   draftRoutes(router, context);
+  chatRoutes(router, context);
   permissionRoutes(router, context);
   engineUpdateRoutes(router, context);
   elevationRoutes(router, context);
@@ -286,8 +305,12 @@ export function humanAuth(token: string | HumanAuth): HumanAuth {
  * directly; {@link startServer} uses it. A request carries the human token,
  * the web board's session cookie or, when `runOf` is given, a run token
  * (§13.2), which may only use the routes marked for it, for its own ticket
- * and project. A request with the cookie that changes something must come
- * from the engine's own origin. Paths outside `/v1` go to `web`, the web
+ * and project (a chat run: its project and, by `projectOfKey`, its tickets),
+ * and is answered through {@link answerForRun}, which asks `awaits` which
+ * tickets the person hasn't accepted. A request with the cookie that changes
+ * something must come from the engine's own origin: the address it was sent
+ * to, or `webUrl` (`web_url`) for a request sent to that host. Paths outside
+ * `/v1` go to `web`, the web
  * board, which needs no token (§3.4); without it they are 404. After its
  * credential, a request whose `Board-Contract` the engine doesn't serve is
  * refused before anything else (§4.6), except `GET /v1/health` and
@@ -305,13 +328,23 @@ export function createHandler(
   bridge?: BridgeExchange,
   contract: EngineContract = ENGINE_CONTRACT,
   gate: WriteGate = new WriteGate(),
+  webUrl?: URL,
+  engineId: string = crypto.randomUUID(),
+  awaits?: AwaitsAcceptance,
+  projectOfKey: (key: string) => string | undefined = () => undefined,
 ): (request: Request, keepOpen?: () => void) => Promise<Response> {
   const auth = humanAuth(humanToken);
   const own = authRoutes(auth);
   return async (request, keepOpen) => {
     let isWeb = false;
+    let byRun = false;
+    let isSignIn = false;
+    const answer = (response: Response): Response => {
+      if (isSignIn) response.headers.set(ENGINE_ID_HEADER, engineId);
+      return isWeb ? withSecurityHeaders(response) : response;
+    };
     try {
-      const url = new URL(request.url);
+      const url = requestUrl(request, webUrl);
       if (url.pathname !== API_PREFIX && !url.pathname.startsWith(`${API_PREFIX}/`)) {
         if (!web) throw notFound(`no such endpoint: ${url.pathname}`);
         isWeb = true;
@@ -319,7 +352,8 @@ export function createHandler(
       }
       // Sign-in carries the token in its body (§13.2).
       if (request.method === "POST" && url.pathname === SESSION_PATH) {
-        return await signIn(request, url, auth, contract);
+        isSignIn = true;
+        return answer(await signIn(request, url, auth, contract));
       }
       // An omac run's sidecar carries the run's one-time code in its body (§7.9, §13.2).
       const bridgeRun = bridge ? bridgeRunId(request.method, url.pathname) : undefined;
@@ -334,25 +368,27 @@ export function createHandler(
         }
       }
       const caller = authenticate(request, url, auth, runOf);
+      byRun = caller.type === "run";
       if (!isContractExempt(request.method, url.pathname)) checkRequestContract(request, contract);
-      const { handler, params, runToken } = matchRoute(own, router, request.method, url.pathname);
-      if (caller.type === "run") checkRunAccess(caller.run, runToken, params);
+      const match = matchRoute(own, router, request.method, url.pathname);
+      const { handler, params } = match;
+      if (caller.type === "run") checkRunAccess(caller.run, match, projectOfKey);
       const gated =
         isChanging(request.method) &&
         url.pathname !== SESSION_PATH &&
         !isContractExempt(request.method, url.pathname);
       const leave = gated ? gate.enter() : undefined;
       try {
-        return await handler({ request, url, params, caller, keepOpen });
+        const response = await handler({ request, url, params, caller, keepOpen });
+        return byRun ? await answerForRun(response, awaits) : response;
       } finally {
         leave?.();
       }
     } catch (error) {
       const known = storeError(error);
-      if (known) return errorResponse(known);
-      if (!(error instanceof ApiError)) onError(error, request);
-      const response = errorResponse(error);
-      return isWeb ? withSecurityHeaders(response) : response;
+      if (!known && !(error instanceof ApiError)) onError(error, request);
+      const response = answer(errorResponse(known ?? error));
+      return byRun ? answerForRun(response, awaits) : response;
     }
   };
 }
@@ -466,10 +502,25 @@ export function upgradeSession(request: Request, url: URL, auth: HumanAuth): str
   return auth.session(cookie);
 }
 
-/** Refuses a run token a route it may not use, or another ticket or project (§13.2). */
-function checkRunAccess(run: Run, allowed: boolean, params: Record<string, string>): void {
-  if (!allowed) throw forbidden("a run token can't do this", "run_token_refused");
-  if (params.key !== undefined && params.key !== run.ticket) {
+/**
+ * Refuses a run token a route it may not use, or another ticket or project
+ * (§13.2). A chat run has routes of its own, and any ticket of its project.
+ */
+function checkRunAccess(
+  run: Run,
+  { params, runToken, chatToken }: Pick<Match, "params" | "runToken" | "chatToken">,
+  projectOfKey: (key: string) => string | undefined,
+): void {
+  const isChat = run.kind === "chat";
+  if (!(isChat ? chatToken : runToken)) {
+    throw forbidden("a run token can't do this", "run_token_refused");
+  }
+  if (isChat && params.key !== undefined && projectOfKey(params.key) !== run.project) {
+    throw forbidden(`run ${run.id} may only read its own project`, "run_token_refused", {
+      run: run.id,
+    });
+  }
+  if (!isChat && params.key !== undefined && params.key !== run.ticket) {
     throw forbidden(`run ${run.id} may only act on its own ticket`, "run_token_refused", {
       run: run.id,
     });
@@ -523,6 +574,7 @@ export function startServer(options: ServerOptions): EngineServer {
   if (address.scope === "public") {
     (options.onWarning ?? logWarning)(publicBindWarning(options.bind, address));
   }
+  const webUrl = options.webUrl === undefined ? undefined : new URL(options.webUrl);
   const feed: FeedOptions = { ...DEFAULT_FEED_OPTIONS, ...options.feed };
   const auth = humanAuth(options.humanToken);
   const router = apiRouter({
@@ -538,6 +590,7 @@ export function startServer(options: ServerOptions): EngineServer {
     runtime: options.runtime,
     dispatcher: options.dispatcher,
     tracker: options.tracker,
+    chats: options.chats,
     github: options.github,
     contract: options.contract,
     pullRequests: options.pullRequests,
@@ -555,6 +608,10 @@ export function startServer(options: ServerOptions): EngineServer {
     bridgeExchange(options.store, options.now ?? (() => new Date())),
     options.contract,
     options.gate,
+    webUrl,
+    options.store.engineId,
+    acceptanceIn(options.store),
+    (key) => options.store.projectOfKey(key)?.slug,
   );
   const open = new Set<ServerWebSocket<SocketData>>();
   const sockets = webSockets(
@@ -579,7 +636,7 @@ export function startServer(options: ServerOptions): EngineServer {
     fetch: (request, server) => {
       // WebSockets authenticate with their first message, not a header, or
       // with the web board's session cookie (§13.2).
-      const url = new URL(request.url);
+      const url = requestUrl(request, webUrl);
       const isFeed = isFeedUpgrade(request, url.pathname);
       const runId = isFeed ? undefined : attachUpgrade(request, url.pathname);
       if (isFeed || runId !== undefined) {

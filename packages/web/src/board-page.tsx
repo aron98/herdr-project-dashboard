@@ -17,6 +17,7 @@ import {
   type BoardView,
   badges,
   boardView,
+  cardIssueBadge,
   collapsedKey,
   GLYPHS,
   type LaneView,
@@ -36,7 +37,17 @@ import {
   toggled,
 } from "./board.ts";
 import type { Notice } from "./inbox.ts";
-import { agentPath, homePath, projectSettingsPath, ticketPath, workflowPath } from "./routes.ts";
+import { PlanSheet } from "./plan.tsx";
+import {
+  agentPath,
+  chatPagePath,
+  homePath,
+  newTicketPagePath,
+  projectSettingsPath,
+  schedulesPagePath,
+  ticketPath,
+  workflowPath,
+} from "./routes.ts";
 
 /** How far, in px, a press moves before it is a drag (a click otherwise). */
 const DRAG_THRESHOLD = 4;
@@ -58,9 +69,13 @@ export function BoardPage({ project, revision, now, toast, onSessionEnded }: Boa
   const { board, error, missing, reload } = useBoard(project, revision, onSessionEnded);
   const phone = useMediaQuery(PHONE_QUERY);
   const [filterText, setFilterText] = useState("");
+  const [planning, setPlanning] = useState(false);
   const [collapsedLanes, setCollapsedLanes] = useCollapsedLanes(project);
   const [columnToggles, setColumnToggles] = useState<ReadonlySet<string>>(new Set());
-  useEffect(() => setColumnToggles(new Set()), [project]);
+  useEffect(() => {
+    setColumnToggles(new Set());
+    setPlanning(false);
+  }, [project]);
 
   const view = useMemo(
     () =>
@@ -115,7 +130,25 @@ export function BoardPage({ project, revision, now, toast, onSessionEnded }: Boa
         filterText={filterText}
         setFilterText={setFilterText}
         view={view}
+        plan={() => setPlanning(true)}
       />
+      {planning && (
+        <PlanSheet
+          project={project}
+          onClose={() => setPlanning(false)}
+          onStarted={(text) => {
+            setPlanning(false);
+            toast({
+              id: `plan-${project}-${Date.now()}`,
+              title: `Planning for ${project}`,
+              body: text,
+              level: "info",
+              href: homePath(project),
+            });
+          }}
+          onSessionEnded={onSessionEnded}
+        />
+      )}
       {error && (
         <p role="alert" class="problem">
           {error}
@@ -283,11 +316,14 @@ function Toolbar({
   filterText,
   setFilterText,
   view,
+  plan,
 }: {
   project: string;
   filterText: string;
   setFilterText: (text: string) => void;
   view: BoardView | null;
+  /** Opens New from prompt. */
+  plan: () => void;
 }) {
   return (
     <div class="board-toolbar">
@@ -305,6 +341,14 @@ function Toolbar({
           {view.shown} of {view.total}
         </span>
       )}
+      <a class="board-new" href={newTicketPagePath(project)}>
+        New ticket
+      </a>
+      <button type="button" onClick={plan}>
+        New from prompt
+      </button>
+      <a href={chatPagePath(project)}>Chat</a>
+      <a href={schedulesPagePath(project)}>Schedules</a>
       <a class="board-workflow" href={workflowPath(project)}>
         Workflow
       </a>
@@ -715,26 +759,36 @@ function CardFace({ card, now }: { card: Card; now: Date }) {
 }
 
 /**
- * The card's pull request badge (§3.1 Level 2): a link that opens the pull
- * request in a new tab, outside the card's own link, and that starts no drag.
+ * The card's pull request and issue badges (§3.1 Level 2): links that open
+ * them in a new tab, outside the card's own link, and that start no drag.
  */
-function PrLink({ card }: { card: Card }) {
-  const pr = prBadge(card);
-  if (pr === null) return null;
+function CardLinks({ card }: { card: Card }) {
+  const links = [
+    { id: "pr", badge: prBadge(card) },
+    { id: "issue", badge: cardIssueBadge(card) },
+  ];
+  if (links.every(({ badge }) => badge === null)) return null;
   return (
-    <span class="card-pr">
-      <a
-        class={`badge card-pr-link tone-${pr.tone}`}
-        href={pr.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        title={pr.tip}
-        draggable={false}
-        data-testid={`pr-${card.key}`}
-        onPointerDown={(event) => event.stopPropagation()}
-      >
-        {pr.text}
-      </a>
+    <span class="card-links">
+      {links.map(
+        ({ id, badge }) =>
+          badge !== null && (
+            <a
+              key={id}
+              class={`badge card-badge-link tone-${badge.tone}`}
+              href={badge.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={badge.tip}
+              aria-label={id === "issue" ? `Issue ${badge.text}` : undefined}
+              draggable={false}
+              data-testid={`${id}-${card.key}`}
+              onPointerDown={(event) => event.stopPropagation()}
+            >
+              {badge.text}
+            </a>
+          ),
+      )}
     </span>
   );
 }
@@ -782,7 +836,7 @@ function CardItem({
       <a class="card-link" href={ticketPath(card.key)} draggable={false}>
         <CardFace card={card} now={now} />
       </a>
-      <PrLink card={card} />
+      <CardLinks card={card} />
       <button
         type="button"
         class="card-menu-button"

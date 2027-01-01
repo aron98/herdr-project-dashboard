@@ -36,7 +36,7 @@ import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts"
 import { CliError, EngineClient, engineUrl, loadClientConfig } from "../client.ts";
 import type { CliContext } from "../context.ts";
 import { healthSkew, skewMessage } from "../contract.ts";
-import { clientNode, engineInstall } from "./engine-install.ts";
+import { clientNode, engineInstall, START_SCRIPT, shQuote } from "./engine-install.ts";
 import { engineMove } from "./engine-move.ts";
 import { engineUpdate } from "./engine-update.ts";
 
@@ -69,8 +69,8 @@ move    Moves the engine and its data folder from this machine to an
 update  Installs the newest engine release now; --check only says what
         the engine would do (board engine update --help).`;
 
-const DEFAULT_START_TIMEOUT_MS = 20_000;
-const DEFAULT_START_POLL_MS = 250;
+export const DEFAULT_START_TIMEOUT_MS = 20_000;
+export const DEFAULT_START_POLL_MS = 250;
 
 export async function initCommand(argv: readonly string[], context: CliContext): Promise<number> {
   const args = parseArgs(argv, { "data-dir": "path" });
@@ -144,20 +144,14 @@ async function engineTerminals(runtime: NodeRuntime): Promise<TerminalInfo[]> {
   return [...terminals].sort((a, b) => b.createdMs - a.createdMs);
 }
 
-async function engineStart(args: ParsedArgs, context: CliContext): Promise<number> {
+/** `argv` is the whole command line of an engine to start again, instead of `--bin`. */
+async function engineStart(
+  args: ParsedArgs,
+  context: CliContext,
+  argv?: string[],
+): Promise<number> {
   positionals(args, [], ENGINE_USAGE);
-  const global = await loadGlobalConfig(context.configDir);
-  // What the engine would refuse at start-up is refused here, before a
-  // terminal starts (§13.1).
-  let address: ReturnType<typeof checkServeSettings>;
-  try {
-    address = checkServeSettings(serveSettings(global, context.home));
-  } catch (error) {
-    throw new CliError(
-      `the engine would refuse to start: ${error instanceof Error ? error.message : error}`,
-    );
-  }
-  await refuseAfterMove(context, global, address.hostname);
+  const { global, address } = await checkStart(context);
   const runtime = runtimeFor(context, Topology.fromConfig(global));
   const dataDir = expandHome(global.data_dir ?? CONFIG_DEFAULTS.data_dir, context.home);
   const running = (await engineTerminals(runtime).catch(runtimeError)).find(
@@ -191,7 +185,7 @@ async function engineStart(args: ParsedArgs, context: CliContext): Promise<numbe
         ? resolve(context.cwd, expandHome(given, context.home))
         : given;
   const terminal = await runtime
-    .start("self", [bin], {
+    .start("self", argv ?? [bin], {
       name: ENGINE_TERMINAL_NAME,
       labels: { [ENGINE_LABEL]: "1" },
       cwd: context.home,
@@ -218,6 +212,84 @@ async function engineStart(args: ParsedArgs, context: CliContext): Promise<numbe
     ],
   );
   return 0;
+}
+
+/**
+ * What stands in the way of a start of the engine here, found before a
+ * terminal starts or ends: settings it would refuse at start-up (§13.1), and
+ * a `client.toml` that says the engine runs on another machine.
+ */
+export async function checkStart(context: CliContext): Promise<{
+  global: Awaited<ReturnType<typeof loadGlobalConfig>>;
+  address: ReturnType<typeof checkServeSettings>;
+}> {
+  const global = await loadGlobalConfig(context.configDir);
+  let address: ReturnType<typeof checkServeSettings>;
+  try {
+    address = checkServeSettings(serveSettings(global, context.home));
+  } catch (error) {
+    throw new CliError(
+      `the engine would refuse to start: ${error instanceof Error ? error.message : error}`,
+    );
+  }
+  await refuseAfterMove(context, global, address.hostname);
+  return { global, address };
+}
+
+/** The engine's live terminals here; none when it runs outside herdr-core. */
+async function liveEngineTerminals(context: CliContext): Promise<TerminalInfo[]> {
+  const global = await loadGlobalConfig(context.configDir);
+  const runtime = runtimeFor(context, Topology.fromConfig(global));
+  return (await engineTerminals(runtime)).filter((t) => t.state === "live");
+}
+
+/**
+ * How a person restarts the engine that runs here, with the command line it
+ * has now; `undefined` when no terminal here is seen to run it, so
+ * {@link restartEngineHere} can't restart it either.
+ */
+export async function restartByHand(context: CliContext): Promise<string | undefined> {
+  const live = await liveEngineTerminals(context).catch(() => []);
+  if (live.length === 0) return undefined;
+  const [program = ENGINE_TERMINAL_NAME] = live[0]?.argv ?? [];
+  // The start script's command line begins with `env`, and it restarts by itself.
+  if (program === "env") return `sh ~/${START_SCRIPT}`;
+  const bin = /^[\w./-]+$/.test(program) ? program : shQuote(program);
+  return `hc kill board-engine, then board engine start${program === ENGINE_TERMINAL_NAME ? "" : ` --bin ${bin}`}`;
+}
+
+/**
+ * Restarts the engine on this machine, for a setting it reads at its start:
+ * hangs its terminal up, waits until it has let go of the data folder (it
+ * commits what is pending first), and starts the same command line again (the
+ * start script's sets a variable with `env` first). Agent runs are other
+ * terminals and go on. An engine that couldn't start again is left running.
+ */
+export async function restartEngineHere(context: CliContext): Promise<void> {
+  const { global } = await checkStart(context);
+  const runtime = runtimeFor(context, Topology.fromConfig(global));
+  const live = await liveEngineTerminals(context).catch(runtimeError);
+  if (live.length === 0) {
+    throw new CliError(
+      "the engine doesn't run in a terminal board engine start made; restart it the way it was started",
+    );
+  }
+  for (const terminal of live) {
+    await runtime.kill(terminal.address).catch(runtimeError);
+    await runtime.remove(terminal.address).catch(() => {});
+  }
+  const until = Date.now() + (context.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS);
+  while (holdsDataFolder(dataDirOf(global, context))) {
+    if (Date.now() >= until) throw new CliError("the engine was told to stop, but still runs");
+    await Bun.sleep(context.startPollMs ?? DEFAULT_START_POLL_MS);
+  }
+  const argv = live[0]?.argv ?? [];
+  try {
+    await engineStart(parseArgs([], { bin: "path" }), context, argv.length > 0 ? argv : undefined);
+  } catch (error) {
+    if (!(error instanceof CliError)) throw error;
+    throw new CliError(`the engine was stopped, and didn't start again: ${error.message}`);
+  }
 }
 
 /**
@@ -256,6 +328,15 @@ function dataDirOf(
   context: CliContext,
 ): string {
   return expandHome(global.data_dir ?? CONFIG_DEFAULTS.data_dir, context.home);
+}
+
+/**
+ * Whether an engine runs on this machine: one holds the lock of the data
+ * folder its config names. An engine that only answers here, through a tunnel,
+ * doesn't.
+ */
+export async function engineRunsHere(context: CliContext): Promise<boolean> {
+  return lockedHere(dataDirOf(await loadGlobalConfig(context.configDir), context));
 }
 
 /** Whether an engine on this machine certainly holds the data folder's lock; a lock that can't be tried doesn't count. */

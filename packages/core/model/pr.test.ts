@@ -104,6 +104,11 @@ describe("what the views show of a pull request (§3.1, §13.3)", () => {
     });
   });
 
+  test("names the forge it is on (§8.6)", () => {
+    const pr = ticketPr({ ...RECORD, forge: "bitbucket", repo: "DASH/dash" }, MERGING, null);
+    expect(pr).toMatchObject({ forge: "bitbucket", repo: "DASH/dash" });
+  });
+
   test("blocked for pending checks, or for something the board can't do", () => {
     const pending = ticketPr(
       {

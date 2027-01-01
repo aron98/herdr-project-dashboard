@@ -24,6 +24,7 @@ import {
   ID_PATTERN,
   type InboxFile,
   type InboxNotice,
+  type InboxTicketSync,
   isRunInProgress,
   loadWorkflow,
   type NodeUse,
@@ -58,6 +59,7 @@ import { Topology } from "../nodes/topology.ts";
 import { AccountMarks } from "./accounts.ts";
 import { isTempFile, removeTempFiles, writeFileAtomic } from "./atomic.ts";
 import { ChangeLog } from "./changes.ts";
+import { Chats } from "./chats.ts";
 import { type Author, History } from "./commits.ts";
 import { Grants } from "./grants.ts";
 import { enteredTimes, type StatusChange, statusHistory } from "./history.ts";
@@ -255,6 +257,21 @@ export class Store {
   /** Every change made through the store (§13.1), for the change feed. */
   readonly changes = new ChangeLog();
   /**
+   * Told of each ticket written, by the engine or by hand (`manual`), with
+   * the ticket before, in the write's turn of the queue: the change feed
+   * doesn't say who wrote it, and the issue sync must know (§14.4).
+   */
+  onTicketWritten:
+    | ((write: {
+        project: string;
+        previous: Ticket | undefined;
+        ticket: Ticket;
+        author: Author;
+      }) => void)
+    | undefined;
+  /** What the issue sync says of a linked ticket, for its inbox items (§14.5). */
+  ticketSync: ((project: string, key: string) => InboxTicketSync | undefined) | undefined;
+  /**
    * Each ticket's pull request as the engine last saw it (`runtime/prs.json`,
    * §8.5). Replaced by the file's records as the store opens.
    */
@@ -269,6 +286,8 @@ export class Store {
    * (`runtime/grants.json`, §7.12). A change of a ticket settles its grant.
    */
   grants!: Grants;
+  /** The projects' chats (`runtime/chats/`, §9.3). */
+  chats!: Chats;
   private watcher: FolderWatcher | undefined;
   /** Watches `runtime/` for a hand fix of an invalid `inbox.json`. */
   private runtimeWatcher: FolderWatcher | undefined;
@@ -428,6 +447,9 @@ export class Store {
       store.grants = await Grants.load(folder.grants, (project, key) =>
         opened.changes.record({ kind: "ticket", project, key }),
       );
+      store.chats = await Chats.load(folder.chats, (project, id) =>
+        opened.changes.record({ kind: "chat", project, id }),
+      );
       store.changes.onRecord = (change) => {
         if (change.kind === "ticket") opened.settleGrant(change.project, change.key);
         else if (change.kind === "project") opened.settleGrants(change.project);
@@ -470,6 +492,7 @@ export class Store {
       await this.watcher?.close();
       await this.runtimeWatcher?.close();
       await this.grants?.written();
+      await this.chats?.written();
       await this.history.close();
     } finally {
       this.lock.release();
@@ -478,6 +501,11 @@ export class Store {
 
   get dataDir(): string {
     return this.folder.root;
+  }
+
+  /** This engine's id: random at each start, and in `runtime/engine.lock`. */
+  get engineId(): string {
+    return this.lock.id;
   }
 
   /**
@@ -688,6 +716,9 @@ export class Store {
     }
     const grants = this.grants?.problem();
     if (grants !== undefined) all.push({ path: this.rel(this.folder.grants), message: grants });
+    for (const { path, message } of this.chats?.problems() ?? []) {
+      all.push({ path: `${this.rel(this.folder.chats)}/${path}`, message });
+    }
     if (this.enteredError !== undefined) {
       all.push({
         path: this.rel(this.folder.entered),
@@ -967,7 +998,7 @@ export class Store {
    * appending one line. `token` grants a run token to an unfinished run; a
    * run that has ended loses its token (§13.2). An omac run gets a one-time
    * bridge code instead, from {@link grantBridgeCode}. Records a change of
-   * the run's ticket for the change feed, since its card shows the run.
+   * the run's ticket, or its chat (§9.3), for the change feed: they show the run.
    */
   async writeRun(run: Run, options: { token?: string } = {}): Promise<Run> {
     this.check();
@@ -1088,6 +1119,7 @@ export class Store {
     })}\n`;
     await appendFile(this.folder.runs, line, { mode: RUNS_FILE_MODE });
     const index = this.runList.findIndex((r) => r.id === run.id);
+    const before = this.runList[index]?.state;
     if (index === -1) this.runList.push(run);
     else this.runList[index] = run;
     const previous = this.runTokens.get(run.id);
@@ -1098,6 +1130,12 @@ export class Store {
     if (kept !== undefined) this.grantHash(run.id, kept);
     if (run.ticket !== null) {
       this.changes.record({ kind: "ticket", project: run.project, key: run.ticket });
+    } else if (run.chat !== undefined) {
+      this.changes.record({ kind: "chat", project: run.project, id: run.chat });
+      // Its `agent_blocked` item comes or goes (§11).
+      if ((before === "blocked") !== (run.state === "blocked")) {
+        this.changes.record({ kind: "inbox" });
+      }
     }
   }
 
@@ -1162,6 +1200,7 @@ export class Store {
    * exists but can't be loaded isn't deleted.
    */
   async isDeleted(notice: Pick<InboxNotice, "project" | "ticket">): Promise<boolean> {
+    if (notice.ticket === null) return false;
     try {
       await access(this.folder.ticket(notice.project, notice.ticket));
       return false;
@@ -1747,9 +1786,15 @@ export class Store {
   /**
    * Deletes a schedule's file, even one that is invalid on disk. Tickets it
    * created stay. Throws {@link UnknownScheduleError} if there is neither a
-   * loaded schedule nor a file.
+   * loaded schedule nor a file. `check` gets the loaded schedule and may
+   * throw to refuse.
    */
-  async deleteSchedule(slug: string, id: string, author: Author): Promise<void> {
+  async deleteSchedule(
+    slug: string,
+    id: string,
+    author: Author,
+    check?: (current: Schedule) => void,
+  ): Promise<void> {
     this.check();
     this.get(slug);
     checkScheduleId(id);
@@ -1760,6 +1805,8 @@ export class Store {
       if (!project.schedules.has(id) && !(await exists(path))) {
         throw new UnknownScheduleError(slug, id);
       }
+      const current = project.schedules.get(id);
+      if (current) check?.(current);
       await rm(path, { force: true });
       this.known.delete(path);
       this.found.delete(this.rel(path));
@@ -1948,6 +1995,7 @@ export class Store {
       await this.recordEntry(slug, ticket.key, { status: ticket.status, at: ticket.updated });
     }
     await this.observeKey(project, ticket.key, author);
+    this.onTicketWritten?.({ project: slug, previous: previousTicket, ticket, author });
     this.changes.record({ kind: "ticket", project: slug, key: ticket.key });
   }
 
@@ -2335,8 +2383,15 @@ export class Store {
           entered?.delete(key);
           await this.recordEntry(slug, key, undefined);
         }
+        const previous = project.tickets.get(key);
         project.tickets.set(key, loaded.value);
         await this.observeKey(project, key, "manual");
+        this.onTicketWritten?.({
+          project: slug,
+          previous,
+          ticket: loaded.value,
+          author: "manual",
+        });
       } else {
         // The last valid version stays, shown with an error badge.
         this.report(path, loaded.issues);

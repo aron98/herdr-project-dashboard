@@ -5,6 +5,8 @@
  * Below it, the same workflow as lists, which read better on a phone. The
  * workflow is edited only in the Herdr app.
  */
+import type { Health } from "@herdr-board/core";
+import { workflowFileProblems } from "@herdr-board/core/workflow-graph";
 import { Fragment } from "preact";
 import { useResource } from "./resource.ts";
 import { homePath } from "./routes.ts";
@@ -30,7 +32,9 @@ export interface WorkflowPageProps {
 export function WorkflowPage({ project, revision, onSessionEnded }: WorkflowPageProps) {
   const path = `/v1/projects/${encodeURIComponent(project)}/workflow`;
   const { data, error, reload } = useResource<WorkflowAnswer>(path, revision, onSessionEnded);
-  if (error?.status === 404) {
+  const health = useResource<Health>("/v1/health", revision, onSessionEnded);
+  const problems = workflowFileProblems(project, health.data?.problems.invalid_files ?? []);
+  if (error?.status === 404 && problems.length === 0) {
     return (
       <div class="workflow">
         <h1>Workflow</h1>
@@ -54,6 +58,19 @@ export function WorkflowPage({ project, revision, onSessionEnded }: WorkflowPage
             Try again
           </button>
         </p>
+      )}
+      {problems.length > 0 && (
+        <div role="alert" data-testid="workflow-problems">
+          <p class="problem">
+            The engine can't use the workflow as it is written
+            {view === null ? ":" : "; the one below is the last that was valid:"}
+          </p>
+          <ul class="problems">
+            {problems.map((problem) => (
+              <li key={problem}>{problem}</li>
+            ))}
+          </ul>
+        </div>
       )}
       {view === null && !error && <p class="muted">Loading…</p>}
       {view !== null && (

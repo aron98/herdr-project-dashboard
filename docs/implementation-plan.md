@@ -44,6 +44,7 @@ herdr-project-dashboard/
 │   │   ├── graph/            dependencies: cycles, order, unblock counts
 │   │   ├── metrics/          pulse rows, progress
 │   │   ├── inbox/            deriving and ranking inbox items
+│   │   ├── chat-views/       the project chat's rules, for the web board and the board mod
 │   │   └── ticket-dialog/    the ticket dialog's and draft view's rules, for the ticket mod and web board
 │   ├── engine/               I/O around the core
 │   │   ├── store/            data folder, atomic writes, git auto-commit, file watching
@@ -54,7 +55,7 @@ herdr-project-dashboard/
 │   │   ├── dispatch/         eligibility, capacity, machines, checkouts, runs
 │   │   ├── review/           review runs and policy
 │   │   ├── schedule/         recurring, deferred, due
-│   │   ├── forge/            forges (§8.6): the board's GitHub App, its tokens and pushes
+│   │   ├── forge/            forges (§8.6): the interface, `github/` (the App, its tokens and pushes), `bitbucket/` (calls made on a node)
 │   │   ├── update/           self-update (§4.6): release signatures, pinned keys, `verify-release`
 │   │   └── sandbox/          none, omac
 │   ├── cli/                  the `board` command
@@ -74,7 +75,9 @@ herdr-project-dashboard/
 ├── test/
 │   ├── fixtures/             sample data folders
 │   ├── fake-runtime/         a fake node runtime (and `hc` binary) for integration tests
+│   ├── fake-program.ts       fake programs for tests that run real scripts
 │   ├── fake-github/          a fake of GitHub's API for the board's GitHub App
+│   ├── fake-bitbucket/       a fake of Bitbucket Data Center's API, called by a real `curl`
 │   └── fake-release/         a fake release server for the self-update
 └── .github/
     ├── workflows/ci.yml
@@ -322,7 +325,7 @@ flowchart TD
 - The board's GitHub App: its key on the control node, installation
   tokens, a push token for the worker's `git push` only (spec §8.6).
 - The pull request on cards, the ticket dialog and the web Ticket page.
-- Forge operations on a node and a Bitbucket adapter (spec §8.6), after
+- Forge operations on a node and a Bitbucket Data Center adapter (spec §8.6), after
   node capabilities (M5.12).
 - Ticket dialog Review tab: findings, criteria, diff (opens Herdr's Changes
   panel on the worktree, or a diff view), Approve / Request changes / Cancel.
@@ -402,6 +405,8 @@ chosen; invalid edits can't be saved.
   tunnels with restricted keys, the control node's side) and `board doctor`.
 - Bind rules and encryption (§13.1): private addresses only, HTTPS with
   `tls_cert`/`tls_key`, plain HTTP only on loopback and Tailscale addresses.
+- `tailscale serve` in front of the web board (§4.7, §13.2): `web_url`,
+  `board setup --tailscale-serve` and its check in `board doctor`.
 - Mods and CLI read `client.toml`; a clear error in the pulse when the engine
   is unreachable.
 
@@ -587,8 +592,10 @@ while the tickets stay local and the engine their owner (spec §14, D116).
 - Views: the Issue sync section of the project's settings in the web board
   and the settings view (link with a dry run, status, Sync now, Unlink),
   the issue badge on cards, the ticket's Issue line with Keep board's and
-  Take GitHub's, the `sync_conflict` item's actions, and the parity test's
-  rows for `board sync` (M15.4).
+  Take GitHub's, the `sync_conflict` item's actions, Accept on a ticket
+  that waits for the person to accept an outsider's text (spec §14.7), and
+  the parity test's rows for `board sync` and `board ticket accept`
+  (M15.4).
 - End to end on a real scratch repository (M15.5).
 
 **Done when:** (a) a project linked to a GitHub repository with existing

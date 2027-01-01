@@ -23,7 +23,7 @@ export const DRAFT_USAGE = `Usage: board draft submit --file <draft.json>
        board draft accept <id> [--file <edited draft.json>]
        board draft discard <id>
 
-submit is for a planning run's agent. accept creates the checked tickets;
+submit is for a planning run's agent, or a chat's. accept creates the checked tickets;
 with --file, the tickets of that file instead of the stored ones.`;
 
 export async function planCommand(argv: readonly string[], context: CliContext): Promise<number> {

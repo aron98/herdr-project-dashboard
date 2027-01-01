@@ -8,6 +8,7 @@
  * the person's comment and the fix request (§7.5, §7.7).
  */
 import {
+  awaitsAcceptance,
   awaitsElevation,
   isRunInProgress,
   latestDecision,
@@ -61,6 +62,7 @@ export function planRework(
   const decisions = store.decisions(project.slug);
   const fixes = store.fixRequests(project.slug);
   for (const ticket of store.tickets(project.slug)) {
+    if (awaitsAcceptance(ticket)) continue;
     const latest = latestReview(reviews, ticket.key);
     const decision = latestDecision(decisions, ticket.key);
     const fix = latestFixRequest(fixes, ticket.key);

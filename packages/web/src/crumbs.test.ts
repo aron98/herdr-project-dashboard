@@ -46,6 +46,22 @@ describe("crumbsFor", () => {
     ]);
   });
 
+  test("schedules, a new ticket and a new project", () => {
+    const board = ["Home -> /", "dash -> /projects/dash"];
+    expect(parts(crumbsFor(route("/projects/dash/schedules")))).toEqual([...board, "Schedules"]);
+    expect(parts(crumbsFor(route("/projects/dash/schedules?id=~new")))).toEqual([
+      ...board,
+      "Schedules -> /projects/dash/schedules",
+      "New schedule",
+    ]);
+    expect(parts(crumbsFor(route("/projects/dash/tickets/new")))).toEqual([...board, "New ticket"]);
+    expect(parts(crumbsFor(route("/new-project")))).toEqual(["Home -> /", "New project"]);
+    // The switcher keeps the page, but not a schedule the other project may not have.
+    expect(switchTo(route("/projects/dash/schedules?id=weekly"), "other")).toBe(
+      "/projects/other/schedules",
+    );
+  });
+
   test("a ticket: Home › Project › Ticket, and its tab past Details", () => {
     expect(parts(crumbsFor(route("/tickets/DASH-1"), { project: "dash" }))).toEqual([
       "Home -> /",
@@ -74,6 +90,39 @@ describe("crumbsFor", () => {
       "Agent",
     ]);
     expect(parts(crumbsFor(route("/runs/r1/agent")))).toEqual(["Home -> /", "Agent"]);
+  });
+
+  test("a chat: Home › Project › Chat, and its title once one is shown and loaded", () => {
+    const board = ["Home -> /", "dash -> /projects/dash"];
+    const chat = { id: "c_1", title: "Plans" };
+    expect(parts(crumbsFor(route("/projects/dash/chat")))).toEqual([...board, "Chat"]);
+    const one = route("/projects/dash/chat?id=c_1");
+    expect(parts(crumbsFor(one))).toEqual([...board, "Chat"]);
+    expect(parts(crumbsFor(one, { chat }))).toEqual([
+      ...board,
+      "Chat -> /projects/dash/chat",
+      "Plans",
+    ]);
+    // The switcher keeps the page, not the chat, which the other project doesn't have.
+    expect(switchTo(one, "other")).toBe("/projects/other/chat");
+    // A renamed chat's title follows.
+    expect(addFacts({ chat }, { chat: { ...chat, title: "New" } }).chat?.title).toBe("New");
+    expect(factsKey(one)).toBe("chat:dash:c_1");
+  });
+
+  test("an agent without a ticket: its chat, or only its project", () => {
+    const chat = { id: "c_1", title: "Plans" };
+    const board = ["Home -> /", "dash -> /projects/dash"];
+    expect(parts(crumbsFor(route("/runs/r1/agent"), { project: "dash", chat }))).toEqual([
+      ...board,
+      "Chat -> /projects/dash/chat",
+      "Plans -> /projects/dash/chat?id=c_1",
+      "Agent",
+    ]);
+    expect(parts(crumbsFor(route("/runs/r1/agent"), { project: "dash" }))).toEqual([
+      ...board,
+      "Agent",
+    ]);
   });
 
   test("a draft: Home › Project › Draft", () => {
@@ -176,6 +225,7 @@ describe("addFacts", () => {
     expect(addFacts(known, { project: null, ticket: null })).toEqual({
       project: "dash",
       ticket: null,
+      chat: null,
     });
   });
 
@@ -184,6 +234,7 @@ describe("addFacts", () => {
     expect(addFacts(known, { project: "dash", ticket: "DASH-1" })).toEqual({
       project: "dash",
       ticket: "DASH-1",
+      chat: null,
     });
   });
 });

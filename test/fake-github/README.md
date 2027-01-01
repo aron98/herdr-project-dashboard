@@ -49,10 +49,22 @@ For the issue sync (spec §14), `issues.ts` adds:
   `/repos/:owner/:repo/issues[/:n]` (paged with a `Link` header), sub-issues
   and blockers need the Issues permission; what the App writes is by
   `board-app[bot]`, with the label and type events and body edits GitHub
-  records;
+  records. Labels are also added (`POST …/labels`) and taken off
+  (`DELETE …/labels/:name`, 404 for one that isn't on it) one by one. Its
+  times have whole seconds and every answer a `Date`, as on GitHub; a
+  second parent, a blocker that is there already, or taking off one that
+  isn't is refused;
 - **repositories:** `private`, the owner's kind (`ownerType`) and an
   organization's `issueTypes`;
 - **GraphQL:** `POST /graphql` answers the issue adapter's operations by
-  name (issue types, issue details with who set what, organizations'
-  projects and their `Status` field), with errors in `errors` as GitHub
+  name (issue types, issue details with who set what, the newest issues and
+  comments, organizations' projects and their `Status` field), with errors in `errors` as GitHub
   does; `issues.project(org, number, field, options)` makes a project.
+- **what people do on GitHub:** `issues.edit(repo, number, login, { … })`
+  changes an issue as `login` with the timeline events and body edits GitHub
+  records (title, body, labels, type, state, parent, blockers);
+  `issues.comment` and `issues.editComment` write comments;
+  `issues.setItem(project, issue, field, option, login)` moves a project
+  item; `issues.remove(repo, number, to?)` deletes an issue or transfers it.
+- **Conditional requests:** every `GET` has an `ETag`, and `If-None-Match`
+  answers 304 when nothing changed (`notModified` counts them).

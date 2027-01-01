@@ -50,7 +50,7 @@ export const projectPath = (slug) => `/v1/projects/${encodeURIComponent(slug)}`;
 // ── Pages ─────────────────────────────────────────────────────────────────────
 
 /**
- * @typedef {{ kind: "engine" } | { kind: "nodes" } | { kind: "profiles" } | { kind: "accounts" } | { kind: "permissions" } | { kind: "project"; slug: string }} Page
+ * @typedef {{ kind: "engine" } | { kind: "nodes" } | { kind: "profiles" } | { kind: "accounts" } | { kind: "permissions" } | { kind: "new-project" } | { kind: "project"; slug: string; section?: "sync" }} Page
  */
 
 /** The pages in the side list before the projects. */
@@ -64,19 +64,30 @@ export const GLOBAL_PAGES = /** @type {const} */ ([
 
 /**
  * The page the props open: `{ project }` opens that project's settings (the
- * board's toolbar), `{ page }` one of the global pages; the engine's by default.
+ * board's toolbar), with `section: "sync"` on its issue sync (a
+ * `sync_failed` item in the inbox, §3.1), `{ page }` one of the global pages; the engine's by default.
  *
  * @param {unknown} p
  * @returns {Page}
  */
 export function pageFromProps(p) {
-  const props = /** @type {{ project?: unknown; page?: unknown } | null | undefined} */ (p);
+  const props =
+    /** @type {{ project?: unknown; page?: unknown; section?: unknown } | null | undefined} */ (p);
   const project = props?.project;
   if (typeof project === "string" && project.trim() !== "") {
-    return { kind: "project", slug: project.trim() };
+    const slug = project.trim();
+    return props?.section === "sync"
+      ? { kind: "project", slug, section: "sync" }
+      : { kind: "project", slug };
   }
   const page = props?.page;
-  if (page === "nodes" || page === "profiles" || page === "accounts" || page === "permissions") {
+  if (
+    page === "nodes" ||
+    page === "profiles" ||
+    page === "accounts" ||
+    page === "permissions" ||
+    page === "new-project"
+  ) {
     return { kind: page };
   }
   return { kind: "engine" };
@@ -483,6 +494,25 @@ export function revertEditor(editor) {
   return createEditor(editor.file, editor.base);
 }
 
+/**
+ * The editor without its edits of the `[sync]` settings: once the project
+ * isn't linked, saving one would link it again (§12.5). The same editor when
+ * it has none.
+ *
+ * @param {SettingsEditor} editor
+ * @returns {SettingsEditor}
+ */
+export function dropSyncEdits(editor) {
+  const { sync } = editor.base.settings ?? {};
+  if (sameValue(editor.draft.sync, sync)) return editor;
+  const { sync: _edited, ...draft } = editor.draft;
+  return {
+    ...editor,
+    draft: sync === undefined ? draft : { ...draft, sync: copy(sync) },
+    conflicts: editor.conflicts.filter((c) => !c.setting.startsWith("sync.")),
+  };
+}
+
 // ── Where a value comes from ──────────────────────────────────────────────────
 
 /** @typedef {"builtin" | "global" | "project"} Source */
@@ -591,6 +621,35 @@ export function plainFields(schema, file) {
         !info.setting.startsWith("pool."),
     )
     .map((info) => ({ path: info.setting, info }));
+}
+
+/** The setting without a field: a linked project's repository doesn't change (§14.1), its status names it. */
+export const LINKED_REPO = "sync.repo";
+
+/**
+ * One setting of each kind the pages draw differently: per file and table,
+ * each control, read-only or not, elevated or not; and each type at least
+ * once. `herdr-app check` draws every page in one go and the app stops a draw
+ * after about 50 ms, so its pages get these instead of the whole schema.
+ *
+ * @param {readonly SettingInfo[]} schema
+ * @returns {SettingInfo[]}
+ */
+export function settingKinds(schema) {
+  /** @type {Set<string>} */
+  const seen = new Set();
+  return schema.filter((info) => {
+    if (info.setting === LINKED_REPO) return false;
+    const table =
+      info.setting.includes("<") || info.setting.startsWith("pool.")
+        ? info.setting.split(".")[0]
+        : "";
+    const control = ["boolean", "enum", "enum[]"].includes(info.type) ? info.type : "text";
+    const kind = [info.file, table, control, info.editable, info.elevated].join(" ");
+    const known = seen.has(kind) && seen.has(info.type);
+    seen.add(kind).add(info.type);
+    return !known;
+  });
 }
 
 /**

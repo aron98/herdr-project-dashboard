@@ -3,6 +3,7 @@
  * store's tickets, runs, reviews, drafts, notices and dismissals.
  */
 import {
+  awaitsAcceptance,
   deriveInbox,
   type ElevationView,
   type InboxFile,
@@ -31,7 +32,13 @@ export function inboxInput(
       workflow: project.workflow,
       tickets: store.tickets(project.slug).map((t) => {
         const entered = store.enteredAt(project.slug, t.key);
-        return entered === undefined ? t : { ...t, entered_at: entered };
+        const sync = store.ticketSync?.(project.slug, t.key);
+        if (entered === undefined && sync === undefined) return t;
+        return {
+          ...t,
+          ...(entered !== undefined ? { entered_at: entered } : {}),
+          ...(sync !== undefined ? { sync } : {}),
+        };
       }),
       runs: runs.filter((r) => r.project === project.slug),
       reviews: store.reviews(project.slug),
@@ -56,12 +63,14 @@ export function inboxInput(
 
 /** An inbox item with what a list needs to show it (§3.1 Level 1). */
 export type InboxEntry = InboxItem & {
-  /** The ticket's title; for a draft, its prompt's first line; otherwise `null`. */
+  /** The ticket's title; for a draft, its prompt's first line; a chat's title; otherwise `null`. */
   title: string | null;
   /** For an `elevation` item: the sets to sign off, with what each adds (§7.12). */
   elevation?: ElevationView;
   /** For an `agent_stopped` item: the sets a restart of its run grants again (§7.12). */
   restart_sets?: string[];
+  /** When its ticket waits for the person's acceptance (§14.7): no run of it can be restarted. */
+  awaits_acceptance?: true;
 };
 
 /**
@@ -82,7 +91,14 @@ export function inboxEntries(items: readonly InboxItem[], store: Store, now: Dat
     ...item,
     title: titleOf(item, store),
     ...permissionFacts(item, store, now),
+    ...acceptanceFact(item, store),
   }));
+}
+
+function acceptanceFact(item: InboxItem, store: Store): Pick<InboxEntry, "awaits_acceptance"> {
+  if (item.project === null || item.ticket === null) return {};
+  const ticket = store.ticket(item.project, item.ticket);
+  return ticket !== undefined && awaitsAcceptance(ticket) ? { awaits_acceptance: true } : {};
 }
 
 function permissionFacts(
@@ -109,6 +125,7 @@ function titleOf(item: InboxItem, store: Store): string | null {
     const line = draft?.prompt.split("\n").find((l) => l.trim() !== "");
     return line?.trim() ?? null;
   }
+  if (item.chat != null) return store.chats.get(item.chat)?.record.title ?? null;
   return null;
 }
 

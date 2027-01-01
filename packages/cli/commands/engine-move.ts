@@ -268,6 +268,7 @@ export const NODE_OWN = [
   "data_dir",
   "bind",
   "public_url",
+  "web_url",
   "allow_public_bind",
   "tls_cert",
   "tls_key",

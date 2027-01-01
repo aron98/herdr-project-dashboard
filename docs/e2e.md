@@ -774,6 +774,18 @@ it to ask the person a question before starting (status `blocked`,
       token signs in; the browser holds a session cookie (`HttpOnly`,
       `SameSite=Strict`, `Secure` over HTTPS) and doesn't store the token
       (spec §13.2). `[M11-a]`
+- [ ] **`tailscale serve`** (spec §4.7, §13.2), on a real tailnet with HTTPS
+      certificates on, `homelab`'s engine on `127.0.0.1` and `gpu-box` on a
+      tunnel: `board setup --engine homelab --tailscale-serve` on the laptop
+      shows and asks for the `tailscale serve` command, `web_url` and the
+      restart; run again, it asks nothing. On the phone (mobile data, with
+      Tailscale on), `https://homelab.<tailnet>.ts.net` has a valid
+      certificate; the human token signs in, a card moves, a CLI change on
+      the laptop appears without reloading, and the Agent page types into a
+      terminal. With Tailscale off the address doesn't open. `gpu-box` still
+      runs a ticket. `board doctor` says the web board answers there, and
+      reports a problem or warning after `tailscale serve --https=443 off`.
+      `[M11-a]`
 - [ ] Home shows the pulse rows above the ranked inbox, matching the mods on
       the laptop. A CLI change on the laptop appears on the phone without
       reloading. `[M11-b]`
@@ -915,6 +927,11 @@ GitHub account, not the person's, can comment on and edit issues there.
       `triage`, a `task` with priority 3 and no risk, the labels removed
       from the issue; the linked ticket keeps its issue, comments and
       badge. `[M15-c]`
+- [ ] With an open issue of the second account's there before,
+      `board sync link scratch --into refined` makes it a ticket in
+      `refined` on which no run starts; `board ticket show` and the inbox
+      say it waits. `board ticket accept <KEY>` leaves it there, and its run
+      then starts. `[M15-c]`
 - [ ] The person copies a linked ticket's hidden line into a second issue
       of theirs: a `sync_refused` item names the ticket and both issues,
       neither is matched by the line, the second isn't imported, and the

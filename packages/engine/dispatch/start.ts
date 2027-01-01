@@ -5,7 +5,9 @@
  */
 import { randomBytes } from "node:crypto";
 import {
+  ACCEPTANCE_WAIT,
   type AccountMark,
+  awaitsAcceptance,
   canTransition,
   chooseNode,
   grantedPermissions,
@@ -62,24 +64,32 @@ export const TICKET_LABEL = "board.ticket";
 export const PROJECT_LABEL = "board.project";
 export const SPACE_LABEL = "herdr.space";
 export const TAB_LABEL = "herdr.tab";
+/** A chat run's chat (§9.3). */
+export const CHAT_LABEL = "board.chat";
 
 /** The profile an implementation run uses when the state's `dispatch` effect names none. */
 export const DEFAULT_IMPLEMENTER = "implementer";
 
 /** The tab of a planning run, which has no ticket (§9.1). */
 export const PLAN_TAB = "plan";
+/** The tab of a chat run, which has none either (§9.3). */
+export const CHAT_TAB = "chat";
 
 /**
  * The labels of a run's terminal (§7.6). A planning run has no ticket: it
- * has no `board.ticket` label, and its tab is `plan`.
+ * has no `board.ticket` label, and its tab is `plan`; nor has a chat run,
+ * whose tab is `chat` and which names its chat.
  */
-export function runLabels(run: Pick<Run, "id" | "project" | "ticket">): Record<string, string> {
+export function runLabels(
+  run: Pick<Run, "id" | "project" | "ticket"> & Partial<Pick<Run, "chat">>,
+): Record<string, string> {
   return {
     [RUN_LABEL]: run.id,
     ...(run.ticket !== null ? { [TICKET_LABEL]: run.ticket } : {}),
     [PROJECT_LABEL]: run.project,
+    ...(run.chat !== undefined ? { [CHAT_LABEL]: run.chat } : {}),
     [SPACE_LABEL]: `board-${run.project}`,
-    [TAB_LABEL]: run.ticket ?? PLAN_TAB,
+    [TAB_LABEL]: run.ticket ?? (run.chat !== undefined ? CHAT_TAB : PLAN_TAB),
   };
 }
 
@@ -134,12 +144,13 @@ export async function grantBridgeCode(
 /**
  * The environment of a run's terminal (§7.6), with the node's git identity
  * when the config gives it one. An omac run gets `BOARD_BRIDGE_CODE` instead
- * of `BOARD_TOKEN`, so the token never enters the sandbox (§7.9). A review
- * or planning run's `TMPDIR` is its scratch folder, and an omac run's global
- * git config the one the engine wrote for it (§7.12).
+ * of `BOARD_TOKEN`, so the token never enters the sandbox (§7.9). A run that
+ * only reads has its scratch folder as `TMPDIR`, and an omac run's global git
+ * config is the one the engine wrote for it (§7.12). A chat run also gets its
+ * chat's id (§9.3).
  */
 export function runEnv(
-  run: Pick<Run, "id" | "ticket" | "scratch" | "git_config">,
+  run: Pick<Run, "id" | "ticket"> & Partial<Pick<Run, "chat" | "scratch" | "git_config">>,
   credential: string | RunCredential,
   engineUrl: string,
   node?: Pick<NodeSpec, "gitAuthor">,
@@ -162,6 +173,7 @@ export function runEnv(
     ...secret,
     BOARD_TICKET: run.ticket ?? "",
     BOARD_RUN: run.id,
+    ...(run.chat !== undefined ? { BOARD_CHAT: run.chat } : {}),
   };
 }
 
@@ -179,7 +191,7 @@ export async function checkSandbox(
 
 /**
  * What a run needs on its node once its worktree is there (§7.12): a
- * scratch folder for a review or planning run, whatever its sandbox, and for
+ * scratch folder for a run that only reads, whatever its sandbox, and for
  * an omac run its git config and the sandbox profile of its granted sets. Each is on the run's
  * record, so it goes when the run ends. Throws when a set can't be applied.
  */
@@ -241,9 +253,10 @@ export interface StartRunOptions {
   /** The accounts marked unavailable after a usage limit (§7.11); none by default. */
   accountMarks?: () => readonly AccountMark[];
   /**
-   * Why the recorded run may no longer start, or `undefined` while it may: a
-   * hand-off the person dropped (§7.11). Asked again after every step of the
-   * start ({@link whileDue}); none by default.
+   * Why the recorded run may no longer start, or `undefined` while it may.
+   * Asked again after every step of the start ({@link whileDue}). By default
+   * a run is dropped once its ticket has left the state it runs for ({@link
+   * movedAway}, §7.6); a hand-off has its own rules (§7.11).
    */
   dropped?: (run: Run) => string | undefined;
 }
@@ -264,6 +277,26 @@ export async function whileDue<T>(
   const reason = options.dropped?.(run);
   if (reason !== undefined) throw new StartDropped(reason);
   return result;
+}
+
+/**
+ * Why a run that is starting is dropped: its ticket is gone or `left` the
+ * state the run is for, moved by the person while the start was under way.
+ * A ticket the run itself moved by submitting (an agent can be that quick)
+ * hasn't left: its submission is on the run before the ticket moves.
+ */
+export function movedAway(
+  store: Store,
+  run: Run,
+  left: (ticket: Ticket) => boolean,
+): string | undefined {
+  const latest = store.run(run.id) ?? run;
+  if (latest.submitted_at !== undefined) return undefined;
+  if (latest.kind === "implement" && latest.head !== undefined) return undefined;
+  const ticket = store.ticket(run.project, run.ticket as string);
+  // Deleted: a file that is only invalid for now keeps its last valid version (§5.6).
+  if (ticket === undefined) return `${run.ticket} no longer exists`;
+  return left(ticket) ? `${ticket.key} was moved to ${ticket.status} meanwhile` : undefined;
 }
 
 /**
@@ -300,7 +333,7 @@ export async function launch(
 }
 
 /**
- * Ends a run whose start didn't go through: `cancelled` when it was dropped
+ * Ends a run whose start didn't go through: `cancelled` and marked `dropped` when it was dropped
  * (also when a step failed after that), else `failed`. One whose agent was
  * started and couldn't be killed is `failed`, so the person sees it.
  */
@@ -317,7 +350,7 @@ export async function endStart(
     ...current,
     state: dropped !== undefined ? "cancelled" : "failed",
     ended_at: options.now().toISOString(),
-    ...(dropped !== undefined ? {} : { error: message }),
+    ...(dropped !== undefined ? { dropped: true as const } : { error: message }),
   }));
   return dropped !== undefined
     ? { started: false, run: ended, reason: dropped }
@@ -367,10 +400,12 @@ export type StartRunResult =
  *    once the agent is idle for `task = "send"`, in the background.
  *
  * A failure after the ticket moved fails the run with its `error` and
- * leaves the ticket where it is, which raises `agent_stopped` (§7.8).
+ * leaves the ticket where it is, which raises `agent_stopped` (§7.8). A
+ * ticket the person moves on before the agent runs cancels the run, whose
+ * agent isn't started, or is killed again ({@link movedAway}).
  */
 export async function startRun(
-  options: StartRunOptions,
+  base: StartRunOptions,
   project: Project,
   candidate: DispatchCandidate & {
     /** The profile, for a rework run (§8.3); the `dispatch` effect's of `to` by default. */
@@ -392,8 +427,12 @@ export async function startRun(
     elevation?: RunElevation;
   },
 ): Promise<StartRunResult> {
-  const { store, runtime, now } = options;
+  const { store, runtime, now } = base;
   const { ticket, to, node, handoff } = candidate;
+  const options: StartRunOptions = {
+    ...base,
+    dropped: base.dropped ?? ((run) => movedAway(store, run, (t) => t.status !== to)),
+  };
   const profileName = candidate.profile ?? dispatchProfile(project.workflow, to);
   const asking = store.ticket(project.slug, ticket.key) ?? ticket;
   const resolved = resolveProfile(profileName, store.global, project);
@@ -457,6 +496,7 @@ export async function startRun(
           ticket.key,
           (current) => {
             const p = store.project(project.slug) ?? project;
+            if (awaitsAcceptance(current)) throw new TransitionRefused([ACCEPTANCE_WAIT]);
             const check = canTransition(
               current,
               to,
@@ -734,6 +774,7 @@ function stillIn(store: Store, project: Project, key: string, state: string): Ti
   if (current.status !== state) {
     throw new Error(`${key} is no longer in ${state} (it is in ${current.status})`);
   }
+  if (awaitsAcceptance(current)) throw new Error(`${key} can't start: ${ACCEPTANCE_WAIT}`);
   return current;
 }
 

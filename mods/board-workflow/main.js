@@ -81,6 +81,7 @@ import {
   toggleEffect,
   transitionTitle,
   unplacedTickets,
+  workflowFileProblems,
   workflowPath,
 } from "./workflow.js";
 
@@ -117,6 +118,10 @@ export default class WorkflowEditorView extends View {
     });
     this.tickets = this.client.resource(this.slug === null ? null : ticketsPath(this.slug), {
       affects: (change) => change.kind === "ticket" && mine(change),
+    });
+    /** @type {import("./lib/board-client.js").Resource<any>} The engine's problems with the files. */
+    this.health = this.client.resource("/v1/health", {
+      affects: (change) => change.kind === "project",
     });
     this.schedules = this.client.resource(this.slug === null ? null : schedulesPath(this.slug), {
       affects: (change) => change.kind === "schedule" && mine(change),
@@ -177,6 +182,9 @@ export default class WorkflowEditorView extends View {
       customised: true,
       global: false,
       profiles: ["implementer", "reviewer"],
+    };
+    this.health.data = {
+      problems: { invalid_files: [{ path: "workflow.toml", field: "states.0", message: "Check" }] },
     };
     this.editor = loadEditor(this.view.data, { refined: 2 }, { refined: ["schedule nightly"] });
     this.baseline = "";
@@ -660,6 +668,12 @@ export default class WorkflowEditorView extends View {
       .child(button(t, "close", "Close", (_e, cx) => this.requestClose(cx)));
   }
 
+  /** The engine's problems with the project's workflow files (`board workflow validate`). */
+  fileProblems() {
+    if (this.slug === null) return [];
+    return workflowFileProblems(this.slug, this.health.data?.problems?.invalid_files ?? []);
+  }
+
   placeholder(t) {
     const state = this.client.state;
     const text =
@@ -676,7 +690,12 @@ export default class WorkflowEditorView extends View {
       .items_center()
       .justify_center()
       .text_color(this.view.error ? t.blocked : t.dim)
-      .child(text);
+      .child(
+        v_flex()
+          .gap(4)
+          .child(text)
+          .children(this.fileProblems().map((p) => div().text_color(t.blocked).child(p))),
+      );
   }
 
   canvas(t) {
@@ -837,12 +856,14 @@ export default class WorkflowEditorView extends View {
   problemList(t) {
     const editor = /** @type {WorkflowEditor} */ (this.editor);
     const problems = editor.problems.map((p) => (p.path ? `${p.path}: ${p.message}` : p.message));
+    const inFiles = this.fileProblems();
     const warnings = editor.warnings.map((w) => w.message);
     const message = this.message;
     const unplaced = this.customised() ? unplacedTickets(editor) : [];
     const elsewhere = this.changedElsewhere && this.dirty();
     if (
       problems.length === 0 &&
+      inFiles.length === 0 &&
       warnings.length === 0 &&
       this.saveErrors.length === 0 &&
       unplaced.length === 0 &&
@@ -881,6 +902,7 @@ export default class WorkflowEditorView extends View {
       )
       .children(unplaced.map((u) => this.unplacedRow(t, editor, u)))
       .children(this.saveErrors.map((text) => div().text_color(t.blocked).child(text)))
+      .children(inFiles.map((text) => div().text_color(t.blocked).child(`⚠ ${text}`)))
       .children(problems.map((text) => div().text_color(t.blocked).child(`⚠ ${text}`)))
       .children(warnings.map((text) => div().text_color(t.working).child(`! ${text}`)));
   }

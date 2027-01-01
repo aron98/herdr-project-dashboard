@@ -108,5 +108,7 @@ export type ScheduleRunsFile = z.infer<typeof ScheduleRunsFileSchema>;
 /**
  * A schedule as the API shows it (§13.3): the file's fields and body, and its
  * next cron time if it is enabled (`null` when disabled or it never runs).
+ * `version` changes with the schedule: a change or deletion can name the one
+ * it is based on.
  */
-export type ScheduleView = Schedule & { next_run: string | null };
+export type ScheduleView = Schedule & { next_run: string | null; version: string };

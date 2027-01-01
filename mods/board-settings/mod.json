@@ -9,6 +9,17 @@
       "args": { "name": "Board settings", "mod": "board-settings" },
       "group": "Board",
       "words": "settings config nodes profiles agents engine project"
+    },
+    {
+      "title": "Board: new project",
+      "command": "tab.new",
+      "args": {
+        "name": "New project",
+        "mod": "board-settings",
+        "props": { "page": "new-project" }
+      },
+      "group": "Board",
+      "words": "add create repository"
     }
   ]
 }

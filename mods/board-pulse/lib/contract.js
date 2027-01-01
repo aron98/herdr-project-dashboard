@@ -34,6 +34,7 @@
  * @property {Id} project
  * @property {TicketKey | null} ticket
  * @property {string | null} title
+ * @property {string} [chat]
  * @property {RunKind} run_kind
  * @property {string | null} run
  * @property {boolean} handoff
@@ -87,8 +88,17 @@
  * @property {"attached"} type
  * @property {string} run
  * @property {string | null} ticket
+ * @property {string} [project]
+ * @property {{ id: string; title: string } | null} [chat]
  * @property {string} terminal
  * @property {number} history
+ */
+
+/**
+ * @typedef {object} BitbucketConfig
+ * @property {string} url
+ * @property {string} [ssh_host]
+ * @property {string} token_file
  */
 
 /**
@@ -141,6 +151,7 @@
  * @property {string | null} run
  * @property {string | null} node_warning
  * @property {CardPr | null} pr
+ * @property {{ number: number; url: string; conflict: boolean } | null} issue
  */
 
 /**
@@ -157,7 +168,7 @@
  */
 
 /**
- * @typedef {{ kind: "ticket"; project: Id; key: TicketKey; seq: number; at: DateTime } | { kind: "schedule"; project: Id; id: string; seq: number; at: DateTime } | { kind: "project"; project: Id; seq: number; at: DateTime } | { kind: "draft"; project: Id; id: string; seq: number; at: DateTime } | { kind: "inbox"; seq: number; at: DateTime } | { kind: "settings"; seq: number; at: DateTime } | { kind: "nodes"; seq: number; at: DateTime } | { kind: "accounts"; seq: number; at: DateTime }} Change
+ * @typedef {{ kind: "ticket"; project: Id; key: TicketKey; seq: number; at: DateTime } | { kind: "schedule"; project: Id; id: string; seq: number; at: DateTime } | { kind: "project"; project: Id; seq: number; at: DateTime } | { kind: "draft"; project: Id; id: string; seq: number; at: DateTime } | { kind: "inbox"; seq: number; at: DateTime } | { kind: "settings"; seq: number; at: DateTime } | { kind: "nodes"; seq: number; at: DateTime } | { kind: "accounts"; seq: number; at: DateTime } | { kind: "chat"; project: Id; id: string; seq: number; at: DateTime }} Change
  */
 
 /**
@@ -168,7 +179,62 @@
  */
 
 /**
- * @typedef {{ kind: "ticket"; project: Id; key: TicketKey } | { kind: "schedule"; project: Id; id: string } | { kind: "project"; project: Id } | { kind: "draft"; project: Id; id: string } | { kind: "inbox" } | { kind: "settings" } | { kind: "nodes" } | { kind: "accounts" }} ChangeSubject
+ * @typedef {{ kind: "ticket"; project: Id; key: TicketKey } | { kind: "schedule"; project: Id; id: string } | { kind: "project"; project: Id } | { kind: "draft"; project: Id; id: string } | { kind: "inbox" } | { kind: "settings" } | { kind: "nodes" } | { kind: "accounts" } | { kind: "chat"; project: Id; id: string }} ChangeSubject
+ */
+
+/**
+ * @typedef {"person" | "agent" | "engine"} ChatAuthor
+ */
+
+/**
+ * @typedef {object} ChatConfig
+ * @property {Duration} [idle_timeout]
+ * @property {Duration} [keep]
+ */
+
+/**
+ * @typedef {object} ChatDraftSubmission
+ * @property {ChatTitle} title
+ * @property {Array<DraftTicket>} tickets
+ */
+
+/**
+ * @typedef {"person" | "idle" | "deleted"} ChatEnd
+ */
+
+/**
+ * @typedef {string} ChatId
+ */
+
+/**
+ * @typedef {object} ChatMessage
+ * @property {number} seq
+ * @property {DateTime} at
+ * @property {ChatAuthor} from
+ * @property {string} text
+ * @property {string | null} run
+ * @property {true} [queued]
+ * @property {ChatNote} [about]
+ */
+
+/**
+ * @typedef {{ kind: "draft"; draft: string } | { kind: "no_reply" } | { kind: "unconfirmed" } | { kind: "blocked" } | { kind: "ended"; ended: ChatEnd } | { kind: "failed" } | { kind: "handed_off"; from: string }} ChatNote
+ */
+
+/**
+ * @typedef {object} ChatRecord
+ * @property {ChatId} id
+ * @property {Id} project
+ * @property {ChatTitle} title
+ * @property {true} [named]
+ * @property {DateTime} created
+ * @property {DateTime} updated
+ * @property {{ seqs: Array<number>; at: DateTime }} [awaiting]
+ * @property {string} [closed]
+ */
+
+/**
+ * @typedef {string} ChatTitle
  */
 
 /**
@@ -243,6 +309,7 @@
  * @property {string} id
  * @property {Id} project
  * @property {string} run
+ * @property {ChatId} [chat]
  * @property {string} prompt
  * @property {DateTime} created
  * @property {Array<DraftTicket>} tickets
@@ -356,6 +423,10 @@
  */
 
 /**
+ * @typedef {"waiting" | "accepted" | "unknown"} FromOutside
+ */
+
+/**
  * @typedef {object} GitHubConfig
  * @property {number} app_id
  * @property {string} private_key_file
@@ -395,6 +466,7 @@
  * @property {string} [tls_cert]
  * @property {string} [tls_key]
  * @property {string} [public_url]
+ * @property {string} [web_url]
  * @property {Id} [default_node]
  * @property {Duration} [commit_interval]
  * @property {string} [worktree_root]
@@ -407,12 +479,14 @@
  * @property {Partial<Record<Id, AgentProfile>>} [agents]
  * @property {Partial<Record<Id, Node>>} [nodes]
  * @property {GitHubConfig} [github]
+ * @property {Partial<Record<Id, BitbucketConfig>>} [bitbucket]
  * @property {{ weights?: Partial<Record<InboxKind, number>> }} [inbox]
  * @property {PermissionSets} [permissions]
  * @property {Partial<Record<Id, Account>>} [accounts]
  * @property {Pool} [pool]
  * @property {Tiers} [tiers]
  * @property {UpdateConfig} [update]
+ * @property {ChatConfig} [chat]
  */
 
 /**
@@ -455,6 +529,13 @@
  */
 
 /**
+ * @typedef {object} InboxConflict
+ * @property {string} field
+ * @property {unknown} board
+ * @property {unknown} github
+ */
+
+/**
  * @typedef {object} InboxDismissal
  * @property {string} id
  * @property {DateTime} at
@@ -474,11 +555,13 @@
  * @property {TicketKey | null} ticket
  * @property {string | null} [run]
  * @property {RunKind | null} [run_kind]
+ * @property {string | null} [chat]
  * @property {StateCategory | null} [state_category]
  * @property {string | null} [draft]
  * @property {Id | null} [schedule]
  * @property {string | null} [version]
  * @property {string} [reason]
+ * @property {Array<InboxConflict>} [conflicts]
  * @property {DateTime} [until]
  * @property {Array<AccountWait>} [waiting]
  * @property {DateTime} since
@@ -486,14 +569,14 @@
  */
 
 /**
- * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done" | "update_available" | "update_failed" | "update_done" | "accounts_exhausted" | "elevation"} InboxKind
+ * @typedef {"agent_blocked" | "human_review" | "review_exhausted" | "agent_stopped" | "state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "due" | "draft" | "triage" | "schedule_skipped" | "auto_done" | "sync_conflict" | "sync_failed" | "sync_refused" | "sync_unlinked" | "update_available" | "update_failed" | "update_done" | "accounts_exhausted" | "elevation"} InboxKind
  */
 
 /**
  * @typedef {object} InboxNotice
  * @property {InboxNoticeKind} kind
  * @property {Id} project
- * @property {TicketKey} ticket
+ * @property {TicketKey | null} ticket
  * @property {Id} [status]
  * @property {Id} [schedule]
  * @property {string} [reason]
@@ -501,7 +584,7 @@
  */
 
 /**
- * @typedef {"state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "schedule_skipped" | "auto_done" | "agent_stopped"} InboxNoticeKind
+ * @typedef {"state_removed" | "integration_failed" | "pr_closed" | "pr_blocked" | "pr_failed" | "pr_merged" | "schedule_skipped" | "auto_done" | "agent_stopped" | "sync_failed" | "sync_refused" | "sync_unlinked"} InboxNoticeKind
  */
 
 /**
@@ -635,6 +718,7 @@
 
 /**
  * @typedef {object} PrRecord
+ * @property {"github" | "bitbucket"} [forge]
  * @property {string} repo
  * @property {number} [number]
  * @property {string} [url]
@@ -645,9 +729,11 @@
  * @property {string | null} [closed_at]
  * @property {string} [pushed]
  * @property {string} [pushed_run]
+ * @property {string} [replaced]
  * @property {string} [opened_run]
  * @property {string} [refused_run]
  * @property {number} reviews_posted
+ * @property {Record<string, string>} [review_urls]
  * @property {number} decisions_posted
  * @property {boolean} [approval_posted]
  * @property {boolean} [auto_merge]
@@ -837,6 +923,9 @@
  * @property {string} [summary]
  * @property {DateTime} [submitted_at]
  * @property {string} [prompt]
+ * @property {ChatId} [chat]
+ * @property {ChatEnd} [ended]
+ * @property {true} [task_due]
  * @property {string} [base]
  * @property {string} [head]
  * @property {Id} [account]
@@ -850,6 +939,7 @@
  * @property {"" | string} [expected_head]
  * @property {true} [diverged]
  * @property {number} [bridge_contract]
+ * @property {true} [dropped]
  * @property {string} [error]
  * @property {DateTime} started_at
  * @property {DateTime | null} ended_at
@@ -868,7 +958,7 @@
  */
 
 /**
- * @typedef {"implement" | "review" | "plan"} RunKind
+ * @typedef {"implement" | "review" | "plan" | "chat"} RunKind
  */
 
 /**
@@ -947,6 +1037,25 @@
  */
 
 /**
+ * @typedef {object} SeenEntry
+ * @property {string} at
+ * @property {string} hash
+ * @property {"person" | "run" | "github" | "system"} by
+ * @property {number} [github]
+ * @property {boolean} [post]
+ * @property {string} [was]
+ * @property {string} [posting]
+ * @property {string} [sent]
+ * @property {Array<string>} [writing]
+ */
+
+/**
+ * @typedef {object} SeenMark
+ * @property {DateTime} at
+ * @property {Array<string>} ids
+ */
+
+/**
  * @typedef {"blocker" | "major" | "minor" | "nit"} Severity
  */
 
@@ -992,11 +1101,18 @@
  * @typedef {object} SyncRecord
  * @property {1} version
  * @property {RepoName} repo
- * @property {{ at: DateTime; import: "open" | "all" | "none"; into: Id; done: boolean; imported?: Array<number>; exported?: Array<TicketKey> }} link
+ * @property {{ at: DateTime; import: "open" | "all" | "none"; into: Id; done: boolean; imported?: Array<number>; exported?: Array<TicketKey>; newest?: number }} link
  * @property {DateTime | null} cursor
  * @property {Partial<Record<TicketKey, TicketBase>>} tickets
  * @property {Array<RefusedMatch>} refused
  * @property {Array<MissingIssue>} [missing]
+ * @property {Partial<Record<TicketKey, Array<SeenEntry>>>} [entries]
+ * @property {Array<TicketKey>} [unlinked]
+ * @property {Array<TicketKey>} [exporting]
+ * @property {Array<number>} [comments_due]
+ * @property {Array<number>} [again]
+ * @property {"label" | "project" | "none"} [status]
+ * @property {DateTime} [swept_at]
  */
 
 /**
@@ -1021,6 +1137,7 @@
  * @property {Id | null} [schedule]
  * @property {TicketKey | null} [discovered_from]
  * @property {PermissionRequests} [permissions]
+ * @property {FromOutside} [from_outside]
  * @property {DateTime} created
  * @property {DateTime} updated
  * @property {string} body
@@ -1030,15 +1147,22 @@
  * @typedef {object} TicketBase
  * @property {number} issue
  * @property {DateTime | null} updated_at
+ * @property {"read" | "line" | "written"} [unsettled]
  * @property {DateTime} synced_at
  * @property {BoardBase} board
  * @property {GitHubSide} github
  * @property {Array<string>} left
  * @property {Array<string>} conflicts
+ * @property {DateTime} [conflicts_since]
  * @property {Array<GitHubOnly>} github_only
  * @property {Array<string>} outside
  * @property {boolean} [worked_out]
  * @property {Array<"parent" | "depends_on">} [pending]
+ * @property {{ events: SeenMark; edits: SeenMark }} [seen]
+ * @property {{ events: SeenMark; edits: SeenMark }} [writing]
+ * @property {Array<number>} [sub_issues]
+ * @property {{ old: boolean; read?: { updated_at: DateTime; labels: Record<string, string | null>; type: string | null; type_by: string | null; option: string | null } }} [importing]
+ * @property {Array<string>} [removed]
  */
 
 /**
@@ -1059,6 +1183,7 @@
  * @property {Id | null} [schedule]
  * @property {TicketKey | null} [discovered_from]
  * @property {PermissionRequests} [permissions]
+ * @property {FromOutside} [from_outside]
  * @property {DateTime} created
  * @property {DateTime} updated
  */
@@ -1069,7 +1194,7 @@
 
 /**
  * @typedef {object} TicketPr
- * @property {"github"} forge
+ * @property {"github" | "bitbucket"} forge
  * @property {string} repo
  * @property {number} number
  * @property {string} url
@@ -1169,6 +1294,7 @@ function deepFreeze(value) {
 }
 
 export const ACCEPTANCE_CRITERIA_HEADING = "## Acceptance criteria";
+export const ACCEPTANCE_WAIT = "someone outside [sync] people wrote it on GitHub: read it, then move it or accept it";
 export const ACCOUNTS_EXHAUSTED_ITEM = "accounts_exhausted";
 export const ACCOUNTS_PATH = "/v1/accounts";
 export const ACCOUNTS_SUBJECT = "accounts";
@@ -1224,6 +1350,14 @@ export const BUILTIN_AGENT_PROFILES = deepFreeze({
     "task": "argv",
     "sandbox": "none",
     "prompt": "builtin:plan"
+  },
+  "chat": {
+    "argv": [
+      "claude"
+    ],
+    "task": "argv",
+    "sandbox": "none",
+    "prompt": "builtin:chat"
   }
 });
 export const BUILTIN_PERMISSION_SETS = deepFreeze([
@@ -1233,12 +1367,14 @@ export const BUILTIN_PERMISSION_SETS = deepFreeze([
 export const BUILTIN_PROFILES = deepFreeze([
   "implementer",
   "reviewer",
-  "planner"
+  "planner",
+  "chat"
 ]);
 export const BUILTIN_PROMPTS = deepFreeze([
   "implement",
   "review",
-  "plan"
+  "plan",
+  "chat"
 ]);
 export const CARD_STATES = deepFreeze([
   "ready",
@@ -1250,6 +1386,25 @@ export const CARD_STATES = deepFreeze([
   "done",
   "cancelled"
 ]);
+export const CHAT_AUTHORS = deepFreeze([
+  "person",
+  "agent",
+  "engine"
+]);
+export const CHAT_ENDS = deepFreeze([
+  "person",
+  "idle",
+  "deleted"
+]);
+export const CHAT_FILE = ".board/chat.md";
+export const CHAT_HISTORY_BYTES = 102400;
+export const CHAT_HISTORY_MESSAGES = 200;
+export const CHAT_ID_PATTERN = /^c_[0-9a-f]{12}$/;
+export const CHAT_MAX_DRAFTS = 3;
+export const CHAT_MESSAGE_MAX = 8000;
+export const CHAT_REPLY_MAX = 32000;
+export const CHAT_TIER = "standard";
+export const CHAT_TITLE_MAX = 60;
 export const CLEANUP_TERMINALS = deepFreeze([
   "at_close",
   "with_worktrees"
@@ -1291,10 +1446,41 @@ export const CONFIG_DEFAULTS = deepFreeze({
   "update": {
     "channel": "off",
     "interval": "6h"
+  },
+  "chat": {
+    "idle_timeout": "30m",
+    "keep": "30d"
   }
 });
 export const CONTRACT_HEADER = "Board-Contract";
 export const CONTRACT_MISMATCH = "contract_mismatch";
+export const CONTROL_FOLDERS = deepFreeze([
+  {
+    "path": "~/.config",
+    "what": "~/.config",
+    "inside": false
+  },
+  {
+    "path": "~/.config/omac",
+    "what": "omac's config",
+    "inside": true
+  },
+  {
+    "path": "~/.config/omac-herdr",
+    "what": "omac-herdr's config",
+    "inside": true
+  },
+  {
+    "path": "~/.config/herdr-app",
+    "what": "the Herdr app's config",
+    "inside": true
+  },
+  {
+    "path": "~/.local/bin",
+    "what": "~/.local/bin",
+    "inside": true
+  }
+]);
 export const CROSS_SECTION = deepFreeze({
   "sections": [
     "states",
@@ -1332,6 +1518,10 @@ export const DEFAULT_INBOX_WEIGHTS = deepFreeze({
   "triage": 40,
   "schedule_skipped": 10,
   "auto_done": 5,
+  "sync_conflict": 75,
+  "sync_failed": 70,
+  "sync_refused": 30,
+  "sync_unlinked": 10,
   "update_failed": 30,
   "update_available": 10,
   "update_done": 1,
@@ -1635,6 +1825,8 @@ export const DISMISSIBLE_INBOX_KINDS = deepFreeze([
   "auto_done",
   "schedule_skipped",
   "state_removed",
+  "sync_refused",
+  "sync_unlinked",
   "update_available",
   "update_failed",
   "update_done"
@@ -1662,6 +1854,11 @@ export const FINISHED_RUN_STATES = deepFreeze([
 export const FIX_REASONS = deepFreeze([
   "checks",
   "conflict"
+]);
+export const FROM_OUTSIDE = deepFreeze([
+  "waiting",
+  "accepted",
+  "unknown"
 ]);
 export const GITHUB_ORG_PROJECT = /^https:\/\/github\.com\/orgs\/([A-Za-z0-9-]+)\/projects\/([1-9][0-9]*)\/?$/;
 export const GIT_CONFIG_FILE = "~/.gitconfig";
@@ -1719,6 +1916,22 @@ export const HARNESS_EFFORTS = deepFreeze({
     "max"
   ]
 });
+export const HARNESS_FOLDERS = deepFreeze({
+  "claude": [
+    "~/.claude",
+    "$CLAUDE_CONFIG_DIR",
+    "~/.local/share/claude"
+  ],
+  "opencode": [
+    "~/.config/opencode",
+    "~/.opencode",
+    "~/.local/share/opencode",
+    "~/.local/share/opentui",
+    "~/.local/state/opencode",
+    "$XDG_DATA_HOME/opencode",
+    "$XDG_DATA_HOME/opentui"
+  ]
+});
 export const HEALTH_STATUSES = deepFreeze([
   "ok",
   "degraded"
@@ -1745,6 +1958,10 @@ export const INBOX_KINDS = deepFreeze([
   "triage",
   "schedule_skipped",
   "auto_done",
+  "sync_conflict",
+  "sync_failed",
+  "sync_refused",
+  "sync_unlinked",
   "update_available",
   "update_failed",
   "update_done",
@@ -1756,6 +1973,7 @@ export const INTEGRATE_MODES = deepFreeze([
   "merge",
   "none"
 ]);
+export const INVALID_CHAT_TITLE = "Unreadable chat";
 export const KEY_PREFIX_PATTERN = /^[A-Z][A-Z0-9]*$/;
 export const LIMIT_READ_LINES = 50;
 export const LIMIT_REASONS = deepFreeze([
@@ -1774,6 +1992,7 @@ export const MODEL_FAMILY_POLICIES = deepFreeze([
   "different"
 ]);
 export const NEEDS_LABEL_PREFIX = "needs:";
+export const NEW_CHAT_TITLE = "New chat";
 export const NODE_LABEL_PREFIX = "node:";
 export const NODE_REACHABILITIES = deepFreeze([
   "unknown",
@@ -1793,7 +2012,10 @@ export const NOTICE_INBOX_KINDS = deepFreeze([
   "pr_merged",
   "schedule_skipped",
   "auto_done",
-  "agent_stopped"
+  "agent_stopped",
+  "sync_failed",
+  "sync_refused",
+  "sync_unlinked"
 ]);
 export const OMAC_HARNESS_NAMES = deepFreeze({
   "claude": "claude-code",
@@ -1847,6 +2069,10 @@ export const PR_CHECK_STATES = deepFreeze([
   "pending",
   "passing",
   "failing"
+]);
+export const PR_FORGES = deepFreeze([
+  "github",
+  "bitbucket"
 ]);
 export const PR_MERGE_STATES = deepFreeze([
   "mergeable",
@@ -1926,7 +2152,8 @@ export const RISKS = deepFreeze([
 export const RUN_KINDS = deepFreeze([
   "implement",
   "review",
-  "plan"
+  "plan",
+  "chat"
 ]);
 export const RUN_STATES = deepFreeze([
   "starting",
@@ -2030,6 +2257,16 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "web_url",
+    "file": "global",
+    "type": "url",
+    "default": null,
+    "takes_effect": "restart",
+    "editable": false,
+    "why_not": "the address and certificate the views reach the engine with: a wrong value would lock the views out; it needs a restart, and the key file holds a secret",
+    "elevated": false
+  },
+  {
     "setting": "default_node",
     "file": "both",
     "type": "node",
@@ -2052,6 +2289,24 @@ export const SETTINGS = deepFreeze([
     "file": "both",
     "type": "integer",
     "default": 2,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "chat.idle_timeout",
+    "file": "global",
+    "type": "duration",
+    "default": "30m",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "chat.keep",
+    "file": "global",
+    "type": "duration",
+    "default": "30d",
     "takes_effect": "now",
     "editable": true,
     "elevated": false
@@ -2576,6 +2831,42 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "inbox.weights.sync_conflict",
+    "file": "global",
+    "type": "number",
+    "default": 75,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.sync_failed",
+    "file": "global",
+    "type": "number",
+    "default": 70,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.sync_refused",
+    "file": "global",
+    "type": "number",
+    "default": 30,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "inbox.weights.sync_unlinked",
+    "file": "global",
+    "type": "number",
+    "default": 10,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
     "setting": "inbox.weights.update_available",
     "file": "global",
     "type": "number",
@@ -3044,6 +3335,7 @@ export const TICKET_FRONT_MATTER_ORDER = deepFreeze({
     "discovered_from",
     "permissions",
     "external",
+    "from_outside",
     "created",
     "updated"
   ]
@@ -3070,6 +3362,7 @@ export const TOAST_INBOX_KINDS = deepFreeze([
   "pr_closed",
   "accounts_exhausted",
   "pr_blocked",
+  "sync_conflict",
   "update_failed",
   "elevation"
 ]);

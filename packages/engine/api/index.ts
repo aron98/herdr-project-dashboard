@@ -1,6 +1,7 @@
 /** The HTTP API (§13): server, router, human token, errors, health, change feed, web board. */
 export * from "./accounts.ts";
 export * from "./bind.ts";
+export * from "./chats.ts";
 export * from "./contract.ts";
 export * from "./errors.ts";
 export * from "./events.ts";
