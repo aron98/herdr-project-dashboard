@@ -40,7 +40,7 @@ const node = (more: Partial<OmacNodeFacts> = {}): OmacNodeFacts => ({
   skillFolders: [],
   worktreeSkills: false,
   worktreeSettings: [],
-  harness: { folders: new Map(), programs: [], searched: [] },
+  harness: { folders: new Map(), programs: [], interpreters: [], opened: [], searched: [] },
   ...more,
 });
 

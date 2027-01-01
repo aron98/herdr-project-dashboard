@@ -686,6 +686,108 @@ describe("what omac opens for the harness is looked at before each start", () =>
     });
   });
 
+  describe("the folders omac opens beside each bin on the way to the program", () => {
+    const local = (path: string) => join(home, ".local", path);
+    /** Opens the board with a set that lets runs write the folder `write`. */
+    async function setUp(profile: AgentProfile, write: string): Promise<void> {
+      await mkdir(under(write), { recursive: true });
+      await open({
+        global: { agents: agentsOf(profile), permissions: { data: { write: [write] } } },
+      });
+    }
+    /** What a start says once a run has put a link at `folder`, for each kind of run. */
+    async function stopsEachKind(folder: string): Promise<void> {
+      const first = await started();
+      await replaceByLink(folder, documents());
+      const why = `${folder} is a link in a place runs can write`;
+      const second = await next(first);
+      expect(second.error).toContain(why);
+      expect(second.run.state).toBe("failed");
+      expect((await chat()).error).toContain(why);
+      expect((await review(first)).error).toContain(why);
+      expect(starts()).toBe(1);
+    }
+
+    for (const [name, profile] of [
+      ["claude", omac],
+      ["opencode", opencode],
+    ] as const) {
+      test(`${name}: a link in place of ~/.local/lib stops the next run, a review and a chat`, async () => {
+        await install(join(root, "app", name));
+        await mkdir(local("bin"), { recursive: true });
+        await symlink(join(root, "app", name), local(`bin/${name}`));
+        await setUp(profile, "~/.local/lib");
+        await stopsEachKind(local("lib"));
+      });
+
+      test(`${name}: the lib of its interpreter, for each kind of run`, async () => {
+        await install(join(root, "app", name), "#!/usr/bin/env -S board-node --flag\n");
+        await install(join(home, "node/bin/board-node"));
+        moreEnv = { PATH: `${join(root, "app")}:${join(home, "node/bin")}:${PATH}` };
+        await setUp(profile, "~/node/lib");
+        await stopsEachKind(join(home, "node/lib"));
+      });
+    }
+
+    for (const folder of ["lib64", "libexec", "conf"]) {
+      test(`so does one in place of ~/.local/${folder}`, async () => {
+        await install(local("bin/claude"));
+        await setUp(omac, `~/.local/${folder}`);
+        await replaceByLink(local(folder), documents());
+        expect(await refused()).toContain(`${local(folder)} is a link in a place runs can write`);
+      });
+    }
+
+    test("an interpreter that is itself such a link, named by its path", async () => {
+      await install(join(root, "app/claude"), `#!${join(home, "node/board-node")}\n`);
+      await install(join(home, "node/board-node"));
+      await install(join(documents(), "tool"));
+      moreEnv = { PATH: `${join(root, "app")}:${PATH}` };
+      await setUp(omac, "~/node");
+      const first = await started();
+      await replaceByLink(join(home, "node/board-node"), join(documents(), "tool"));
+      expect((await next(first)).error).toContain(
+        `the interpreter of the program claude: ${join(home, "node/board-node")} is a link`,
+      );
+    });
+
+    test("beside a link halfway, and beside a bin that is itself a link", async () => {
+      await install(join(root, "app/claude"));
+      await mkdir(join(home, "tool/bin"), { recursive: true });
+      await symlink("../../../app/claude", join(home, "tool/bin/claude"));
+      await mkdir(join(home, "first/bin"), { recursive: true });
+      await symlink("../../tool/bin/claude", join(home, "first/bin/claude"));
+      await mkdir(join(home, "other"));
+      await symlink("../first/bin", join(home, "other/bin"));
+      moreEnv = { PATH: `${join(home, "other/bin")}:${PATH}` };
+      await setUp(omac, "~/other/lib");
+      const first = await started();
+      await replaceByLink(join(home, "other/lib"), documents());
+      const second = await next(first);
+      expect(second.error).toContain(
+        `${join(home, "other/lib")} is a link in a place runs can write`,
+      );
+      await sh(["rm", join(home, "other/lib")]);
+      // The person's own, where no run can write, but to a closed folder.
+      await symlink(join(home, ".ssh"), join(home, "tool/conf"));
+      await mkdir(join(home, ".ssh"));
+      const third = await next(second.run);
+      expect(third.error).toContain(`omac opens ${join(home, "tool/conf")}, but`);
+      await sh(["rm", join(home, "tool/conf")]);
+      await symlink(documents(), join(home, "tool/conf"));
+      expect((await next(third.run)).error).toBe("");
+    });
+
+    test("nothing beside a bin in the home folder, which omac doesn't open", async () => {
+      await install(join(home, "bin/claude"));
+      moreEnv = { PATH: `${join(home, "bin")}:${PATH}` };
+      await symlink(join(home, ".ssh"), join(home, "lib"));
+      await mkdir(join(home, ".ssh"));
+      await open();
+      await started();
+    });
+  });
+
   test("a folder of the agents' on the PATH, or a relative one", async () => {
     await mkdir(join(home, ".opencode/bin"), { recursive: true });
     moreEnv = { PATH: `${PATH}:${join(home, ".opencode/bin")}` };

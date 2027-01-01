@@ -14,9 +14,10 @@
  * - the run's tool cache in `$XDG_CACHE_HOME/omac` or `~/.cache/omac`, which
  *   omac itself refuses when it is a link;
  * - readable, the folder of the harness's program, of each link on the way
- *   to it, of the interpreter its first line names, and the `lib`, `libexec`
- *   and `conf` beside a `bin`. OpenCode's program is also run outside the
- *   sandbox, to ask for its version;
+ *   to it, and the `lib`, `lib64`, `libexec` and `conf` beside each of those
+ *   that is a `bin`, `sbin` or `libexec`; and the same of the interpreter its
+ *   first line names. OpenCode's program is also run outside the sandbox, to
+ *   ask for its version;
  * - programs omac-herdr and omac run by name, from the `PATH`;
  * - omac's own config, with the person's launch command and the sandbox
  *   profiles, which is closed to every run unless a link leads out of it.
@@ -52,6 +53,10 @@ export interface HarnessFacts {
   folders: ReadonlyMap<string, LookedUp>;
   /** The harness's program, as the `PATH`s omac-herdr may run with find it. */
   programs: readonly LookedUp[];
+  /** The interpreters those name in their first line. */
+  interpreters: readonly LookedUp[];
+  /** Every folder omac opens by following the programs and interpreters, there or not. */
+  opened: readonly LookedUp[];
   /** The folders on the `PATH`. */
   searched: readonly LookedUp[];
 }
@@ -182,10 +187,23 @@ export function harnessProblems(request: HarnessRequest): string[] {
       problems.push(`${name}, which omac opens for every ${harness} run: ${reason}`);
     }
   }
+  const followed: string[] = [];
   for (const program of facts.programs) {
     const reason = programProblem(program, request);
-    if (reason !== undefined) problems.push(`the program ${harness}: ${reason}`);
+    if (reason !== undefined) followed.push(`the program ${harness}: ${reason}`);
   }
+  for (const interpreter of facts.interpreters) {
+    const reason = programProblem(interpreter, request, true);
+    if (reason !== undefined) followed.push(`the interpreter of the program ${harness}: ${reason}`);
+  }
+  // A program that is refused already says more than the folders it leads to.
+  if (followed.length === 0) {
+    for (const folder of facts.opened) {
+      const reason = openedProblem(folder, request);
+      if (reason !== undefined) followed.push(`the program ${harness}: ${reason}`);
+    }
+  }
+  problems.push(...followed);
   problems.push(...searchProblems(request), ...configProblems(request));
   return [...new Set(problems)];
 }
@@ -218,10 +236,14 @@ const isIn = (path: string, place: WritablePlace) =>
 /** The folders beside which omac looks for a program's `lib`. */
 const PROGRAM_FOLDERS = ["bin", "sbin", "libexec"];
 
-/** What is wrong with the harness's program, and what to do. */
-function programProblem(program: LookedUp, request: HarnessRequest): string | undefined {
+/** What is wrong with the harness's program or its interpreter, and what to do. */
+function programProblem(
+  program: LookedUp,
+  request: HarnessRequest,
+  interpreter = false,
+): string | undefined {
   const { found, place, links } = program;
-  const elsewhere = `install ${request.harness} where no run can write, such as with npm install -g or Homebrew`;
+  const elsewhere = `install ${interpreter ? "it" : request.harness} where no run can write, such as with npm install -g or Homebrew`;
   if (found === undefined) return `it can't be followed on the node's disk: ${elsewhere}`;
   const planted = plantedLink(links, request.writable);
   if (planted !== undefined) {
@@ -237,7 +259,7 @@ function programProblem(program: LookedUp, request: HarnessRequest): string | un
       return `${real} is a script in a place runs can write (${home.what}), and omac opens the folder of whatever its first line names: ${elsewhere}`;
     }
     const folder = folderOf(real);
-    if (PROGRAM_FOLDERS.includes(folder.slice(folder.lastIndexOf("/") + 1))) {
+    if (!interpreter && PROGRAM_FOLDERS.includes(folder.slice(folder.lastIndexOf("/") + 1))) {
       return `${real} is in a place runs can write (${home.what}), and omac opens the lib folder beside its own, which may be a link: ${elsewhere}`;
     }
   }
@@ -246,6 +268,18 @@ function programProblem(program: LookedUp, request: HarnessRequest): string | un
     if (closed !== undefined) return `omac opens the folder of ${hop}, but ${closed}: ${elsewhere}`;
   }
   return undefined;
+}
+
+/** What is wrong with a folder omac opens by following the program, and what to do. */
+function openedProblem(at: LookedUp, request: HarnessRequest): string | undefined {
+  const { found, place, links } = at;
+  if (at.odd) return "omac opens a folder on the way to it that has a line break in its path";
+  const planted = plantedLink(links, request.writable);
+  if (planted !== undefined) {
+    return `${planted}, and omac opens what it leads to, as a folder the program may need: remove the link and put the folder itself there`;
+  }
+  const closed = found?.directory ? closedPathReason(found.real, request.closedToRead) : undefined;
+  return closed && `omac opens ${place ?? found?.real}, but ${closed}: use another folder`;
 }
 
 /**

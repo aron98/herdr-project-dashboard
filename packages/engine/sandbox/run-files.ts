@@ -62,19 +62,11 @@ mkdir -m 700 "$base/$1" && printf '%s\\n' "$base/$1"
 `;
 
 /**
- * Prints of each argument, by its index, `path=<index> <d|f> <real path>`
- * when it is there, `place=<index> <path>`, the path with its parent's links
- * followed, and `link=<index> <path>` for each link on the way, the last two
- * also when nothing is there; then `end=yes`. A path with a line break in
- * it, which could pass for a line of its own, counts as not there. One that
- * starts with one of the variables omac goes by is skipped when it isn't
- * set. `odd=<index>` is one that isn't absolute, or has a `.`, `..` or line
- * break in it.
- *
  * `walk <path> <index>` follows the links one by one, as the system does, and
- * sets `at` to where they lead.
+ * sets `at` to where they lead. It prints `link=<index> <path>` for each,
+ * unless the index is empty.
  */
-const FIND_SCRIPT = `nl='
+const WALK_SCRIPT = `nl='
 '
 walk() {
   at="" rest=$1 n=0
@@ -91,7 +83,19 @@ walk() {
   done
   [ -n "$at" ] || at=/
 }
-i=-1
+`;
+
+/**
+ * Prints of each argument, by its index, `path=<index> <d|f> <real path>`
+ * when it is there, `place=<index> <path>`, the path with its parent's links
+ * followed, and `link=<index> <path>` for each link on the way, the last two
+ * also when nothing is there; then `end=yes`. A path with a line break in
+ * it, which could pass for a line of its own, counts as not there. One that
+ * starts with one of the variables omac goes by is skipped when it isn't
+ * set. `odd=<index>` is one that isn't absolute, or has a `.`, `..` or line
+ * break in it. Runs after {@link WALK_SCRIPT}.
+ */
+const FIND_SCRIPT = `i=-1
 for p in "$@"; do
   i=$((i + 1))
   case "$p" in
@@ -117,24 +121,103 @@ done
 echo end=yes
 `;
 
+/** What omac opens beside a program's `bin` (its `prefixSupportDirNames`). */
+const SUPPORT_FOLDERS = ["lib", "lib64", "libexec", "conf"];
+
 /**
- * Adds to the paths to find the program `$harness` and the folders of the
- * `PATH`, and prints which they are (`program=<index>`, `script=<index>` when
- * it starts with `#!`, `searched=<index>`). omac-herdr's wrapper puts three
- * folders before the `PATH`, and without it they come last: both are looked at.
+ * Adds to the paths to find the program `$harness`, what omac opens by
+ * following it and the folders of the `PATH`, and prints which they are:
+ * `program=<index>`, `script=<index>` when it starts with `#!`,
+ * `interpreter=<index>` for the program that line names, `opened=<index>` and
+ * `searched=<index>`. omac-herdr's wrapper puts three folders before the
+ * `PATH`, and without it they come last: both are looked at.
+ *
+ * The opened folders are those omac's `resolveCommandBinaryDirs` gives: of the
+ * program, of each link it leads through and of the file itself, and beside
+ * each `bin`, `sbin` or `libexec` its {@link SUPPORT_FOLDERS}; the same of the
+ * interpreter. Like omac, it takes `..` out of a link's target by its form,
+ * and nothing beside a `bin` in the home folder or one above it. Runs after
+ * {@link WALK_SCRIPT}.
  */
-const SEARCH_SCRIPT = `more="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
-for all in "$more:$PATH" "$PATH:$more"; do
-  rest=$all:
+const SEARCH_SCRIPT = `tidy() {
+  rest=$1 cur=""
+  while [ -n "$rest" ]; do
+    c=\${rest%%/*}
+    case "$rest" in */*) rest=\${rest#*/} ;; *) rest="" ;; esac
+    case "$c" in "" | .) ;; ..) cur=\${cur%/*} ;; *) cur=$cur/$c ;; esac
+  done
+}
+search() {
+  found="" rest=$2:
+  case "$1" in
+    /*) [ ! -e "$1" ] || found=$1; return 0 ;;
+    */*) found=$1; return 0 ;;
+  esac
   while [ -n "$rest" ]; do
     d=\${rest%%:*} rest=\${rest#*:}
     case "$d" in /*) ;; *) continue ;; esac
-    if [ -f "$d/$harness" ] && [ -x "$d/$harness" ]; then
-      echo "program=$#"
-      if [ "$(head -c 2 "$d/$harness" 2>/dev/null | tr -d '\\000')" = '#!' ]; then echo "script=$#"; fi
-      set -- "$@" "$d/$harness"
-      break
-    fi
+    if [ -f "$d/$1" ] && [ -x "$d/$1" ]; then found=$d/$1; return 0; fi
+  done
+}
+named_by() {
+  set -f
+  set -- \${1#??}
+  set +f
+  name=\${1:-}
+  if [ "\${name##*/}" != env ] || [ $# -lt 2 ]; then return 0; fi
+  shift
+  for name in "$@"; do case "$name" in -*) ;; *) return 0 ;; esac; done
+  name=""
+}
+more="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+followed=""
+for all in "$more:$PATH" "$PATH:$more"; do
+  search "$harness" "$all"
+  [ -n "$found" ] || continue
+  program=$found interpreter=""
+  echo "program=$#"
+  line=$(head -c 256 "$program" 2>/dev/null | LC_ALL=C tr '\\000\\r\\v\\f' '    ' | LC_ALL=C head -n 1)
+  case "$line" in '#!'*)
+    echo "script=$#"
+    named_by "$line"
+    if [ -n "$name" ]; then search "$name" "$all"; interpreter=$found; fi ;;
+  esac
+  set -- "$@" "$program"
+  if [ -n "$interpreter" ]; then
+    echo "interpreter=$#"
+    set -- "$@" "$interpreter"
+  fi
+  # Both orders mostly find the same.
+  [ "$program:$interpreter" != "$followed" ] || continue
+  followed=$program:$interpreter
+  for p in "$program" "$interpreter"; do
+    [ -n "$p" ] || continue
+    if walk "$p" ""; then end=$at; else end=""; fi
+    tidy "$p"
+    hops=0
+    while [ -n "$cur" ]; do
+      d=\${cur%/*}
+      echo "opened=$#"
+      set -- "$@" "\${d:-/}"
+      case "\${d##*/}" in bin | sbin | libexec)
+        prefix=\${d%/*}
+        case "\${HOME%/}/" in "$prefix"/*) ;; *)
+          for name in ${SUPPORT_FOLDERS.join(" ")}; do
+            echo "opened=$#"
+            set -- "$@" "$prefix/$name"
+          done ;;
+        esac ;;
+      esac
+      if [ -L "$cur" ] && [ $hops -lt 32 ]; then
+        hops=$((hops + 1))
+        to=$(readlink "$cur")
+        case "$to" in /*) tidy "$to" ;; *) tidy "$d/$to" ;; esac
+      elif [ "$cur" != "$end" ]; then
+        cur=$end
+      else
+        cur=""
+      fi
+    done
   done
 done
 rest=$PATH:
@@ -244,7 +327,7 @@ for name in ${WORKTREE_SETTINGS.join(" ")}; do
 done
 harness=$6
 shift 6
-${SEARCH_SCRIPT}${FIND_SCRIPT}`;
+${WALK_SCRIPT}${SEARCH_SCRIPT}${FIND_SCRIPT}`;
 
 /** `$1` the profile's name, `$2` its text: written whole, for the node user alone. */
 const WRITE_PROFILE_SCRIPT = `umask 077
@@ -431,6 +514,8 @@ export function parseProfileFacts(output: string, entries: readonly string[]): P
         }),
       ),
       programs: listed("program"),
+      interpreters: listed("interpreter"),
+      opened: listed("opened"),
       searched: listed("searched"),
     },
   };
@@ -451,9 +536,13 @@ async function skillFolders(
   const output = await must(
     "look up the folders of the run's skills",
     node,
-    runtime.exec(node, guardedScript(`shift\n${FIND_SCRIPT}`, [FIND_PATHS, ...folders]), {
-      timeoutSeconds: 30,
-    }),
+    runtime.exec(
+      node,
+      guardedScript(`shift\n${WALK_SCRIPT}${FIND_SCRIPT}`, [FIND_PATHS, ...folders]),
+      {
+        timeoutSeconds: 30,
+      },
+    ),
   );
   requireEnd(output);
   const paths = pathsThere(readLookups(output), folders);

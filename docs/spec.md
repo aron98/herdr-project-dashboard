@@ -4313,17 +4313,22 @@ for a node that can take it before the person is asked; `default`'s
     Herdr app, or to `~/.local/bin`. One that isn't an absolute path, or isn't
     a folder, is refused too. For the caches, only the folder itself may
     be the person's link, where no run can write. To fix it, put the folder
-    itself where the link is. A missing folder is fine: omac makes it. The
-    engine reads these variables, and the `PATH` below, from the environment
-    herdr-core runs programs with, which it also gives a run's terminal.
+    itself where the link is. A missing folder doesn't stop the start: omac
+    makes a config home that `CLAUDE_CONFIG_DIR` names, OpenCode's data folders
+    and its own caches, and leaves out any other, such as a missing
+    `~/.claude`, which the harness then can't write. The engine reads these
+    variables, and the `PATH` below, from the environment herdr-core runs
+    programs with, which it also gives a run's terminal.
   - **The harness's program.** omac makes the program's folder readable, those
-    of the links on the way to it, of the interpreter its first line names, and
-    the `lib` folder beside a `bin`; and it runs `opencode --version`
+    of the links on the way to it, and the `lib`, `lib64`, `libexec` and `conf`
+    folders beside each of those that is a `bin`, `sbin` or `libexec`; the same
+    for the interpreter its first line names; and it runs `opencode --version`
     outside the sandbox. The engine finds the program as omac-herdr would. The
-    run doesn't start when a link on the way is where a run can write, when
-    OpenCode's program is, or when Claude Code's is there and is a
-    script or in a `bin` folder. Claude Code's own installer
-    puts a plain program in `~/.local/share/claude/versions`, which is fine;
+    run doesn't start when a link on the way to any of these is where a run can
+    write, when one leads to a folder closed to sets, when OpenCode's program
+    or its interpreter is where a run can write, or when Claude Code's is there
+    and is a script or in a `bin` folder. Claude Code's own installer puts a
+    plain program in `~/.local/share/claude/versions`, which is fine;
     OpenCode's puts one in `~/.opencode/bin`, which isn't: install it with
     npm or Homebrew.
   - **The `PATH`** herdr-core runs programs with has an entry that isn't an
