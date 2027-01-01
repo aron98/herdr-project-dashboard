@@ -14,8 +14,9 @@ gh api -X PUT repos/aron98/herdr-project-dashboard/rulesets/<id> --input <file>.
 | `release-tag-creation.json` | Tags `v*` | Only repository admins can create them. |
 
 The required status check `ci` is the job in `.github/workflows/ci.yml`
-(GitHub Actions, integration id 15368). Renaming that job means updating
-`main.json` in the same pull request. The branch does not have to be up to date
+(GitHub Actions, integration id 15368). It passes only when every other job
+of that workflow did, so a new job belongs in its `needs` and its check.
+Renaming it means updating `main.json` in the same pull request. The branch does not have to be up to date
 with `main` before merging (`strict_required_status_checks_policy: false`), so
 stacked pull requests don't need a rebase just to satisfy the check.
 
