@@ -1,7 +1,7 @@
 // Copied by mods/build.ts from mods/shared/board-form.js; do not edit.
 /**
  * The pieces the forms of the board mods are drawn from (New ticket, New
- * from prompt, New project, Schedules): fields that keep their input
+ * from prompt, New project, Schedules, Chat): fields that keep their input
  * states, rows with the engine's problems under them, chips and buttons.
  * What a form means (its fields, what it sends, how a refusal reads) is in
  * `lib/view-actions.js`, shared with the web board.
@@ -18,7 +18,7 @@ export class FormFields {
    * @param {{
    *   edit: (field: string, text: string, cx: any) => void;
    *   submit?: (cx: any) => void;
-   *   leave: () => void;
+   *   leave: (field: string) => void;
    * }} on `submit`: Enter in a one-line field. `leave`: Esc in a field.
    */
   constructor(on) {
@@ -59,6 +59,11 @@ export class FormFields {
     entry.state.set_value(text);
   }
 
+  /** What the field holds. @param {string} field */
+  text(field) {
+    return this.fields.get(field)?.text ?? "";
+  }
+
   /** @param {string} field */
   focus(field) {
     this.fields.get(field)?.state.focus();
@@ -78,7 +83,7 @@ export class FormFields {
       .on_key_down((e, cx) => {
         if (e.key !== "escape") return;
         cx.stop_propagation();
-        this.on.leave();
+        this.on.leave(field);
         cx.notify();
       });
   }

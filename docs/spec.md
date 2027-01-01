@@ -514,7 +514,19 @@ first, with their titles and whether one is open, and **New chat**.
   `accounts_exhausted`, a node that can't take it) is shown with its
   reason.
 - It follows the change feed (`kind: "chat"`, §13.1) and reads only the
-  messages it doesn't have.
+  messages it doesn't have. A read that fails is tried again every 15
+  seconds.
+- A long chat shows its latest 300 messages, with **Show earlier** above
+  them, which goes back through the others, and **Show later** below them
+  on the way back: never more at once, since the app interrupts a draw that
+  takes too long.
+- It stays on the chat it shows, also when that chat ends or another opens,
+  and keeps what is typed and not sent per chat, while the tab is open.
+  Opened from the palette ("Board: chat"), without a project, it asks for
+  one first.
+- **Go to agent** works when the app shows the run's terminal; otherwise it
+  says so and names `board nodes connect` and the web board, since a chat
+  run has no ticket for `board attach` (§7.10).
 
 #### Schedules
 
@@ -608,7 +620,7 @@ problems show under the fields. The new project's board opens.
 
 The mods register palette entries ("Board: open project…", "Board: inbox",
 "Board: new ticket", "Board: new from prompt", "Board: new project",
-"Board: schedules", "Board: settings"). Default keys are suggested in
+"Board: schedules", "Board: chat", "Board: settings"). Default keys are suggested in
 a `keys.json` that ships with the mods. The installer merges it and asks
 before taking a key the person already uses. The suggested keys use `cmd-`;
 on systems other than macOS the installer binds them with `ctrl-`.
@@ -3351,7 +3363,9 @@ engine's `t7`). If that terminal is among the app's agents (`agents()`),
 they use the native path (D66). "Go to agent" is offered on the inbox's
 `agent_blocked` items, on a double-click of a card with a run in progress,
 and on the ticket dialog's Runs tab, which also peeks at a terminal the app
-shows (`terminal.peek`).
+shows (`terminal.peek`). A planning or chat run has no ticket, so `board
+attach <KEY>` can't reach it: for one the app doesn't show, the mods say so
+and name `board nodes connect` and the web board instead (D151).
 
 **Security:**
 - Attaching is a **human-only** action: run tokens can never attach, because
