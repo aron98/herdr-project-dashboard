@@ -217,7 +217,12 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
       <div class="chat-list">
         <div class="section-head">
           <h1>Chat</h1>
-          <button type="button" disabled={opening} onClick={() => start(newChatRequest(project))}>
+          <button
+            type="button"
+            // Until the chats are read, the page can't know that one is open and ask first.
+            disabled={opening || listed === null}
+            onClick={() => start(newChatRequest(project))}
+          >
             {opening ? "Opening…" : CHAT_ACTION_LABELS.new}
           </button>
         </div>
