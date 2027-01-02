@@ -144,7 +144,9 @@ The columns in detail (D38):
   names no ticket; the same rule holds everywhere, for `deps_done` and the
   dependency graph too. A ticket with a `blocked` run counts whatever its
   state, such as a review run that is blocked.
-- `⏲` is the earliest next run of the project's enabled schedules.
+- `⏲` is the earliest next run of the project's enabled schedules. While the
+  project is paused (§7.1) there is none, and the row says `⏸ paused` in
+  its place.
 
 - Above the rows, an **Inbox** row shows the total `⚑` count and a dot for
   the connection to the engine (grey when live, red when it can't be reached,
@@ -157,6 +159,9 @@ The columns in detail (D38):
   account it isn't shown. Clicking it opens the settings view's Accounts
   page (the web board's Settings page, §3.4). A row's `●` runs don't change
   with the pool.
+- Under the rows, **Pause everything** pauses every project (§7.1), after
+  asking whether the running agents finish or end now; while everything is
+  paused, the drawer says since when and offers **Resume everything**.
 - Clicking a row opens that project's board as a tab (`board-view`). Clicking
   `⚑` opens the inbox (`board-inbox`) as a dialog, filtered to the project.
 - The drawer's row colour is the project's most urgent state:
@@ -248,7 +253,9 @@ Actions per item:
   the ticket in an `active` state, so an implementation run's item whose ticket is in another state, such as
   `review`, offers only Cancel run too (the item's `state_category` says
   which). While the ticket waits for the person to accept an outsider's text
-  (§14.7) no run of it can start, so Restart isn't offered. Take over and
+  (§14.7) no run of it can start, so Restart isn't offered; neither is it
+  while the item's project is paused (§7.1), which the item says (`⏸
+  paused`). Take over and
   Cancel run ask first (Enter and Esc keep the run). The engine's refusal is
   shown with its reason (`not_restartable`, `cannot_take_over`,
   `at_capacity`, `not_latest`, `accounts_exhausted`, …); after an action, a line says what it did,
@@ -336,8 +343,11 @@ Interactions:
   the dialog (D66).
 - **Hovering a card** highlights its dependencies and dependents.
 - Toolbar: project switcher, filter (text, label, type), "New ticket",
-  "New from prompt" (§9.1), "Chat" (§9.3, below), "Schedules", "Workflow" (opens the editor) and
-  "Settings" (the project's settings, below). Opened without a project, the
+  "New from prompt" (§9.1), "Chat" (§9.3, below), "Schedules", "Workflow" (opens the editor),
+  "Settings" (the project's settings, below) and **Pause** or **Resume**
+  (§7.1). Pause asks whether the running agents finish or end now; while the
+  project is paused, a line under the toolbar says since when. While
+  everything is paused it says so, and it is resumed in the pulse. Opened without a project, the
   board lists the projects to pick from, with **New project** (below).
 - **New ticket** opens the ticket dialog on an empty ticket (Details and
   Dependencies, in the first `todo` state that doesn't `notify`, §13.3);
@@ -589,7 +599,12 @@ Its pages, in a side list:
   while it links or syncs and every 30 s otherwise, also when a request
   failed or the project isn't linked. A `sync_failed` item
   opens the page at the section: `/projects/<slug>/settings#sync` on the
-  web, `props: {project, section: "sync"}` in the mod.
+  web, `props: {project, section: "sync"}` in the mod. Each project's page
+  also has **Pause** or **Resume**, and **Delete project…** (§7.1): it shows
+  what the project holds, the work that isn't merged first among what to
+  know, offers to close its open pull requests, and deletes once the
+  project's name is typed. What is left on the page then says how to put
+  the project's folder back.
 
 Every page follows §12.5: fields validated by the engine as they are
 edited (`dry_run`), the settings that stay in files shown read-only with
@@ -674,12 +689,12 @@ the same private network as the API (§13.1).
 
 | Page | Content | Matches |
 |---|---|---|
-| **Home** | The pulse rows (§3.1), with the Accounts row, above the inbox (§3.1, level 1), with its actions (Open, Go to agent, Dismiss, and Restart, Take over and Cancel run on a run's item), and **New project** | Pulse drawer + inbox mod |
-| **Board** | One project's board: columns, swimlanes, cards, glyphs, filter, with New ticket, New from prompt and Chat | Board mod |
+| **Home** | The pulse rows (§3.1), with the Accounts row, above the inbox (§3.1, level 1), with its actions (Open, Go to agent, Dismiss, and Restart, Take over and Cancel run on a run's item), **New project**, and **Pause everything** or **Resume everything** (§7.1) | Pulse drawer + inbox mod |
+| **Board** | One project's board: columns, swimlanes, cards, glyphs, filter, with New ticket, New from prompt, Chat, and Pause or Resume (§7.1) | Board mod |
 | **New ticket** | An empty ticket's Details and Dependencies, with Create | Ticket dialog on a new ticket |
 | **Ticket** | The ticket dialog's tabs: Details (editable), Dependencies, Review (with Approve, Request changes, Cancel), Runs (with Restart, Take over, Cancel run), History | Ticket mod |
 | **Schedules** | The project's schedules, with enable and disable, New schedule, and the schedule editor (Save, Delete) | Schedules view |
-| **Project settings** | The project's settings and profiles (§12.5), and its issue sync (§14) with Link, Sync now and Unlink | Settings view, Projects |
+| **Project settings** | The project's settings and profiles (§12.5), and its issue sync (§14) with Link, Sync now and Unlink, and Pause or Resume and Delete (§7.1) | Settings view, Projects |
 | **New project** | The settings `board project add` takes and the clones, with Create | Settings view, New project |
 | **Draft** | A breakdown proposal as a checkbox tree, with Accept and Discard (§9.1) | Draft view |
 | **Chat** | The project's chats and one chat's messages, with Send, New chat, Reopen, Rename, End chat and Delete (§9.3) | Board mod: Chat |
@@ -2119,6 +2134,7 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
 ├── config/
 │   └── config.toml               a copy of the global config, for history only (§12.5)
 ├── data-format                   the data format's version, an integer (§4.6)
+├── retired-keys.json             the highest ticket number of each deleted project's key prefix (§5.2)
 ├── projects/
 │   └── dash/
 │       ├── project.toml          project settings (§12.2)
@@ -2146,6 +2162,8 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
     ├── attach.jsonl              attach sessions: who, which run, when, how long (§7.10)
     ├── accounts.json             accounts marked unavailable after a usage limit, and until when (§7.11)
     ├── grants.json               elevations the person approved, until the run they are for starts (§7.12)
+    ├── paused.json               what is paused, since when, and whose agents are to end (§7.1)
+    ├── removals.json             deleted projects that still have something on their nodes (§7.1)
     ├── sync/
     │   └── dash.json             a linked project's issue sync: each ticket's base and the poll cursor (§14.5)
     ├── chats/
@@ -2155,6 +2173,7 @@ The engine owns one data folder, `~/.local/share/herdr-board/` by default
 
 `runtime/inbox.json`, `runtime/entered.json`, `runtime/schedules.json` and
 `runtime/prs.json`, `runtime/accounts.json`, `runtime/grants.json`,
+`runtime/paused.json`, `runtime/removals.json`,
 `runtime/sync/` and `runtime/chats/` (§9.3) are the engine's own; one that
 is invalid is reported and never written over (§5.6).
 
@@ -2240,6 +2259,10 @@ Rules:
   `PATCH` changes it; the ticket's state says nothing of it, and it stays
   when the workflow changes, the project is unlinked or the issue is gone.
   A hand edit of it is the person's word and is taken.
+- A deleted project's ticket numbers aren't used again (§7.1): the engine
+  keeps the highest one per key prefix in `retired-keys.json`, and a project
+  added later with that prefix goes on after it, so its tickets never meet
+  the branches, pull requests and issues the old ones left.
 - The section `## Acceptance criteria` is what the reviewer checks against
   (§8). A ticket without it is accepted, but its card shows a warning badge
   and the review runs without a checklist.
@@ -2500,7 +2523,9 @@ Update all direct dependencies to their latest minor versions…
   settings or workflow edit) keeps that last valid version too. Invalid
   settings or workflow edits likewise keep the project as it was loaded. A
   project folder deleted by hand is unloaded and reported as a problem in the
-  engine's status until it comes back. Review rounds and drafts edited by
+  engine's status until it comes back; one deleted through the board (§7.1)
+  isn't a problem, and its deletion is a commit of its own, `Delete project
+  <slug>`. Review rounds and drafts edited by
   hand are reloaded the same way. A ticket whose state was changed by hand has
   no known entry time (§11) until that change is committed.
 - The engine's writes and its handling of hand edits run one at a time, in
@@ -2526,7 +2551,8 @@ Update all direct dependencies to their latest minor versions…
   hand, say) goes to the engine's status and is never written over: the
   engine reads it as empty and, until the person fixes or removes it and
   the engine restarts, refuses changes to the inbox and keeps the state
-  entries it records in memory only (§11).
+  entries it records in memory only (§11). With an invalid
+  `runtime/paused.json` every project counts as paused (§7.1).
 
 ---
 
@@ -2740,6 +2766,80 @@ A ticket is **ready** for an implementation run when all of these hold:
 The dispatcher runs whenever something relevant changes (a ticket, a run, a
 schedule) and at least every 30 seconds.
 
+#### Pausing
+
+The person can **pause** a project, or **everything**, which pauses every
+project, also one added later. In a paused project nothing starts: no
+implementation, review, rework or planning run, no hand-off (§7.11) of one,
+no restart (a 409 `project_paused`), and no schedule's ticket (§10). What
+isn't a start goes on: the running agents, submissions, the person's moves
+and decisions, pull requests (§8.5), the issue sync and the clean-up. A run
+that rested goes on when its agent works again (§7.8), too, unless the pause
+ends the agents. The person may still open, and go on with, a chat (§9.3),
+since that is theirs to start.
+
+- Pausing asks what becomes of the **running agents**. *Let them finish*:
+  their runs go on to their end, a run that is starting included. *End them
+  now*: every run started until then ends and its terminal is removed, and
+  an open chat ends as if the person had ended it. An implementation or
+  planning run becomes `stopped`, so its item offers Restart once the
+  project is resumed; a review run is dropped as if it had never started, so
+  the ticket gets another one by itself; a run that had submitted is
+  `submitted`. The agent of a stopped run that still rests ends too, and
+  the run stays as it is, but no longer `rested`. Its worktree and branch
+  stay. An agent on a node that can't be
+  reached is named in the answer, and ended when the node is back. Pausing
+  again with *end them now* ends the agents that were to finish.
+- The pause is kept in `runtime/paused.json`, so it holds after an engine
+  restart, and "end them now" goes on. While that file is invalid every
+  project counts as paused, and pausing and resuming are refused (409
+  `invalid_file`): an agent that starts although the person paused it costs
+  more than one that waits.
+- **Resuming** a project lifts its own pause, and resuming everything the one
+  of everything: a project that was paused by itself stays so. One project
+  can't be resumed while everything is paused (409 `all_paused`).
+- It shows in the pulse, on the board and on the project's inbox items
+  (§3.1).
+
+#### Deleting a project
+
+The person can **delete** a project. First the board shows **what it holds**:
+its tickets and how many are open, its open runs and chats, its schedules, its
+worktrees, its linked issues and its open pull requests, and by name every
+branch `board/<KEY>` and worktree with **work that isn't merged** (commits
+that aren't in the base branch, and changes that aren't committed). A branch
+whose changes are all in the base, as after a squash merge, isn't named. It
+looks on each node the project's runs were on, after a fetch; a node that can't
+be reached is named as unknown. Then it asks for the project's name. The
+deletion is refused (409 `confirmation_required`, with the new answer) when
+what was shown isn't what the project holds by then.
+
+Deleting it:
+- starts nothing in it any more, and ends its agents and chats;
+- removes the project's folder in **one commit**, after committing what
+  changed before, so it can be **put back from the history**. The answer has
+  the command, `git -C <data folder> checkout <commit> -- projects/<slug>`.
+  The project is there again as soon as its folder is, with its tickets and
+  settings but without its runs and chats;
+- removes what `runtime/` has of it: its runs and their tokens, chats
+  (invalid files too, unlike §5.6), inbox notices, pull request records,
+  grants, schedule records, sync records and its pause. The attach log
+  (§7.10) is kept;
+- removes its runs' terminals, and the worktrees the board made for them with
+  the changes that aren't committed there, on every node. A node that can't be
+  reached is named in the answer and cleaned up when it is back: what is left
+  to do is in `runtime/removals.json` before anything goes, so an engine that
+  stops meanwhile goes on with it.
+
+What **stays**: the clones and every branch, and on the forge the issues and
+pull requests, unless the person ticks that the open pull requests are
+closed. When one can't be closed, nothing is deleted (502 `pr_close_failed`).
+
+A project added later with the same slug or key prefix meets nothing of the
+old one: the clean-up goes by the old runs' ids, ticket numbers go on after
+the old ones (§5.2), and the old clone is moved aside when it is of another
+repository (§7.5).
+
 ### 7.2 Order
 
 Among ready tickets of a project, the dispatcher picks in this order:
@@ -2826,6 +2926,7 @@ nodes too; a planning run that can't be placed is refused with the reason
 | Review runs per project | 2 | `max_reviewers` |
 | Runs per node (all projects) | none | `[nodes.<name>] max_agents` |
 
+In a paused project nothing starts, whatever the limits say (§7.1).
 A planning run (§9.1) and a chat run (§9.3) count against `max_agents`. Runs count while they
 are unfinished (`starting`, `working`, `blocked`; a resting chat run is
 `working`, §7.8), except those of a
@@ -2843,6 +2944,12 @@ through the node runtime (`hc exec --on <node>`):
 1. Make sure the project's clone exists at the configured path
    (`[nodes.<name>] clone = "~/src/dash"` in `project.toml`; without one,
    `~/.herdr-board/repos/<project>`, D52). If missing, clone it from `repo`.
+   When the default path has a clone of another repository before the
+   project's first run on the node, a deleted project's with the same slug
+   (§7.1), it is renamed to
+   `<project>.old-<n>`, since its branches may hold work, and the project
+   gets a clone of its own; while a worktree still uses it, the preparation
+   fails and says so.
 2. Fetch, then create a worktree for the ticket:
    `<worktree_root>/<project>/<KEY>` on branch `board/<KEY>`, from the
    project's `base_branch` **on the remote**, `origin/<base_branch>`
@@ -5305,6 +5412,11 @@ to chat runs: the person ends a chat, and reopens it. `POST
 run restart`, `cancel` and `take-over`, are refused (409 `chat_run`, naming
 the chat).
 
+A paused project (§7.1) doesn't keep the person from a chat: it can be
+opened, reopened, go on and be handed off. A pause that ends the running
+agents ends the open chat, as `person`, and deleting the project deletes
+its chats.
+
 **History.** A chat has an `id`, a `title`, the `project`, when it was
 `created` and last `updated`, its runs, what its current run's agent is
 doing (`agent`: `working`, `resting` or `blocked`, §7.8; `null` once it
@@ -5454,6 +5566,9 @@ unsandboxed, with what that refuses and the warnings it shows. Where
   and made again with the same id, say) starts from the time the engine
   sees it too. While that file is invalid, the records are kept in memory
   only, and after a restart every schedule starts from then.
+- **While its project is paused** (§7.1) a schedule makes no ticket; the
+  times that pass count as handled, as while it is disabled, so none is
+  made up for on resuming.
 - **`{{date}}`** is the run's cron time as `YYYY-MM-DD` in the schedule's
   time zone, filled into every string of the template and its body.
 - A run that can't create its ticket (`spawn_into` isn't a state of the
@@ -5522,6 +5637,8 @@ open ticket isn't done or cancelled. A `pr_failed` item is open while the step i
 names still fails, and a `pr_blocked` item while the ticket stays in its
 state and its pull request still can't merge for that reason (§8.5); a
 ticket's newer `pr_failed` or `pr_blocked` notice replaces its earlier one.
+Notices of a deleted project go with it (§7.1), and the items of a paused
+one stay, marked `paused`.
 A `sync_failed` notice has a project but no ticket: it is open while the
 project's sync still fails, and a newer one replaces it. `sync_refused` and
 `sync_unlinked` notices are informational: open until dismissed, and a
@@ -6287,7 +6404,10 @@ them as the person would (§14).
 | `GET /v1/inbox?project=` | Ranked inbox items |
 | `POST /v1/inbox/:id/dismiss` | Dismiss an informational or update item |
 | `GET /v1/projects` / `POST /v1/projects` | List / create projects |
-| `GET /v1/projects/:slug` / `PATCH` | Project settings (§12.5) |
+| `GET /v1/projects/:slug` / `PATCH` | Project settings (§12.5), and, while it is paused, `paused` |
+| `POST /v1/pause` / `/v1/resume`; `POST /v1/projects/:slug/pause` / `resume` | Human token only: pause every project or one, `{ "agents": "finish" \| "end" }` (default `finish`), or lift that pause (§7.1). Answers `{ paused, running }`: the pause that holds now (`{ since, all }`, or `null`), and the runs still going on, after `end` those whose agent couldn't be ended yet |
+| `GET /v1/projects/:slug/removal` | Human token only: what the project holds, and `seen`, which names this answer (§7.1) |
+| `DELETE /v1/projects/:slug` | Human token only: delete the project, `{ "name", "seen", "close_pull_requests"? }`: its name or slug, and the `seen` of what was shown. Answers `{ project, commit, restore, waiting_nodes, closed_pull_requests }`. Refused with 400 `wrong_name`, 409 `confirmation_required` (`details.preview`: what it holds now), 409 `invalid_file` while a file it would change is invalid, or 502 `pr_close_failed` (§7.1) |
 | `GET /v1/projects/:slug/workflow` / `PUT` | Effective workflow / replace the project's workflow (validated) |
 | `GET /v1/projects/:slug/board` | Columns, lanes and cards in display order |
 | `GET /v1/projects/:slug/tickets?status=&type=&q=` | Search tickets |
@@ -6870,7 +6990,8 @@ back (a `board` of another version); `board_version` is what
 
 ### 13.4 CLI
 
-`board` mirrors the API: `board init`, `board project add`, `board ticket new
+`board` mirrors the API: `board init`, `board project add | pause | resume |
+delete`, `board pause`, `board resume`, `board ticket new
 | show | list | edit | move | accept`, `board submit`, `board review submit`,
 `board draft submit | show | accept | discard`, `board plan`,
 `board chat [list | end | rename | delete | reply]`,
@@ -6906,6 +7027,13 @@ creates a discovered ticket with a run's token (§9.2), finding the project
 from `<KEY>` when it is left out, and says when the engine added it to a
 duplicate as a comment instead. The CLI finds the engine through `BOARD_URL` and
 `BOARD_TOKEN` (set in agent runs, §7.6), else `client.toml` (§12.4).
+`board project pause <slug>` and `board pause` pause a project or everything
+(§7.1); `--finish` lets the running agents finish and `--end` ends them now.
+Without either it pauses, and while agents run asks on a terminal whether to
+end them. `board project resume <slug>` and `board resume` lift the pause.
+`board project delete <slug>` prints what the project holds, then asks for
+its name, or takes it from `--name`; `--close-pull-requests` closes its open
+pull requests, and `--dry-run` only prints.
 `board run restart | cancel | take-over <run id or KEY>` acts on a run
 (§7.8) as the inbox and the Runs tab do, for scripts and for when no view
 is at hand; a ticket's key stands for its latest implementation run, or for
@@ -6978,6 +7106,9 @@ board has a counterpart in both the web board (§3.4) and the mods (§3.1):
 | Command | Web board | Mods |
 |---|---|---|
 | `board project add` | Home: **New project**, under the pulse rows, opens the New project page | Settings view: New project; the board's project list |
+| `board project pause` / `resume` | Board's toolbar and Project settings: **Pause**, **Resume** | Board's toolbar and Settings view: Projects, the same |
+| `board project delete` | Project settings: **Delete project…** | Settings view: Projects, the same |
+| `board pause` / `board resume` | Home: **Pause everything**, **Resume everything** | Pulse drawer: the same |
 | `board ticket new` | Board: New ticket (its requested permission sets for `--permission`) | Board: New ticket; palette "Board: new ticket" (the same) |
 | `board ticket show` | Ticket page | Ticket dialog |
 | `board ticket list` | Board: filter | Board: filter |
@@ -7086,6 +7217,9 @@ table (§12.2):
   they are, and the tickets keep `external` (§5.2), so linking the same
   repository again finds their issues; fields that differ then are handled
   as after a lost record (§14.5).
+- **Deleting** the project (§7.1) ends its sync the same way: what the sync
+  is writing to GitHub ends first, then its records go and the issues stay
+  as they are.
 - `[sync] repo` can't be changed while linked (a 409 `sync_relink`):
   unlink, then link the other repository.
 

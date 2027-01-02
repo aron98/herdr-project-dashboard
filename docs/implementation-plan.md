@@ -545,6 +545,8 @@ config files, can also be done in the web board and the Herdr mods (spec
 - A parity test that lists every `board` command and fails when one has
   neither a counterpart in both views nor a place on §13.4's list of
   exceptions (M14.5).
+- Pausing a project or everything, and deleting a project, in the engine, the
+  CLI, the web board and the mods (spec §7.1) (M14.10).
 
 **Done when:** every `board` command that acts on the board has a
 counterpart in both the web board and the mods, checked by the parity test;
