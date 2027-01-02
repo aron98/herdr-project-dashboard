@@ -22,6 +22,7 @@ import {
 } from "../../packages/core/index.ts";
 import { DEFAULT_FEED_OPTIONS } from "../../packages/engine/api/events.ts";
 import { apiRouter, createHandler } from "../../packages/engine/api/server.ts";
+import { followedRuns } from "../../packages/engine/dispatch/placement.ts";
 import {
   type NodesResponse,
   NodesService,
@@ -235,7 +236,7 @@ async function api(runtime: FakeRuntime, driver: RunDriver) {
       store,
       startedAt: NOW,
       feed: DEFAULT_FEED_OPTIONS,
-      nodes: new NodesService(topology, runtime),
+      nodes: new NodesService(topology, runtime, { runs: () => followedRuns(store, topology) }),
       now: () => NOW,
     }),
     TOKEN,

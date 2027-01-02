@@ -547,8 +547,8 @@ test("a refused first message stays typed, and ending a named chat lets it throu
 }) => {
   const slug = await createProject(request);
   const other = await createProject(request);
-  const busy = await openChat(request, other, "Other talk");
   const idle = await endedChat(request, other, "Third talk");
+  const busy = await openChat(request, other, "Other talk");
   const chats = [
     { id: busy, title: "Other talk", project: other },
     { id: idle, title: "Third talk", project: other },

@@ -38,7 +38,14 @@ import { FakeRuntime, type FakeTerminal } from "../../../test/fake-runtime/runti
 import { httpsProxy } from "../../engine/api/https-proxy.test-helpers.ts";
 import { selfSignedCertificate } from "../../engine/api/tls.test-helpers.ts";
 import { GitHubAppService } from "../../engine/forge/github/credentials.ts";
-import { ChatService, NodesService, Store, startServer, Topology } from "../../engine/index.ts";
+import {
+  ChatService,
+  followedRuns,
+  NodesService,
+  Store,
+  startServer,
+  Topology,
+} from "../../engine/index.ts";
 import { GlobalSettings } from "../../engine/settings/global.ts";
 import { SyncService } from "../../engine/sync/service.ts";
 import { buildWebBundle } from "../bundle.ts";
@@ -71,6 +78,7 @@ const runtime = new FakeRuntime({ topology }).machine(
   "it is switched off",
 );
 const nodes = new NodesService(topology, runtime, {
+  runs: () => followedRuns(store, topology),
   onError: () => {},
   // A check after a node's change is named on the feed (§13.1), as in `main.ts`.
   onChecking: () => store.changes.record({ kind: "nodes" }),
