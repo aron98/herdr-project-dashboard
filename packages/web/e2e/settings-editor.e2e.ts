@@ -657,10 +657,10 @@ function titles(file: "global" | "project"): string[] {
   return settingSections(SETTINGS, file).map((section) => section.title);
 }
 
-/** The page's sections in order, by their headings; the nodes' settings are part of Nodes. */
+/** The page's sections in order, by their headings, without those inside Accounts and Nodes. */
 async function headings(page: Page): Promise<string[]> {
   const all = await page.locator(".settings h2").filter({ visible: true }).allTextContents();
-  return all.filter((heading) => heading !== "Node settings");
+  return all.filter((heading) => !["Account settings", "Node settings"].includes(heading));
 }
 
 test.describe("the guidance (§12.5)", () => {
@@ -737,7 +737,8 @@ test.describe("the guidance (§12.5)", () => {
     await add("New permission set's name", "Add permission set", uniqueName("p"));
     await expectFields("global");
     await page.getByRole("button", { name: "Discard" }).click();
-    await openProjectSettings(page, slug);
+    await page.goto(`/projects/${slug}/settings`);
+    await expect(page.getByTestId("guide-project")).toBeVisible();
     await expectFields("project");
   });
 
