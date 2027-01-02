@@ -469,7 +469,11 @@ export class Dispatcher {
         );
       }
     }
-    await recordHeldHandoffs(this.options.store, project, held);
+    try {
+      await recordHeldHandoffs(this.options.store, project, held);
+    } catch (error) {
+      this.onError(error);
+    }
   }
 
   /**
