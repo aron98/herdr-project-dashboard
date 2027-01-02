@@ -67,6 +67,7 @@ import {
   worktreeNodeLacks,
 } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
+import { signedOutFor } from "./sign-in.ts";
 import {
   checkSandbox,
   deliver,
@@ -101,7 +102,8 @@ export interface ReviewPlanOptions extends RoutingNotes {
   reachability: NodesResponse | undefined;
   /**
    * Collects the tickets that wait because no node has what their run needs
-   * (§7.3), with the reason of their notice; the caller raises it.
+   * (§7.3), or its agent is signed out there (§7.8), with the reason of
+   * their notice; the caller raises it.
    */
   waiting?: { ticket: Ticket; reason: string }[] | undefined;
   /** The time, for the accounts' marks (§7.11); now by default. */
@@ -131,6 +133,33 @@ export function waitsForAccount(
     marks: options.accountMarks,
   });
   return noteUnroutable(options, project.slug, ticket, kind, refused) !== undefined;
+}
+
+/**
+ * Whether a ticket's run of `kind` would stop at its agent's sign-in screen
+ * on `node` (§7.8), so it waits; `options.waiting` gets the reason, unless a
+ * run's own item says so.
+ */
+export function waitsForSignIn(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+  kind: "implement" | "review",
+  profile: string,
+  node: NodeSpec,
+  options: ReviewPlanOptions,
+): boolean {
+  const out = signedOutFor({ ...options, store }, project, {
+    kind,
+    ticket,
+    profile,
+    node: node.name,
+    now: options.now ?? new Date(),
+    marks: options.accountMarks,
+  });
+  if (out === undefined) return false;
+  if (!out.shown) options.waiting?.push({ ticket, reason: out.reason });
+  return true;
 }
 
 /**
@@ -286,6 +315,7 @@ export function planReview(
     if (capacityFor(store, topology, project, "review", undefined, replaced) !== true) continue;
     if (capacityFor(store, topology, project, "review", node.name, replaced) !== true) continue;
     if (waitsForAccount(store, project, ticket, "review", needed.profile, options)) continue;
+    if (waitsForSignIn(store, project, ticket, "review", needed.profile, node, options)) continue;
     return { ticket, profile: needed.profile, node };
   }
   return undefined;

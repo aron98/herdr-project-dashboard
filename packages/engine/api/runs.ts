@@ -232,5 +232,6 @@ const ACTION_STATUS: Record<string, number> = {
   needs_sandbox: 409,
   needs_ssh_remote: 409,
   chat_run: 409,
+  agent_signed_out: 409,
   node_unavailable: 503,
 };

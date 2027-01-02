@@ -28,6 +28,7 @@ import {
 import { preparePlanCheckout } from "./checkout.ts";
 import { capacityFor, placeTicket } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
+import { signedOutFor } from "./sign-in.ts";
 import {
   checkSandbox,
   deliver,
@@ -126,15 +127,29 @@ export function placeProjectRun(
 
 /**
  * Routes a run without a ticket to an account (§7.11), if there is a pool;
- * throws a {@link PlanError} `accounts_exhausted` when none fits now.
+ * throws a {@link PlanError} `accounts_exhausted` when none fits now, and
+ * `node_unavailable` when its agent is signed out on `node` (§7.8).
  */
 export function routeProjectRun(
-  options: Pick<StartRunOptions, "store" | "now" | "accountMarks">,
+  options: Pick<StartPlanOptions, "store" | "now" | "accountMarks" | "topology" | "reachability">,
   project: Project,
   kind: "plan" | "chat",
   profile: ResolvedProfile | undefined,
+  node: string,
 ): AccountRouting | undefined {
   if (profile === undefined) return undefined;
+  const out = signedOutFor(options, project, {
+    kind,
+    ticket: null,
+    profile: profile.name,
+    node,
+    now: options.now(),
+    marks: options.accountMarks?.(),
+  });
+  if (out !== undefined) {
+    const words = PROJECT_RUNS[kind].start;
+    throw new PlanError("node_unavailable", `${words}: ${out.message}`, { node });
+  }
   try {
     return requireAccount(options.store, project, {
       kind,
@@ -192,7 +207,8 @@ export async function startPlanRun(
       : placeProjectRun(options, project, "plan", PLANNER_PROFILE);
   const profileName = handoff?.from.profile ?? PLANNER_PROFILE;
   const resolved = resolveProfile(profileName, store.global, project);
-  const routing = handoff?.routing ?? routeProjectRun(options, project, "plan", resolved);
+  const routing =
+    handoff?.routing ?? routeProjectRun(options, project, "plan", resolved, node.name);
   const credential = newCredential(resolved?.sandbox);
   const sandbox = resolved?.sandbox;
   let run: Run = await store.writeRun(

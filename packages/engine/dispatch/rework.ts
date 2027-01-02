@@ -30,7 +30,7 @@ import { requireAccount } from "./accounts.ts";
 import { killAgent } from "./actions.ts";
 import { SignOffError, signOffWait } from "./elevation.ts";
 import { capacityFor, type DispatchCandidate } from "./placement.ts";
-import { type ReviewPlanOptions, runNode, waitsForAccount } from "./review.ts";
+import { type ReviewPlanOptions, runNode, waitsForAccount, waitsForSignIn } from "./review.ts";
 import {
   dispatchProfile,
   movedAway,
@@ -94,6 +94,7 @@ export function planRework(
     if (capacityFor(store, topology, project, "implement", node.name, ids) !== true) continue;
     const profile = implementation?.profile ?? dispatchProfile(project.workflow, ticket.status);
     if (waitsForAccount(store, project, ticket, "implement", profile, options)) continue;
+    if (waitsForSignIn(store, project, ticket, "implement", profile, node, options)) continue;
     const ended = implementation?.state === "stopped" || implementation?.state === "failed";
     return {
       ticket,

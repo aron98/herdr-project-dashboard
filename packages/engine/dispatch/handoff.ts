@@ -48,6 +48,7 @@ import { refusalOf } from "./elevation.ts";
 import { capacityFor } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
 import { reviewSince, startReviewRun } from "./review.ts";
+import { signedOutFor } from "./sign-in.ts";
 import { type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
 export interface LimitCheckOptions {
@@ -355,6 +356,15 @@ export async function startHandoff(
   const room = capacityFor(store, topology, project, from.kind, node.name, from.id);
   if (room !== true) return { held: room };
   if (unroutable !== undefined) return { held: unroutable };
+  const out = signedOutFor({ store, topology, reachability: options.reachability }, project, {
+    kind: from.kind,
+    ticket,
+    profile: from.profile,
+    node: node.name,
+    now: options.now(),
+    marks: handoffMarks(from, options.accountMarks?.() ?? []),
+  });
+  if (out !== undefined) return { held: out.message };
   const routed = routing !== undefined ? { routing } : {};
   switch (from.kind) {
     case "implement":

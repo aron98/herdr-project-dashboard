@@ -22,7 +22,7 @@ import { CleanupRetries, cleanupClosedTerminals, cleanupWorktrees } from "./clea
 import { dropRefusedGrants, SignOffError } from "./elevation.ts";
 import { pendingHandoffs, startHandoff } from "./handoff.ts";
 import { integrateOptions } from "./integrate.ts";
-import { planDispatch, raiseNodeUnreachable } from "./placement.ts";
+import { findNode, planDispatch, raiseNodeUnreachable } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
 import {
   endStrandedReviews,
@@ -44,7 +44,8 @@ export interface DispatcherOptions {
   store: Store;
   runtime: NodeRuntime;
   /** Node reachability (§7.3); the dispatcher uses its latest check. */
-  nodes: Pick<NodesService, "latest" | "check"> & { topology: Topology };
+  nodes: Pick<NodesService, "latest" | "check"> &
+    Partial<Pick<NodesService, "recheck">> & { topology: Topology };
   configDir: string;
   /**
    * `BOARD_URL` for agents; a function of the run's node when it depends on
@@ -152,7 +153,16 @@ export class Dispatcher {
    * `RunActionError` when the run can't be restarted.
    */
   async restart(run: Run): Promise<StartRunResult> {
-    const result = await this.inTurn(() => restartRun(this.startOptions(), run));
+    const { nodes } = this.options;
+    const node = findNode(nodes.topology, run.node)?.name;
+    const seen = nodes.latest()?.nodes.find((n) => n.node === node);
+    // The person may have signed in since that check: look again before refusing.
+    if (seen?.logins?.some((l) => l.state === "expired")) {
+      await nodes.recheck?.([seen.node]).catch(this.onError);
+    }
+    const result = await this.inTurn(() =>
+      restartRun({ ...this.startOptions(), reachability: nodes.latest() }, run),
+    );
     if (result.started) this.track(result.delivered);
     return result;
   }

@@ -24,19 +24,21 @@ import {
   takeOverTarget,
   unknownRequestedSets,
 } from "@herdr-board/core";
+import type { NodesResponse } from "../nodes/service.ts";
 import type { NodeSpec } from "../nodes/topology.ts";
 import { RuntimeError } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { accountWait } from "./accounts.ts";
 import { refusalOf } from "./elevation.ts";
 import { capacityFor } from "./placement.ts";
+import { signedOutFor } from "./sign-in.ts";
 import { dispatchProfile, type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
 /** Why an action on a run was refused; the API turns it into its error. */
 export class RunActionError extends Error {
   override readonly name = "RunActionError";
   constructor(
-    /** `run_starting`, `not_restartable`, `at_capacity`, `accounts_exhausted`, `cannot_take_over`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`, `needs_sign_off`, `unknown_permission_set`, `needs_sandbox`, `needs_ssh_remote`, `chat_run`. */
+    /** `run_starting`, `not_restartable`, `at_capacity`, `accounts_exhausted`, `cannot_take_over`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`, `needs_sign_off`, `unknown_permission_set`, `needs_sandbox`, `needs_ssh_remote`, `chat_run`, `agent_signed_out`. */
     readonly code: string,
     message: string,
     readonly details: Record<string, unknown> = {},
@@ -44,6 +46,9 @@ export class RunActionError extends Error {
     super(message);
   }
 }
+
+/** A restart also needs the latest node check, for its agent's login (§7.8). */
+export type RestartOptions = StartRunOptions & { reachability?: NodesResponse | undefined };
 
 type ActionOptions = Pick<StartRunOptions, "store" | "runtime" | "now">;
 
@@ -204,11 +209,11 @@ function latestOfTicket(
  * it when the new run is dropped during its start because the ticket moved
  * (§7.6): moved back, the ticket's run can be restarted again.
  */
-export function restartRun(options: StartRunOptions, run: Run): Promise<StartRunResult> {
+export function restartRun(options: RestartOptions, run: Run): Promise<StartRunResult> {
   return inTurn(options.store, run, (current) => restartNow(options, current));
 }
 
-async function restartNow(options: StartRunOptions, run: Run): Promise<StartRunResult> {
+async function restartNow(options: RestartOptions, run: Run): Promise<StartRunResult> {
   notOfChat(run);
   let checked = checkRestart(options, run);
   // A stopped agent still rests in the worktree: the new run ends it before
@@ -264,7 +269,7 @@ interface CheckedRestart {
 }
 
 /** Whether a run can be restarted now, as the ticket, the config and the limits are; throws why not. */
-function checkRestart(options: StartRunOptions, run: Run): CheckedRestart {
+function checkRestart(options: RestartOptions, run: Run): CheckedRestart {
   const { store, topology } = options;
   const { project, ticket } = latestOfTicket(store, run, "not_restartable");
   const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
@@ -319,6 +324,30 @@ function checkRestart(options: StartRunOptions, run: Run): CheckedRestart {
       "accounts_exhausted",
       `${ticket.key} can't start again now: ${waits.message}`,
       { run: run.id, ...(waits.waiting ? { until: waits.until } : {}) },
+    );
+  }
+  // What a run saw is the person's to answer with this restart; an expired login isn't (§7.8).
+  const out = signedOutFor(
+    { store, topology, reachability: options.reachability },
+    project,
+    {
+      kind: "implement",
+      ticket,
+      profile: dispatchProfile(project.workflow, ticket.status),
+      node: node.name,
+      now: options.now(),
+      marks: options.accountMarks?.(),
+    },
+    { bySeen: false },
+  );
+  if (out !== undefined) {
+    throw new RunActionError(
+      "agent_signed_out",
+      `${ticket.key} can't start again: ${out.message}`,
+      {
+        run: run.id,
+        node: node.name,
+      },
     );
   }
   return { project, ticket, node, elevation };

@@ -213,6 +213,7 @@ export const RUN_ACTION_REFUSALS: Readonly<Record<string, string>> = Object.free
   needs_sandbox: "its approved permission sets need sandboxed profiles",
   needs_ssh_remote: "its approved permission sets need an SSH remote",
   node_unavailable: "its node can't be reached",
+  agent_signed_out: "its agent is signed out on its node; sign in there first",
   chat_run: "a chat is ended and reopened from the chat",
   not_found: "the run is gone",
   unavailable: "the engine can't act on runs",

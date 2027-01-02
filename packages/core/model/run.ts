@@ -3,6 +3,7 @@ import { z } from "zod";
 import { LimitReasonSchema, TierSchema } from "./accounts.ts";
 import { ChatEndSchema, ChatIdSchema } from "./chat.ts";
 import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
+import { HARNESSES } from "./harness.ts";
 import { ElevationRequestedSchema, RunPermissionsSchema } from "./permissions.ts";
 
 /** Implementation (§7), review (§8), planning (§9.1) and chat (§9.3) runs. */
@@ -32,6 +33,19 @@ export const RunLimitSchema = z.strictObject({
   until: DateTimeSchema,
 });
 export type RunLimit = z.infer<typeof RunLimitSchema>;
+
+/**
+ * The sign-in screen a run's agent stopped at (§7.8): the agent, since when,
+ * and which of its logins on the node it is: the account's own (one with an
+ * `env`, §7.11), or the one in a sandbox; the node's own without either.
+ */
+export const RunSignInSchema = z.strictObject({
+  agent: z.enum(HARNESSES),
+  account: IdSchema.optional(),
+  sandbox: z.literal("omac").optional(),
+  at: DateTimeSchema,
+});
+export type RunSignIn = z.infer<typeof RunSignInSchema>;
 
 /** States in which a run is over; any other state is an unfinished run (§7.1). */
 export const FINISHED_RUN_STATES: readonly RunState[] = [
@@ -99,6 +113,11 @@ export const RunSchema = z
      * `agent_stopped` item.
      */
     limit: RunLimitSchema.optional(),
+    /**
+     * Set while the run's agent stands at its sign-in screen (§7.8), and kept
+     * by a run that ended there; removed when the agent goes on.
+     */
+    sign_in: RunSignInSchema.optional(),
     /** The run this one took over from after a usage limit (§7.11). */
     handed_off_from: z.string().min(1).optional(),
     /** The run that took over from this one after its usage limit (§7.11). */

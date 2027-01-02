@@ -40,6 +40,7 @@
  * review kinds) or `created` (for `triage`) stands in.
  */
 
+import { signInReason } from "../accounts/sign-in.ts";
 import { ACCEPTANCE_WAIT, awaitsAcceptance } from "../discovery/index.ts";
 import { agentsGoOn } from "../dispatch/going-on.ts";
 import { unblockCounts } from "../graph/index.ts";
@@ -92,7 +93,17 @@ export interface InboxTicketSync {
 /** The run fields the inbox reads; a full `Run` fits. */
 export type InboxRun = Pick<Run, "id" | "kind" | "ticket" | "state" | "started_at" | "ended_at"> &
   Partial<
-    Pick<Run, "error" | "dropped" | "limit" | "chat" | "handoff_refused" | "elevation_requested">
+    Pick<
+      Run,
+      | "error"
+      | "dropped"
+      | "limit"
+      | "chat"
+      | "handoff_refused"
+      | "elevation_requested"
+      | "node"
+      | "sign_in"
+    >
   >;
 
 /** A ticket whose next run waits for the person's sign-off (§7.12). */
@@ -448,6 +459,10 @@ function projectCandidates(
   for (const run of runs) {
     const ticket = run.ticket === null ? undefined : tickets.get(run.ticket);
     if (run.ticket !== null && !ticket) continue;
+    const signedOut =
+      run.sign_in !== undefined && run.node !== undefined
+        ? signInReason(run.sign_in, run.node)
+        : undefined;
     if (run.state === "blocked") {
       add(
         {
@@ -458,6 +473,7 @@ function projectCandidates(
           run_kind: run.kind,
           ...(run.chat !== undefined ? { chat: run.chat } : {}),
           ...(ticket ? { state_category: category(ticket) ?? null } : {}),
+          ...(signedOut !== undefined ? { reason: signedOut } : {}),
         },
         run.started_at,
       );
@@ -499,7 +515,7 @@ function projectCandidates(
                 ? `its hand-off can't start: ${run.handoff_refused}`
                 : limited
                   ? "the run stopped at a usage limit, and its ticket is set to agent: never"
-                  : "the run stopped without submitting",
+                  : (signedOut ?? "the run stopped without submitting"),
         },
         run.ended_at ?? run.started_at,
       );

@@ -35,6 +35,7 @@ import { inboxInput } from "../views/inbox.ts";
 import { effectiveSettings } from "../views/settings.ts";
 import { accountWait, noteUnroutable, type RoutingNotes } from "./accounts.ts";
 import { signOffWait, waitingRequests } from "./elevation.ts";
+import { isSignedOutReason, signedOutFor, stillSignedOut } from "./sign-in.ts";
 import { DEFAULT_IMPLEMENTER, dispatchProfile } from "./start.ts";
 
 /** The reason of the inbox item for a ticket whose node can't be reached (§7.3). */
@@ -63,7 +64,9 @@ export function isCapabilityReason(reason: string | undefined): boolean {
 
 /** Whether a notice's reason is about the ticket's node (§7.3): the card shows it. */
 export function isNodeNoticeReason(reason: string | undefined): boolean {
-  return NODE_NOTICE_REASONS.has(reason ?? "") || isCapabilityReason(reason);
+  return (
+    NODE_NOTICE_REASONS.has(reason ?? "") || isCapabilityReason(reason) || isSignedOutReason(reason)
+  );
 }
 
 export type Placement =
@@ -473,9 +476,19 @@ export async function planDispatch(
           ),
     },
   );
-  const hasRoom = (node: string) =>
-    capacityFor(store, topology, project, "implement", node) === true;
   for (const candidate of ready) {
+    const out = (node: string) =>
+      signedOutFor({ store, topology, reachability }, project, {
+        kind: "implement",
+        ticket: candidate.ticket,
+        profile: dispatchProfile(project.workflow, candidate.to),
+        node,
+        now,
+        marks: options.accountMarks,
+      });
+    // Among several capable workers, one whose agent is signed out comes last.
+    const hasRoom = (node: string) =>
+      capacityFor(store, topology, project, "implement", node) === true && out(node) === undefined;
     const placement = placeTicket(topology, store, project, candidate.ticket, reachability, {
       hasRoom,
     });
@@ -519,6 +532,20 @@ export async function planDispatch(
     );
     if (account !== undefined) {
       skipped.push({ ticket: candidate.ticket.key, reason: account.message });
+      continue;
+    }
+    // Its agent would stop at its sign-in screen there (§7.8).
+    const signIn = out(placement.node.name);
+    if (signIn !== undefined) {
+      let reason = signIn.message;
+      if (!signIn.shown) {
+        try {
+          await raiseNodeUnreachable(store, project, candidate.ticket, now, signIn.reason);
+        } catch (error) {
+          reason += ` (no inbox item: ${error instanceof Error ? error.message : String(error)})`;
+        }
+      }
+      skipped.push({ ticket: candidate.ticket.key, reason });
       continue;
     }
     return { next: { ...candidate, node: placement.node }, skipped, full: undefined };
@@ -583,6 +610,9 @@ export async function resolveNodeNotices(
     const p = store.project(n.project);
     const ticket = p && n.ticket !== null ? store.ticket(n.project, n.ticket) : undefined;
     if (!p || !ticket) return true;
+    if (isSignedOutReason(n.reason)) {
+      return stillSignedOut(n.reason as string, topology, reachability);
+    }
     const now = waitReason(store, topology, p, ticket, reachability);
     // A notice whose reason no longer holds goes; the next pass raises the right one.
     if (now === "unchecked") return true;
