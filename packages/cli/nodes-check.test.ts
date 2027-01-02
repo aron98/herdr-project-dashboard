@@ -56,16 +56,79 @@ describe("checkWorker", () => {
     expect(findings[2]?.message).toContain("board nodes check --trust");
   });
 
-  test("a login is its credentials file, an API key, Bedrock in its settings or its account", async () => {
-    const login = async () => (await checkWorker(options()))[1];
-    await mkdir(join(home, ".claude"));
-    await writeFile(join(home, ".claude", ".credentials.json"), "{}");
-    expect(await login()).toMatchObject({
+  const NOW = Date.parse("2026-12-20T12:00:00Z");
+  const HOUR = 3_600_000;
+  const TOKENS = { accessToken: "invented-access", refreshToken: "invented-refresh" };
+  /** The login finding with this login stored, as Claude Code 2.1.358 stores one. */
+  async function stored(login: unknown, platform: NodeJS.Platform = "linux") {
+    await mkdir(join(home, ".claude"), { recursive: true });
+    await writeFile(
+      join(home, ".claude", ".credentials.json"),
+      JSON.stringify({ claudeAiOauth: login }),
+    );
+    const finding = (await checkWorker(options({ platform, now: () => new Date(NOW) })))[1];
+    // Nothing of a token is ever in what the check says.
+    expect(JSON.stringify(finding)).not.toContain("invented");
+    return finding;
+  }
+
+  test("a working login is logged in", async () => {
+    const working = { ...TOKENS, expiresAt: NOW + HOUR, refreshTokenExpiresAt: NOW + 99 * HOUR };
+    expect(await stored(working)).toMatchObject({
+      check: "login claude",
       ok: true,
-      message: expect.stringContaining(".credentials.json"),
+      message: "claude is logged in (~/.claude/.credentials.json)",
+      login: { state: "valid", changed_at: expect.stringMatching(/^\d{4}-.*Z$/) },
     });
-    await rm(join(home, ".claude", ".credentials.json"));
+  });
+
+  test("a login that only needs a refresh isn't expired, and is only said to be there", async () => {
+    for (const refresh of [{ refreshTokenExpiresAt: NOW + HOUR }, {}]) {
+      const finding = await stored({ ...TOKENS, expiresAt: NOW - HOUR, ...refresh });
+      expect(finding).toMatchObject({ ok: true, login: { state: "unknown" } });
+      expect(finding?.message).toStartWith("claude has a login (");
+    }
+  });
+
+  test("an expired login is a problem that says how to fix it", async () => {
+    for (const login of [
+      { ...TOKENS, expiresAt: NOW - 9 * HOUR, refreshTokenExpiresAt: NOW - HOUR },
+      { accessToken: "invented-access", expiresAt: NOW - HOUR },
+      { accessToken: "", refreshToken: "", expiresAt: 0 },
+    ]) {
+      const finding = await stored(login);
+      expect(finding).toMatchObject({ ok: false, login: { state: "expired" } });
+      expect(finding?.message).toContain("claude's login has expired here");
+      expect(finding?.message).toContain("log in (/login)");
+    }
+  });
+
+  test("on macOS the keychain decides, so the file proves neither", async () => {
+    const expired = { ...TOKENS, expiresAt: NOW - 9 * HOUR, refreshTokenExpiresAt: NOW - HOUR };
+    expect(await stored(expired, "darwin")).toMatchObject({
+      ok: true,
+      login: { state: "unknown" },
+    });
+  });
+
+  test("CLAUDE_CONFIG_DIR, which agents inherit, names the login to look at", async () => {
+    await stored({ accessToken: "", refreshToken: "" });
+    const other = join(home, "other");
+    await mkdir(other);
+    await writeFile(
+      join(other, ".credentials.json"),
+      JSON.stringify({ claudeAiOauth: { ...TOKENS, expiresAt: NOW + HOUR } }),
+    );
+    const findings = await checkWorker(
+      options({ platform: "linux", now: () => new Date(NOW), env: { CLAUDE_CONFIG_DIR: other } }),
+    );
+    expect(findings[1]?.login?.state).toBe("valid");
+  });
+
+  test("an API key, Bedrock in its settings or its account is a login it can't judge", async () => {
+    const login = async () => (await checkWorker(options()))[1];
     expect((await checkWorker(options({ env: { ANTHROPIC_API_KEY: "k" } })))[1]?.ok).toBe(true);
+    await mkdir(join(home, ".claude"));
     await writeFile(
       join(home, ".claude", "settings.json"),
       JSON.stringify({ env: { CLAUDE_CODE_USE_BEDROCK: "1" } }),
@@ -73,7 +136,9 @@ describe("checkWorker", () => {
     expect(await login()).toMatchObject({ ok: true, message: expect.stringContaining("BEDROCK") });
     await rm(join(home, ".claude", "settings.json"));
     await claudeJson({ oauthAccount: { emailAddress: "dev@example.com" } });
-    expect((await login())?.ok).toBe(true);
+    const account = await login();
+    expect(account).toMatchObject({ ok: true, login: { state: "unknown" } });
+    expect(account?.message).not.toContain("dev@example.com");
   });
 
   test("trust of worktree_root or a folder above it counts", async () => {
