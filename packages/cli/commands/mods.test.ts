@@ -916,6 +916,71 @@ describe("the engine's contract (§4.6)", () => {
     expect(run.out[1]).toBe("Verified the mods of v0.20.0 from https://mirror.test/board");
   });
 
+  describe("a compiled board, which has no mods of its own", () => {
+    const compiled = (health: Record<string, unknown>): CliOptions => ({
+      ...engine(health),
+      compiled: true,
+    });
+
+    test("installs the mods of the engine's release, verified", async () => {
+      await releaseMods("0.20.0", BOARD_CONTRACT);
+      const health = { version: "0.20.0", contract: BOARD_CONTRACT, min_contract: 1 };
+      const run = await board(["install"], [true], compiled(health));
+      expect(run.err).toEqual([]);
+      expect(run.code).toBe(0);
+      expect(run.out[0]).toStartWith("Installing the mods of v0.20.0 (board-mods.tar.gz)");
+      expect(run.out[1]).toBe(`Verified the mods of v0.20.0 from ${releases.source}`);
+      expect(await readFile(join(appHome, "mods", "board-pulse", "main.js"), "utf8")).toBe(
+        "// board-pulse of v0.20.0\n",
+      );
+    });
+
+    test("an engine that can't be asked: installs nothing, says why and what to do", async () => {
+      const before = await snapshot(appHome);
+      const run = await board(["install"], [true], {
+        ...compiled({}),
+        fetch: (async () => {
+          throw new TypeError("connection refused");
+        }) as unknown as typeof fetch,
+      });
+      expect(run.code).toBe(1);
+      expect(run.err[0]).toContain("can't ask the engine for its version");
+      expect(run.err[0]).toContain("http://127.0.0.1:7317");
+      expect(run.err[0]).toContain("board doctor");
+      expect(run.err[0]).toContain("--from");
+      expect(await snapshot(appHome)).toEqual(before);
+    });
+
+    test("no release, one without mods, and one that doesn't verify: installs nothing", async () => {
+      const before = await snapshot(appHome);
+      const health = { version: "0.20.0", contract: BOARD_CONTRACT, min_contract: 1 };
+      const refused = async (why: string) => {
+        const run = await board(["install"], [true], compiled(health));
+        expect(run.code).toBe(1);
+        expect(run.err[0]).toContain(why);
+        expect(run.err[0]).toContain("checkout of v0.20.0 with --from");
+        expect(await snapshot(appHome)).toEqual(before);
+      };
+      await refused("there is no release v0.20.0");
+      releases.release("0.20.0", { "board-linux-x64": "board" });
+      await refused("board-mods.tar.gz");
+      await releaseMods("0.20.0", BOARD_CONTRACT);
+      releases.replace("0.20.0", "board-mods.tar.gz", "tampered");
+      await refused("were refused (checksum)");
+    });
+
+    test("--from installs that folder; uninstall needs no mods and no engine", async () => {
+      const before = await snapshot(appHome);
+      const health = { version: "0.20.0", contract: BOARD_CONTRACT, min_contract: 1 };
+      const run = await board(["install", "--from", modsDir], [true], compiled(health));
+      expect(run.code).toBe(0);
+      expect(releases.requests).toEqual([]);
+      const gone = await board(["uninstall"], [], { compiled: true });
+      expect(gone.code).toBe(0);
+      expect(await snapshot(appHome)).toEqual(before);
+    });
+  });
+
   test("this checkout's mods speak this source's contract", async () => {
     expect(await modsContract(DEFAULT_MODS_DIR)).toBe(BOARD_CONTRACT);
   });
