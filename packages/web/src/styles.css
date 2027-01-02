@@ -1491,6 +1491,15 @@ code {
   align-items: start;
 }
 
+.field-label {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.field-help {
+  max-width: 42rem;
+}
+
 .field-note {
   font-size: 0.85rem;
   overflow-wrap: anywhere;
@@ -1503,9 +1512,28 @@ code {
   font-size: 0.9rem;
 }
 
-.field > .field-note,
-.field > .field-problems {
+.field > :not(.field-label) {
   grid-column: 2;
+}
+
+/* The name stands beside all of its field, however long the explanation. */
+.field > .field-label {
+  grid-row: 1 / span 5;
+}
+
+.settings-search input {
+  font: inherit;
+  width: 100%;
+  max-width: 32rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.settings-search p {
+  margin-top: 0.5rem;
 }
 
 .field input[type="text"],
@@ -1534,7 +1562,18 @@ code {
 }
 
 .field-label code {
-  font-weight: 600;
+  display: block;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 400;
+}
+
+/* What a section is for. */
+.section-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-width: 48rem;
 }
 
 .badge {
@@ -1717,9 +1756,12 @@ code {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .field > .field-note,
-  .field > .field-problems {
+  .field > :not(.field-label) {
     grid-column: 1;
+  }
+
+  .field > .field-label {
+    grid-row: auto;
   }
 
   .sheet-backdrop {

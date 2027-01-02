@@ -6,10 +6,11 @@
  */
 import type { SettingInfo } from "@herdr-board/core";
 import { isSettingsTable, problemsOf, valueAt } from "@herdr-board/core/settings-editor";
-import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { settingName } from "@herdr-board/core/settings-layout";
+import { useContext, useState } from "preact/hooks";
 import { addedNames, Field, type SettingsEditor } from "./settings-editor.tsx";
 import { pathFor, sourceText } from "./settings-form.ts";
+import { SettingsSearch, Unfolding, useFinds } from "./settings-guide.tsx";
 
 /** A profile's, node's, account's or permission set's name, as config.toml takes one (an id). */
 const NAME = /^[a-z0-9][a-z0-9_-]*$/;
@@ -49,6 +50,8 @@ export function NamedTables({
   const data = editor.data;
   const [name, setName] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
+  const finds = useFinds();
+  const searching = useContext(SettingsSearch) !== "";
   if (data === null) return null;
   const inUse = tableOf(valueAt(data.effective, section));
   const names = addedNames(editor, section, Object.keys(inUse)).sort();
@@ -62,6 +65,7 @@ export function NamedTables({
   const all = [...new Set([...names, ...removedNames])]
     .sort()
     .sort((a, b) => (place(a) === place(b) ? 0 : place(a) - place(b)));
+  const found = all.filter((n) => fields.some((info) => finds(info, pathFor(info, n))));
   const add = (event: Event) => {
     event.preventDefault();
     const wanted = name.trim();
@@ -80,8 +84,8 @@ export function NamedTables({
   };
   return (
     <>
-      <ul class="tables">
-        {all.map((n) => {
+      <ul class="tables" hidden={searching && found.length === 0}>
+        {found.map((n) => {
           const unit = `${section}.${n}`;
           const own = valueAt(data.settings, unit);
           const edit = Object.hasOwn(editor.edits, unit) ? editor.edits[unit] : undefined;
@@ -180,23 +184,6 @@ export function NamedTables({
   );
 }
 
-/**
- * A table's fold: it opens when it has an edit or a problem, and otherwise
- * stays as the person left it, so it doesn't fold shut when an edit is
- * taken back.
- */
-function Unfolding({ open, children }: { open: boolean; children: ComponentChildren }) {
-  const [shown, setShown] = useState(open);
-  useEffect(() => {
-    if (open) setShown(true);
-  }, [open]);
-  return (
-    <details open={shown} onToggle={(event) => setShown(event.currentTarget.open)}>
-      {children}
-    </details>
-  );
-}
-
 /** A project's clones: one per node (`[nodes.<name>] clone`, §12.2). */
 export function Clones({
   editor,
@@ -220,7 +207,9 @@ export function Clones({
           editor={editor}
           info={info}
           path={pathFor(info, n)}
-          label={nodes.includes(n) ? n : `${n} (not in config.toml)`}
+          {...(nodes.includes(n)
+            ? {}
+            : { label: `${settingName(info, pathFor(info, n))} (not in config.toml)` })}
         />
       ))}
     </div>

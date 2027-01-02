@@ -4,7 +4,6 @@ import { ApiFailure } from "./api.ts";
 import {
   accountFields,
   confirmationText,
-  fieldGroups,
   nodeFields,
   permissionFields,
   profileFields,
@@ -15,41 +14,15 @@ import {
 } from "./settings-form.ts";
 
 describe("the forms from the schema", () => {
-  test("the global settings by section, profiles and nodes apart", () => {
-    const groups = fieldGroups(SETTINGS, "global");
-    expect(groups.map((g) => g.title)).toEqual([
-      "Engine",
-      "Project chat",
-      "Review",
-      "Inbox weights",
-    ]);
-    const engine = groups[0]?.fields.map((f) => f.setting) ?? [];
-    expect(engine).toContain("max_agents");
-    expect(engine).toContain("bind");
-    expect(engine).not.toContain("slug");
+  test("the tables' settings", () => {
     expect(profileFields(SETTINGS, "global").map((f) => f.setting)).toContain(
       "agents.<name>.sandbox",
     );
     expect(nodeFields(SETTINGS, "global").map((f) => f.setting)).toContain("nodes.<name>.roles");
+    expect(nodeFields(SETTINGS, "project").map((f) => f.setting)).toEqual(["nodes.<name>.clone"]);
     expect(permissionFields(SETTINGS).map((f) => f.setting)).toContain(
       "permissions.<name>.network",
     );
-  });
-
-  test("a project's settings, with [integrate], [review] and its clones", () => {
-    const groups = fieldGroups(SETTINGS, "project");
-    expect(groups.map((g) => g.title)).toEqual([
-      "Project",
-      "Review",
-      "Integrate",
-      "Cleanup",
-      "Placement",
-      "Issue sync",
-      "Permissions",
-    ]);
-    expect(groups[0]?.fields.map((f) => f.setting)).toContain("key_prefix");
-    expect(groups[0]?.fields.map((f) => f.setting)).not.toContain("bind");
-    expect(nodeFields(SETTINGS, "project").map((f) => f.setting)).toEqual(["nodes.<name>.clone"]);
   });
 
   test("the account pool's stand in the Accounts section (§7.11)", () => {
@@ -58,25 +31,6 @@ describe("the forms from the schema", () => {
       "tiers.light.<name>.model",
       "tiers.light.<name>.effort",
     ]);
-  });
-
-  test("a setting the engine gains shows up in its own section", () => {
-    const groups = fieldGroups(
-      [
-        ...SETTINGS,
-        {
-          setting: "telemetry.level",
-          file: "global",
-          type: "string",
-          default: null,
-          takes_effect: "now",
-          editable: true,
-          elevated: false,
-        },
-      ],
-      "global",
-    );
-    expect(groups.at(-1)).toMatchObject({ title: "[telemetry]" });
   });
 });
 
