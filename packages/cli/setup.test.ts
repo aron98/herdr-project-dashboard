@@ -126,6 +126,8 @@ async function setup(
     /** Answers a script instead of the machine's shell. */
     script?: (input: string) => ExecResult | undefined;
     startTimeoutMs?: number;
+    /** Pretend this board is a compiled binary. */
+    compiled?: boolean;
   } = {},
 ) {
   const out: string[] = [];
@@ -160,6 +162,7 @@ async function setup(
     },
     prompt: async () => prompts.shift(),
     ...(answers.fetch ? { fetch: answers.fetch } : {}),
+    ...(answers.compiled ? { compiled: true } : {}),
   });
   const steps = out.filter((l) => l.startsWith("step: ")).map((l) => l.slice("step: ".length));
   return { code, out: out.join("\n"), asked, steps };
@@ -328,6 +331,13 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     expect(installed.steps).toContain(
       "Asking the engine at http://127.0.0.1:7317 whether it runs…",
     );
+  });
+
+  test("a compiled board without --bin says to give the engine's binary, before it asks to install", async () => {
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"], { compiled: true });
+    expect(t.code).toBe(1);
+    expect(t.out).toContain("give it one with --bin");
+    expect(t.asked).not.toContain("Install the engine on homelab?");
   });
 
   test("a no makes no key, no ~/.ssh and no login", async () => {

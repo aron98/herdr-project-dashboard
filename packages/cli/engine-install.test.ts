@@ -5,7 +5,17 @@
  * runs the script there; `scp` copies into it.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseGlobalConfig } from "@herdr-board/core";
@@ -59,8 +69,11 @@ let nodeHome: string;
 let fakeBin: string;
 let home: string;
 let configDir: string;
+/** Where this machine reaches the pretend engine. */
+let engineAt: string;
 
 beforeEach(async () => {
+  engineAt = "http://100.64.0.5:7317";
   root = await mkdtemp(join(tmpdir(), "board-install-"));
   nodeHome = join(root, "node");
   fakeBin = join(root, "fakebin");
@@ -109,6 +122,8 @@ function cli(
   answer?: boolean,
   /** How long the engine gets to answer; short for one that never will. */
   startTimeoutMs = 2_000,
+  /** Pretend this board is a compiled binary. */
+  compiled = false,
 ) {
   const asked: string[] = [];
   const out: string[] = [];
@@ -151,7 +166,7 @@ function cli(
   };
   // The engine answers when the pretend hc says it runs, with the node's token.
   const fetcher = (async (url: string, init?: RequestInit) => {
-    expect(url).toBe("http://100.64.0.5:7317/v1/health");
+    expect(url).toBe(`${engineAt}/v1/health`);
     const version = await readFile(node(".hc/engine"), "utf8").catch(() => null);
     if (version === null) throw new TypeError("connection refused");
     const token = (await readFile(node(".config/herdr-board/token"), "utf8")).trim();
@@ -177,6 +192,7 @@ function cli(
       },
       fetch: fetcher,
       startTimeoutMs,
+      compiled,
       startPollMs: 10,
       ...(fetchOverride ? { fetch: fetchOverride } : {}),
       // `bun build`, through the real compileEngine: it writes the binary and
@@ -201,6 +217,117 @@ function cli(
     });
   return { run, out, err, asked, steps, ran, built, outdirs, builds, text: () => out.join("\n") };
 }
+
+/** Every file on the node, with what it holds (a link: where it leads). */
+async function nodeFiles(): Promise<Record<string, string>> {
+  const files: Record<string, string> = {};
+  for (const entry of await readdir(nodeHome, { recursive: true, withFileTypes: true })) {
+    const path = join(entry.parentPath, entry.name);
+    if (entry.isSymbolicLink()) files[path] = `-> ${await readlink(path)}`;
+    else files[path] = entry.isDirectory() ? "" : await readFile(path, "utf8");
+  }
+  return files;
+}
+
+describe("board engine install --on <node>, an engine reached through a tunnel", () => {
+  const CONFIG = ".config/herdr-board/config.toml";
+  const TUNNEL = "http://127.0.0.1:7400";
+  const bind = ["--bind", "127.0.0.1:7317"];
+
+  /** Installs version 1.0.0 with --url, as `board setup` does for a tunnel. */
+  async function installed(): Promise<void> {
+    engineAt = TUNNEL;
+    const first = cli(["--bin", await engineBinary("1.0.0"), ...bind, "--url", TUNNEL]);
+    expect(await first.run()).toBe(0);
+  }
+
+  test("installing again without --url uses client.toml's address and restarts the engine", async () => {
+    await installed();
+    const client = await readFile(join(configDir, "client.toml"), "utf8");
+    const t = cli(["--bin", await engineBinary("1.1.0"), "--update", "off", "--json"]);
+    expect(await t.run()).toBe(0);
+    expect(JSON.parse(t.out[0] as string)).toMatchObject({
+      version: "1.1.0",
+      binary: "replaced",
+      engine: "restarted",
+      url: TUNNEL,
+      client_config: "kept",
+    });
+    expect(await readFile(node(".hc/engine"), "utf8")).toBe("1.1.0\n");
+    expect(await readFile(join(configDir, "client.toml"), "utf8")).toBe(client);
+
+    const again = cli(["--bin", await engineBinary("1.1.0")]);
+    expect(await again.run()).toBe(0);
+    expect(again.text()).toContain(
+      `The engine on homelab is reached at ${TUNNEL}, as ${join(configDir, "client.toml")} says`,
+    );
+  });
+
+  test("--url and the config's public_url still win", async () => {
+    await installed();
+    const bin = await engineBinary("1.1.0");
+    engineAt = "http://127.0.0.1:7500";
+    expect(await cli(["--bin", bin, "--url", engineAt]).run()).toBe(0);
+    engineAt = "https://homelab.tailnet.example";
+    await writeFile(node(CONFIG), `bind = "127.0.0.1:7317"\npublic_url = "${engineAt}"\n`);
+    const t = cli(["--bin", bin]);
+    expect(await t.run()).toBe(0);
+    expect(t.text()).not.toContain("as ");
+    expect(await readFile(join(configDir, "client.toml"), "utf8")).toContain(engineAt);
+  });
+
+  test.each([
+    ["another node", "# Written by board engine install --on gpu-box (spec §4.5, §12.4).\n"],
+    ["no node (made by hand)", ""],
+  ])("a client.toml for %s: refused, and nothing on the node changes", async (_, header) => {
+    await installed();
+    // No channel yet, so --update would write the config too.
+    await writeFile(node(CONFIG), 'bind = "127.0.0.1:7317"\n');
+    await writeFile(node(".local/bin/board-engine-start"), "#!/bin/sh\n# an older one\n");
+    await writeFile(join(configDir, "client.toml"), `${header}url = "${TUNNEL}"\n`);
+    const before = await nodeFiles();
+    const t = cli(["--bin", await engineBinary("1.1.0"), "--update", "stable"]);
+    expect(await t.run()).toBe(1);
+    expect(t.err.join("\n")).toContain("name its address from here with --url");
+    expect(await nodeFiles()).toEqual(before);
+  });
+
+  test("every refused address leaves a new node as it was, and asks and compiles nothing", async () => {
+    const before = await nodeFiles();
+    for (const args of [
+      bind,
+      ["--bind", "8.8.8.8:7317"],
+      ["--bind", "100.64.0.5:7317", "--url", "http://homelab:7317/board"],
+      [],
+    ]) {
+      const t = cli(args, undefined, undefined, true);
+      expect(await t.run()).toBe(1);
+      expect(t.asked).toEqual([]);
+      expect(t.built).toEqual([]);
+      expect(await nodeFiles()).toEqual(before);
+    }
+  });
+});
+
+describe("board engine install from a compiled board", () => {
+  test("without --bin: says which binary to give, and changes nothing on the node", async () => {
+    await setNode({ arch: "aarch64" });
+    const before = await nodeFiles();
+    const t = cli(["--bind", "100.64.0.5:7317"], undefined, undefined, true, 2_000, true);
+    expect(await t.run()).toBe(1);
+    expect(t.err.join("\n")).toContain(
+      "give it one with --bin: the board-engine-linux-arm64 binary of a release",
+    );
+    expect(t.asked).toEqual([]);
+    expect(t.built).toEqual([]);
+    expect(await nodeFiles()).toEqual(before);
+  });
+
+  test("with --bin it installs", async () => {
+    const args = ["--bin", await engineBinary("1.2.3"), "--bind", "100.64.0.5:7317"];
+    expect(await cli(args, undefined, undefined, undefined, 2_000, true).run()).toBe(0);
+  });
+});
 
 describe("board engine install --on <node>", () => {
   test("copies the binary, creates the config, starts the engine and makes this machine its client", async () => {
@@ -847,6 +974,15 @@ describe("clientUrl", () => {
         undefined,
       ),
     ).toBe("https://192.168.1.5:7317");
+  });
+
+  test("an address known already is used for a loopback bind only", () => {
+    const known = "http://127.0.0.1:7400";
+    expect(clientUrl("homelab", {}, undefined, `${known}/`)).toBe(known);
+    expect(clientUrl("homelab", { bind: "100.64.0.5:7317" }, undefined, known)).toBe(
+      "http://100.64.0.5:7317",
+    );
+    expect(() => clientUrl("homelab", { bind: "0.0.0.0:7317" }, undefined, known)).toThrow();
   });
 
   test("refuses addresses this machine can't use", () => {

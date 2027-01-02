@@ -47,6 +47,7 @@ import {
 import { expandHome, loadGlobalConfig, resolveBind } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, engineToken, loadClientConfig, tokenFile } from "../client.ts";
+import { isCompiled } from "../compiled.ts";
 import type { CliContext } from "../context.ts";
 import { execFor, progressFor } from "../progress.ts";
 import { type Asker, askerFor } from "../setup/ask.ts";
@@ -92,6 +93,7 @@ import {
   clientNode,
   engineInstall,
   HEALTH_TIMEOUT_MS,
+  needsBin,
   START_SCRIPT,
   shQuote,
   why,
@@ -916,6 +918,7 @@ async function setUpThere(
     );
     return 0;
   }
+  if (bin === undefined && isCompiled(context)) throw new CliError(needsBin(node));
   const install = [
     "--on",
     node,

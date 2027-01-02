@@ -15,8 +15,14 @@ import { DEFAULT_RELEASE_SOURCE, PINNED_KEYS } from "@herdr-board/engine";
 import { expandHome, loadGlobalConfig } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { EngineClient } from "../client.ts";
+import { isCompiled } from "../compiled.ts";
 import type { CliContext } from "../context.ts";
-import { downloadReleaseMods, MODS_ASSET, ReleaseModsError } from "../mods/download.ts";
+import {
+  downloadReleaseMods,
+  MODS_ASSET,
+  type ReleaseMods,
+  ReleaseModsError,
+} from "../mods/download.ts";
 import { type HerdrApp, installMods, type ModsOptions, uninstallMods } from "../mods/install.ts";
 
 export const MODS_USAGE = `Usage: board mods install | uninstall [options]
@@ -38,11 +44,13 @@ Options:
   --from <dir>       Install the mods from this folder (default: this
                      checkout's mods/). When they don't match the engine's
                      contract, install downloads the mods of the engine's
-                     release (board-mods.tar.gz) and verifies its signature
+                     release (board-mods.tar.gz) and verifies its signature;
+                     a release's board, which has no checkout, always does
+                     without --from
   --no-check         Don't run herdr-app check on each mod
   --json             Print the outcome as JSON`;
 
-/** The `mods/` folder of this checkout. */
+/** The `mods/` folder of this checkout; a compiled `board` has none. */
 export const DEFAULT_MODS_DIR = resolve(import.meta.dir, "../../../mods");
 
 /** Runs the real `herdr-app`. */
@@ -126,7 +134,10 @@ export async function modsCommand(argv: readonly string[], context: CliContext):
   };
   let cleanup: (() => Promise<void>) | undefined;
   if (sub === "install") {
-    const matching = await matchingMods(options.modsDir, context, options.log);
+    const matching =
+      from === undefined && isCompiled(context)
+        ? await engineMods(context, options.log)
+        : await matchingMods(options.modsDir, context, options.log);
     if (typeof matching === "string") {
       if (context.json) {
         context.out(JSON.stringify({ app_home: appHome, log: lines, problems: [matching] }));
@@ -177,26 +188,88 @@ async function matchingMods(
   modsDir: string,
   context: CliContext,
   log: (line: string) => void,
-): Promise<{ modsDir: string; cleanup: () => Promise<void> } | string | undefined> {
-  let health: { version: string; contract?: number; min_contract?: number };
-  let url: string;
+): Promise<ReleaseMods | string | undefined> {
+  let engine: AskedEngine;
   try {
-    const client = await EngineClient.connect(context);
-    url = client.url;
-    health = await client.get("/v1/health");
+    engine = await askEngine(context);
   } catch {
     return undefined;
   }
+  const { version, range } = engine;
   const mods = await modsContract(modsDir);
-  const range = healthContract(health);
   const skew = contractSkew(mods, range);
   if (skew === undefined) return undefined;
-  const engine = `the engine at ${url} (version ${health.version}, contract ${describeContractRange(range)})`;
   const mismatch =
     skew === "client_old"
-      ? `the mods in ${modsDir} (contract ${mods}) are older than ${engine} serves`
-      : `${engine} is older than the mods in ${modsDir} (contract ${mods})`;
-  log(`${mismatch}; installing the mods of v${health.version} (${MODS_ASSET}) instead`);
+      ? `the mods in ${modsDir} (contract ${mods}) are older than ${engine.name} serves`
+      : `${engine.name} is older than the mods in ${modsDir} (contract ${mods})`;
+  log(`${mismatch}; installing the mods of v${version} (${MODS_ASSET}) instead`);
+  const release = await verifiedMods(engine, context, log);
+  if (typeof release !== "string") return release;
+  const instead =
+    skew === "client_old"
+      ? `run board mods install from a checkout of v${version}`
+      : `update the engine (board engine update), or run board mods install from a checkout of v${version}`;
+  return `${mismatch}; ${release}. Instead, ${instead}`;
+}
+
+/**
+ * The mods for a compiled `board`, which has none of its own: those of the
+ * engine's release. A string when they can't be had, saying why and what to
+ * do; nothing is installed then.
+ */
+async function engineMods(
+  context: CliContext,
+  log: (line: string) => void,
+): Promise<ReleaseMods | string> {
+  let engine: AskedEngine;
+  try {
+    engine = await askEngine(context);
+  } catch (error) {
+    return (
+      "this board is a compiled binary without mods of its own, so it installs those of the " +
+      `engine's release, but it can't ask the engine for its version: ${error instanceof Error ? error.message : error}. ` +
+      "Nothing was installed. Get the engine answering (board doctor says what is wrong) and run " +
+      "board mods install again, or name the mods/ folder of a checkout with --from"
+    );
+  }
+  log(`Installing the mods of v${engine.version} (${MODS_ASSET}), the version of ${engine.name}`);
+  const release = await verifiedMods(engine, context, log);
+  if (typeof release !== "string") return release;
+  return (
+    `${release}. Nothing was installed. Instead, name the mods/ folder of a checkout of ` +
+    `v${engine.version} with --from, or update the engine to a release that has them ` +
+    "(board engine update) and run board mods install again"
+  );
+}
+
+/** The engine this machine uses, as its `/v1/health` describes it. */
+interface AskedEngine {
+  version: string;
+  range: ReturnType<typeof healthContract>;
+  /** For messages: its address, version and contract. */
+  name: string;
+}
+
+async function askEngine(context: CliContext): Promise<AskedEngine> {
+  const client = await EngineClient.connect(context);
+  const health = await client.get<{ version: string; contract?: number; min_contract?: number }>(
+    "/v1/health",
+  );
+  const range = healthContract(health);
+  return {
+    version: health.version,
+    range,
+    name: `the engine at ${client.url} (version ${health.version}, contract ${describeContractRange(range)})`,
+  };
+}
+
+/** The mods of the engine's release, downloaded and verified; a string says why they can't be had. */
+async function verifiedMods(
+  { version, range }: AskedEngine,
+  context: CliContext,
+  log: (line: string) => void,
+): Promise<ReleaseMods | string> {
   let source = DEFAULT_RELEASE_SOURCE;
   try {
     source = (await loadGlobalConfig(context.configDir)).update?.source ?? source;
@@ -205,7 +278,7 @@ async function matchingMods(
   }
   try {
     const release = await downloadReleaseMods({
-      version: health.version,
+      version,
       source,
       keys: context.releaseKeys ?? PINNED_KEYS,
       fetch: context.fetch ?? ((input, init) => fetch(input, init)),
@@ -213,16 +286,12 @@ async function matchingMods(
     const downloaded = await modsContract(release.modsDir);
     if (contractSkew(downloaded, range) !== undefined) {
       await release.cleanup();
-      return `${mismatch}, and the mods of v${health.version} speak contract ${downloaded}`;
+      return `the mods of v${version} speak contract ${downloaded}`;
     }
-    log(`Verified the mods of v${health.version} from ${source}`);
+    log(`Verified the mods of v${version} from ${source}`);
     return release;
   } catch (error) {
     if (!(error instanceof ReleaseModsError)) throw error;
-    const instead =
-      skew === "client_old"
-        ? `run board mods install from a checkout of v${health.version}`
-        : `update the engine (board engine update), or run board mods install from a checkout of v${health.version}`;
-    return `${mismatch}; ${error.message}. Instead, ${instead}`;
+    return error.message;
   }
 }

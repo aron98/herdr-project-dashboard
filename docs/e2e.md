@@ -916,6 +916,12 @@ so use small, real ones.
       `token_file`: the pulse's Inbox row says the mods are too old and to
       run `board mods install`. Put `client.toml` back afterwards. `[M13-e]`
 
+- [ ] On the laptop, with no checkout: the `board` binary of a release runs
+      `board mods install` and says it verified the mods of the engine's
+      version. With the engine reached through a tunnel, `board engine
+      install --on homelab --bin <a newer board-engine>` without `--url`
+      replaces the binary, restarts the engine and keeps `client.toml`.
+
 ## M15: GitHub issue sync
 
 > **Done when:** (a) a project linked to a GitHub repository with existing

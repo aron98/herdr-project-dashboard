@@ -5,6 +5,8 @@
  * 1. Asks the node what it is (OS and CPU), whether herdr-core is installed,
  *    whether programs outlive a logout there (lingering, on Linux), and what
  *    engine binary and config it has.
+ *    It then settles the engine's address from this machine, so a refused one
+ *    changes nothing there.
  * 2. Copies the compiled engine to `~/.local/bin/board-engine` there, unless
  *    the same binary is there already; a new one is tried (`--version`)
  *    before it replaces the old.
@@ -31,6 +33,7 @@ import {
   editTomlReport,
   type GlobalConfig,
   type Health,
+  parseClientConfig,
   parseGlobalConfig,
   SELF_NODE,
   UPDATE_CHANNELS,
@@ -47,6 +50,7 @@ import {
 } from "@herdr-board/engine/update/rules";
 import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError } from "../client.ts";
+import { isCompiled } from "../compiled.ts";
 import type { CliContext, Exec, ExecResult } from "../context.ts";
 import { execFor, labelOf, progressFor } from "../progress.ts";
 import { terminalAsk } from "./mods.ts";
@@ -66,12 +70,14 @@ with a newer binary to upgrade: the engine restarts, agent runs keep going.
 --on    The node, as ssh reaches it (a host, user@host or a Host from
         ~/.ssh/config); it must log in with a key.
 --bin   The engine binary for the node's platform (from bun run
-        build:binaries or a release); default: compiled from this checkout.
+        build:binaries or a release); default: compiled from this checkout
+        (a release's board has none, so it needs --bin).
 --bind  Where the engine listens, when the node has no config yet (a
         Tailscale or, with TLS, private address; spec §13.1). With a
         config, only the bind it already has is taken.
 --url   The engine's address from this machine; default: the config's
-        public_url, else its bind address.
+        public_url, else its bind address; for a loopback one (an SSH
+        tunnel), the address client.toml has for this node.
 --update  Whether the engine may install newer releases by itself (stable)
         or only says there is one (off; spec §4.6). Asked for a node without a
         config; without a terminal it gets off. A config's channel is kept:
@@ -628,9 +634,15 @@ export async function prepareNode(
   say(`${name}: ${target}, herdr-core at ${facts.hc}`);
   const pathNote = sshPathNote(name, facts);
   if (pathNote) say(`Note: ${pathNote}`);
-  // Asked before the long steps. Without --bind a new node is refused below.
-  const channel =
-    facts.configExists || bind === undefined ? update : await newNodeChannel(name, update, context);
+  if (args.strings.get("bin") === undefined && isCompiled(context)) {
+    throw new CliError(needsBin(name, target));
+  }
+
+  // The config and the engine's address, before anything there is changed.
+  const checked = await nodeGlobalConfig(node, facts, bind, update, { write: false });
+  const url = await addressFromHere(name, checked.global, args.strings.get("url"), context, say);
+  // Asked before the long steps.
+  const channel = facts.configExists ? update : await newNodeChannel(name, update, context);
 
   // 2. The binary; one compiled here is removed once it is on the node.
   const { bin, outdir } = await engineBinary(args, context, target);
@@ -643,11 +655,14 @@ export async function prepareNode(
   }
 
   // 3. The node's config.
-  const { global, channelSet } = await nodeGlobalConfig(node, facts, bind, channel);
+  // Read again to write it: a person may have edited it while the binary was compiled.
+  const { global, channelSet } =
+    facts.configExists && !checked.channelSet
+      ? checked
+      : await nodeGlobalConfig(node, facts, bind, channel, { write: true });
   const shown = global.update?.channel ?? CONFIG_DEFAULTS.update.channel;
   if (!facts.configExists) say(`Created ~/${CONFIG} on ${name} (update channel ${shown})`);
   else if (channelSet) say(`Set the update channel to ${shown} in ~/${CONFIG} on ${name}`);
-  const url = clientUrl(name, global, args.strings.get("url"));
   say(agentsNote(name, global));
 
   // 4. Start script and startup entry.
@@ -853,6 +868,15 @@ export function installSummary(
   };
 }
 
+/** Why a compiled `board` can't install an engine without `--bin`, and what to do. */
+export function needsBin(node: string, target?: EngineTarget): string {
+  return (
+    `this board is a compiled binary without a checkout, so it can't make board-engine for ${node}` +
+    `${target ? ` (${target})` : ""}; give it one with --bin: the board-engine-${target ?? "<platform>"} ` +
+    "binary of a release, or one from bun run build:binaries"
+  );
+}
+
 /**
  * The binary to install: `--bin`, else one compiled from this checkout for
  * the target into `outdir`, a temporary folder the caller removes.
@@ -905,13 +929,16 @@ export async function compileEngine(
  * Reads the node's config, or creates it with `--bind` and the update
  * channel. A config that names a channel keeps it, and another `channel` is
  * refused; one that names none (from before §4.6) is `off`, and gets
- * `channel` only when the person asked for another (`channelSet`).
+ * `channel` only when the person asked for another (`channelSet`). Without
+ * `write` it only checks: it refuses the same and returns the same, and
+ * changes nothing on the node.
  */
 async function nodeGlobalConfig(
   node: Node,
   facts: NodeFacts,
   bind: string | undefined,
   channel: UpdateChannel | undefined,
+  options: { write: boolean },
 ): Promise<{ global: GlobalConfig; channelSet: boolean }> {
   let text: string;
   if (facts.configExists) {
@@ -930,12 +957,14 @@ async function nodeGlobalConfig(
       throw new CliError(error instanceof Error ? error.message : String(error));
     }
     text = nodeConfig(bind, channel ?? CONFIG_DEFAULTS.update.channel);
-    // Created only if it is still missing.
-    await node.sh(
-      `mkdir -p "$HOME/.config/herdr-board"\n` +
-        `[ -f "$HOME/${CONFIG}" ] || cat > "$HOME/${CONFIG}" <<'BOARD_EOF'\n${text}BOARD_EOF\n`,
-      `creating ~/${CONFIG}`,
-    );
+    if (options.write) {
+      // Created only if it is still missing.
+      await node.sh(
+        `mkdir -p "$HOME/.config/herdr-board"\n` +
+          `[ -f "$HOME/${CONFIG}" ] || cat > "$HOME/${CONFIG}" <<'BOARD_EOF'\n${text}BOARD_EOF\n`,
+        `creating ~/${CONFIG}`,
+      );
+    }
   }
   const parsed = parseGlobalConfig(text);
   if (!parsed.ok) {
@@ -969,6 +998,7 @@ async function nodeGlobalConfig(
         `set channel = ${JSON.stringify(channel)} under [update] there instead of --update`,
     );
   }
+  if (!options.write) return { global: wanted, channelSet: true };
   // Written through the file, so a link and its permissions stay.
   await node.sh(
     `set -e\nf="$HOME/${CONFIG}"\n(umask 077; printf %s ${shQuote(edited.text)} > "$f.new")\n` +
@@ -978,26 +1008,76 @@ async function nodeGlobalConfig(
   return { global: wanted, channelSet: true };
 }
 
-/** The engine's address from this machine: `--url`, else `public_url`, else `bind`. */
-export function clientUrl(node: string, global: GlobalConfig, given: string | undefined): string {
-  const explicit = given ?? global.public_url;
-  if (explicit !== undefined) {
-    let parsed: URL;
-    try {
-      parsed = new URL(explicit);
-    } catch {
-      throw new CliError(`${explicit} isn't a URL`);
-    }
-    if (
-      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
-      parsed.pathname !== "/" ||
-      parsed.search !== "" ||
-      parsed.hash !== ""
-    ) {
-      throw new CliError(`${explicit} must be http(s)://host:port, without a path`);
-    }
-    return parsed.origin;
+/**
+ * {@link clientUrl} with the address `client.toml` has for an engine on
+ * `node`; says so when that is the one used.
+ */
+async function addressFromHere(
+  node: string,
+  global: GlobalConfig,
+  given: string | undefined,
+  context: CliContext,
+  say: (text: string) => void,
+): Promise<string> {
+  const path = join(context.configDir, "client.toml");
+  const text = await readOptional(path);
+  const client = text !== undefined && clientNode(text) === node ? parseClientConfig(text) : null;
+  const known = client?.ok ? client.value.url : undefined;
+  const url = clientUrl(node, global, given, known);
+  if (given === undefined && global.public_url === undefined && listensOnLoopback(global)) {
+    say(`The engine on ${node} is reached at ${url}, as ${path} says`);
   }
+  return url;
+}
+
+/** An engine's address as the client uses it; refuses one that isn't `http(s)://host:port`. */
+function originOf(address: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(address);
+  } catch {
+    throw new CliError(`${address} isn't a URL`);
+  }
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.pathname !== "/" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    throw new CliError(`${address} must be http(s)://host:port, without a path`);
+  }
+  return parsed.origin;
+}
+
+/** Whether the engine's `bind` is a loopback address, which other machines reach only through a tunnel. */
+function listensOnLoopback(global: GlobalConfig): boolean {
+  try {
+    return (
+      resolveBind(global.bind ?? CONFIG_DEFAULTS.bind, {
+        allowPublicBind: global.allow_public_bind ?? false,
+        tls: Boolean(global.tls_cert && global.tls_key),
+      }).scope === "loopback"
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The engine's address from this machine: `--url`, else `public_url`, else
+ * `bind`. A loopback `bind` can't be reached from here as it is: then
+ * `known`, the address this machine reaches that node's engine at already
+ * (through its tunnel), and without one it is refused.
+ */
+export function clientUrl(
+  node: string,
+  global: GlobalConfig,
+  given: string | undefined,
+  known?: string,
+): string {
+  const explicit = given ?? global.public_url;
+  if (explicit !== undefined) return originOf(explicit);
+  if (known !== undefined && listensOnLoopback(global)) return originOf(known);
   const bind = global.bind ?? CONFIG_DEFAULTS.bind;
   // The TLS files are the node's: the engine there checks them.
   const https = Boolean(global.tls_cert && global.tls_key);

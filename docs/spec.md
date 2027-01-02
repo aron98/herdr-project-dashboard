@@ -1088,7 +1088,8 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
 1. `board engine install --on <node>` works over SSH with a key (`<node>` is
    a host, `user@host` or a `Host` from `~/.ssh/config`). It copies the
    compiled engine binary to the node (`~/.local/bin/board-engine`; `--bin`
-   names it, else it is compiled from the checkout for the node's platform),
+   names it, else it is compiled from the checkout for the node's platform;
+   a compiled `board`, a release's, has no checkout and asks for `--bin`),
    tries it there (`--version`) before it replaces an installed one, checks
    that herdr-core is installed and that the node keeps programs running
    after logout (lingering on Linux), and creates the global config there if
@@ -1138,8 +1139,13 @@ has (§6.4), prunes `runtime/inbox.json` (§11), and starts checking the nodes
    (`~/.config/herdr-board/<node>.token`), printing it the first time, and
    writes the client config there (`~/.config/herdr-board/client.toml`,
    §12.4) with the node's private address: `--url`, else the node config's
-   `public_url`, else its `bind` address (a loopback or unspecified one is
-   refused).
+   `public_url`, else its `bind` address. For a loopback `bind` (an engine
+   reached through an SSH tunnel) it is the address this computer's
+   `client.toml` has, when its first line says `install` or `move` wrote it
+   for the same `<node>`; so installing again to upgrade needs no `--url`.
+   Any other loopback address, and an unspecified one, is refused. `install`
+   settles the address, and checks the node's config, `--bind` and
+   `--update`, before it changes anything on the node.
 4. Moving from single node to remote control: `board engine move --to <node>`
    (with `install`'s `--bin`, `--bind`, `--url` and `--update`) installs the engine on
    the node as `install` does, stops the local engine, copies the data
@@ -1589,11 +1595,16 @@ version). `board mods install` installs the mods of the engine's version
 from that release's `board-mods.tar.gz`, verified as above, when the
 checkout's mods (or `--from`) don't match the engine's contract; it takes
 the release from `[update] source` in this machine's `config.toml` when
-set. When that release's mods can't be had (no such release, a refused
+set. A compiled `board` (a release's) has no mods of its own: without
+`--from` it always installs those of the engine's release, and when the
+engine can't be asked for its version it installs nothing and says so, with
+what to do (`board doctor`, or `--from`). `board mods uninstall` needs
+neither mods nor an engine. When that release's mods can't be had (no such release, a refused
 signature or checksum, mods of yet another contract), it installs nothing,
 says which side is older and why, and says to update the engine
-(`board engine update`, when the engine is the older side) or to run
-`board mods install` from a checkout of the engine's version. A web page
+(`board engine update`, when the engine is the older side, or its release
+has no mods) or to run `board mods install` from a checkout of the engine's
+version (or with `--from` its `mods/`). A web page
 left open across an update reloads itself when its WebSocket reconnects to
 an engine of another version than the one that served it (named in the
 page's HTML, `<meta name="board-version">`), or when the engine refuses its

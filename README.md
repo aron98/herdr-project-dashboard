@@ -139,8 +139,9 @@ engine.
 
 `board engine install --on <node>` puts the engine on an always-on machine
 over SSH (spec §4.5): it compiles the binary for the node's platform from the
-checkout (or takes `--bin`), starts it there as a kept herdr-core terminal,
-adds a startup entry and points this machine's `client.toml` at it.
+checkout (or takes `--bin`, which a release's `board` needs), starts it there
+as a kept herdr-core terminal, adds a startup entry and points this machine's
+`client.toml` at it.
 `board engine move --to <node>` does the same and moves an existing
 single-node setup there: it stops the local engine and copies the data
 folder (git history and `runtime/`), the global `workflow.toml` and the

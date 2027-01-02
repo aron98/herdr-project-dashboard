@@ -27,6 +27,7 @@ import type { BuildOptions } from "@herdr-board/engine/build";
 import { expandHome } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError } from "../client.ts";
+import { isCompiled } from "../compiled.ts";
 import type { CliContext } from "../context.ts";
 import { execFor, progressFor } from "../progress.ts";
 import {
@@ -118,7 +119,7 @@ export async function nodesSetup(argv: readonly string[], context: CliContext): 
     if (given !== undefined) {
       bin = resolve(context.cwd, expandHome(given, context.home));
     } else {
-      if (context.compiled ?? runningCompiled()) {
+      if (isCompiled(context)) {
         // A compiled board runs on its own platform: it is what that worker needs.
         if (localTarget(context) !== target) {
           throw new CliError(
@@ -260,16 +261,6 @@ export function localTarget(context: CliContext): EngineTarget | undefined {
 /** This board's own binary, when it is a compiled one. */
 export function selfPath(context: CliContext): string {
   return context.execPath ?? process.execPath;
-}
-
-/**
- * Whether this process is a compiled Bun binary: its modules are then in
- * Bun's embedded file system (`/$bunfs/…`, or `B:/~BUN/…` on Windows), and
- * `process.execPath` is that binary, not Bun.
- */
-export function runningCompiled(): boolean {
-  const path = import.meta.path.replaceAll("\\", "/");
-  return path.startsWith("/$bunfs/") || path.includes("/~BUN/");
 }
 
 /**
