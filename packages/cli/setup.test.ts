@@ -333,11 +333,23 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     );
   });
 
-  test("a compiled board without --bin says to give the engine's binary, before it asks to install", async () => {
+  test("a compiled board without --bin says to give the engine's binary, before the tunnel's steps", async () => {
     const t = await setup(["--engine", "homelab", "--reach", "tunnel"], { compiled: true });
     expect(t.code).toBe(1);
     expect(t.out).toContain("give it one with --bin");
-    expect(t.asked).not.toContain("Install the engine on homelab?");
+    expect(t.asked).toEqual([]);
+    expect(await readdir(join(home, ".ssh")).catch(() => "none")).toBe("none");
+    expect(await read(join(node, ".ssh", "authorized_keys"))).toBe("");
+  });
+
+  test("a compiled board without --bin still sets up the tunnel to an engine installed already", async () => {
+    await Bun.write(join(node, ".local", "bin", "board-engine"), "");
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      compiled: true,
+      ask: () => false,
+    });
+    expect(t.code).toBe(0);
+    expect(t.asked).toEqual(["Make it (~/.ssh/board-tunnel-engine)?"]);
   });
 
   test("a no makes no key, no ~/.ssh and no login", async () => {

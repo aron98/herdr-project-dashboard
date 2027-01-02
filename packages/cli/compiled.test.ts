@@ -12,6 +12,7 @@ import { join, resolve } from "node:path";
 import { BOARD_CONTRACT } from "@herdr-board/core";
 import { DEFAULT_RELEASE_SOURCE } from "@herdr-board/engine";
 import { FakeReleaseServer } from "../../test/fake-release/release-server.ts";
+import { DEFAULT_WINDOW } from "./mods/testing.ts";
 
 const MODS = resolve(import.meta.dir, "../../mods");
 const VERSION = "0.20.0";
@@ -95,9 +96,17 @@ test("installs this repository's mods from the engine's release, and takes them 
   health = { status: "ok", version: VERSION, contract: BOARD_CONTRACT, min_contract: 1 };
 
   const home = join(root, "home");
-  const mods = join(home, ".config", "herdr-app", "mods");
+  const appHome = join(home, ".config", "herdr-app");
+  const mods = join(appHome, "mods");
   await mkdir(mods, { recursive: true });
+  // What the app has written, with a layout of the person's own shown.
+  await mkdir(join(appHome, "layouts"));
+  await writeFile(join(appHome, "layouts", "mine.json"), JSON.stringify(DEFAULT_WINDOW));
+  await writeFile(join(appHome, "shared.json"), JSON.stringify({ layout: "mine" }));
+  await writeFile(join(appHome, "keys.json"), '{ "global": {} }\n');
   const installed = await run(home, "mods", "install", "--yes", "--no-check");
+  expect(installed.err).toBe("");
+  expect(installed.code).toBe(0);
   expect(installed.out).toContain(`Verified the mods of v${VERSION}`);
   expect((await readdir(mods)).sort()).toEqual(names.sort());
   expect(await readFile(join(mods, "board-pulse", "main.js"), "utf8")).toBe(
