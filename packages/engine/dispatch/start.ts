@@ -550,20 +550,21 @@ export async function startRun(
 }
 
 /**
- * Kills the agents of the ticket's earlier implementation runs on the node
- * that have ended (§7.8): a stopped run's agent still rests in the worktree
- * after a cancel or a take over, as does one that submitted while resting,
- * and the new run must work there alone. Only live terminals on the node
- * whose `board.run` label names one of those runs are killed: a run's
- * stored address may since have been reused by an unrelated terminal.
+ * Kills the agents of the ticket's earlier runs of the same kind on the node
+ * that have ended (§7.8), before a new one starts in their worktree: a
+ * stopped run's agent still rests there after a cancel or a take over, as
+ * does one that submitted while resting, and the new run must work there
+ * alone. Only live terminals on the node whose `board.run` label names one
+ * of those runs are killed: a run's stored address may since have been
+ * reused by an unrelated terminal.
  */
-async function endRestingAgents(options: StartRunOptions, current: Run): Promise<void> {
+export async function endRestingAgents(options: StartRunOptions, current: Run): Promise<void> {
   const ended = new Map(
     options.store
       .runs()
       .filter(
         (r) =>
-          r.kind === "implement" &&
+          r.kind === current.kind &&
           r.project === current.project &&
           r.ticket === current.ticket &&
           r.node === current.node &&

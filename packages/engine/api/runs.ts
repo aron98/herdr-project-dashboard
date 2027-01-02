@@ -10,6 +10,7 @@ import { cancelRun, RunActionError, takeOver } from "../dispatch/actions.ts";
 import { waitsForHandoff } from "../dispatch/handoff.ts";
 import { integrateOptions } from "../dispatch/integrate.ts";
 import { submitReview } from "../dispatch/review.ts";
+import { restartable } from "../dispatch/standing.ts";
 import { SubmitError, submitRun } from "../dispatch/submit.ts";
 import { ticketDetail } from "../views/tickets.ts";
 import { ApiError, badRequest, forbidden, json, notFound, readJson } from "./errors.ts";
@@ -150,9 +151,12 @@ export function runRoutes(router: Router, context: ApiContext): void {
       // The hand-offs that wait, and until when (§7.11), as the dispatcher last found them.
       const waits = store.accounts?.waiting() ?? [];
       const listed: ListedRun[] = runs.map((run) => {
-        if (run.limit === undefined || !waitsForHandoff(store, project, run)) return run;
+        const again = restartable(store, run) ? { restartable: true as const } : {};
+        if (run.limit === undefined || !waitsForHandoff(store, project, run)) {
+          return { ...run, ...again };
+        }
         const wait = waits.find((w) => w.handoff && w.run === run.id);
-        return { ...run, handoff_wait: handoffWait(run, wait) };
+        return { ...run, ...again, handoff_wait: handoffWait(run, wait) };
       });
       return json({ runs: listed });
     },

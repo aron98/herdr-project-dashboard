@@ -150,10 +150,15 @@ export const InboxItemSchema = z
     run: z.string().min(1).nullish(),
     /**
      * The kind of the item's run (`implement`, `review`, `plan` or `chat`), on an
-     * item that names a run: only an implementation run can be restarted or
-     * taken over (§7.8).
+     * item that names a run: only an implementation run can be taken over,
+     * and a blocked run of another kind only cancelled (§7.8).
      */
     run_kind: RunKindSchema.nullish(),
+    /**
+     * On an `agent_stopped` item whose run only the stop grace ended (§7.8):
+     * its agent rests in its terminal and may have asked something.
+     */
+    rested: z.literal(true).optional(),
     /** The chat of the item's run, for a chat run (§9.3). */
     chat: z.string().min(1).nullish(),
     /**

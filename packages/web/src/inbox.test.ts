@@ -106,10 +106,14 @@ describe("links", () => {
     expect(openPath(update)).toBe("/settings");
   });
 
-  test("Go to agent only for a blocked agent that names its run", () => {
+  test("Go to agent only for a blocked or resting agent that names its run", () => {
     expect(agentLink(item({ kind: "agent_blocked", run: "r1" }))).toBe("/runs/r1/agent");
     expect(agentLink(item({ kind: "agent_blocked" }))).toBeNull();
     expect(agentLink(item({ kind: "agent_stopped", run: "r1" }))).toBeNull();
+    // Its agent rests and may have asked something (§7.8).
+    expect(agentLink(item({ kind: "agent_stopped", run: "r1", rested: true }))).toBe(
+      "/runs/r1/agent",
+    );
   });
 
   test("dismiss path is escaped", () => {

@@ -106,6 +106,7 @@ export type InboxRun = Pick<Run, "id" | "kind" | "ticket" | "state" | "started_a
       | "elevation_requested"
       | "node"
       | "sign_in"
+      | "rested"
     >
   >;
 
@@ -530,6 +531,7 @@ function projectCandidates(
           ticket: run.ticket,
           run: run.id,
           run_kind: run.kind,
+          ...(run.state === "stopped" && run.rested ? { rested: true as const } : {}),
           ...(ticket ? { state_category: category(ticket) ?? null } : {}),
           reason:
             run.state === "failed"
@@ -538,7 +540,10 @@ function projectCandidates(
                 ? `its hand-off can't start: ${run.handoff_refused}`
                 : limited
                   ? "the run stopped at a usage limit, and its ticket is set to agent: never"
-                  : (signedOut ?? "the run stopped without submitting"),
+                  : (signedOut ??
+                    (run.rested
+                      ? "the agent stopped without submitting; it may have asked something"
+                      : "the run stopped without submitting")),
         },
         run.ended_at ?? run.started_at,
       );

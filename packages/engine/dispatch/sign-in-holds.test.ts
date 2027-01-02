@@ -242,6 +242,15 @@ interface Path {
   starts: Run["kind"];
 }
 
+const stoppedPlan: Partial<Run> = {
+  kind: "plan",
+  profile: "planner",
+  ticket: null,
+  prompt: "Add a page",
+  state: "stopped",
+  submitted_at: undefined,
+};
+
 const full = (w: World) =>
   past(w, {
     id: "r_full",
@@ -383,6 +392,30 @@ const PATHS: Path[] = [
     asks: (w) => w.dispatcher.restart(w.store.run("r_past") as Run),
     answersRun: true,
     starts: "implement",
+  },
+  {
+    name: "the person's restart of a review run",
+    site: "actions.ts",
+    ticket: "agent_review",
+    prepare: (w) =>
+      past(w, {
+        kind: "review",
+        profile: "reviewer",
+        head: "board/DASH-1@9e8d7b6",
+        state: "stopped",
+        submitted_at: undefined,
+      }),
+    asks: (w) => w.dispatcher.restart(w.store.run("r_past") as Run),
+    answersRun: true,
+    starts: "review",
+  },
+  {
+    name: "the person's restart of a planning run",
+    site: "plan.ts",
+    prepare: (w) => past(w, stoppedPlan),
+    asks: (w) => w.dispatcher.restart(w.store.run("r_past") as Run),
+    answersRun: true,
+    starts: "plan",
   },
   {
     name: "a planning run",
@@ -529,7 +562,7 @@ describe("each start a sign-in holds tells the person (§7.8)", () => {
         terminal: w.runtime.allTerminals()[0]?.address ?? `${w.node}/t902`,
         state: "blocked",
         submitted_at: undefined,
-        started_at: w.now().toISOString(),
+        started_at: at(-120),
         ended_at: null,
         sign_in: { agent: "claude", at: w.now().toISOString() },
       });
@@ -555,6 +588,16 @@ describe("each start a sign-in holds tells the person (§7.8)", () => {
     },
   );
 
+  test("a planning run stopped at the sign-in screen itself can be restarted", async () => {
+    const w = await open({});
+    await past(w, { ...stoppedPlan, sign_in: { agent: "claude", at: at(-50) } });
+    await w.pass();
+    expect(w.words()).toEqual([["agent_stopped", "r_past", reasonOn("self")]]);
+    const { run } = await w.dispatcher.restart(w.store.run("r_past") as Run);
+    expect(run).toMatchObject({ kind: "plan", state: "working" });
+    expect(w.words()).toEqual([]);
+  });
+
   test("every module that looks at a login before a start has a case", async () => {
     const sites = new Set<string>();
     for (const file of await readdir(import.meta.dir)) {
@@ -565,6 +608,27 @@ describe("each start a sign-in holds tells the person (§7.8)", () => {
     expect([...sites].sort()).toEqual([...new Set(PATHS.map((p) => p.site))].sort());
   });
 });
+
+test.each(["the hand-off of a chat", "the hand-off of a planning run"])(
+  "%s: the change feed says that the inbox changed, as its item comes and goes (§7.8)",
+  async (name) => {
+    const path = PATHS.find((p) => p.name === name) as Path;
+    const w = await open(path);
+    await path.prepare?.(w);
+    const changed = async () => {
+      const kinds: string[] = [];
+      const stop = w.store.changes.subscribe((change) => kinds.push(change.kind));
+      await w.pass();
+      stop();
+      return kinds;
+    };
+    w.login = { state: "expired", changed_at: at(-60) };
+    expect(await changed()).toContain("inbox");
+    expect(await changed()).toEqual([]);
+    w.login = { state: "valid", changed_at: w.now().toISOString() };
+    expect(await changed()).toContain("inbox");
+  },
+);
 
 describe("the word goes when nothing waits for the login any more (§7.8)", () => {
   /** The path of `name` held by an expired login, with its word. */
@@ -592,6 +656,15 @@ describe("the word goes when nothing waits for the login any more (§7.8)", () =
       expect(w.store.run("r_past")?.handoff_held).toBeUndefined();
     },
   );
+
+  test("the planning run whose hand-off waits is restarted: one run plans the request", async () => {
+    const w = await held("the hand-off of a planning run");
+    w.login = { state: "valid", changed_at: w.now().toISOString() };
+    await w.dispatcher.restart(w.store.run("r_past") as Run);
+    expect(await w.pass()).toEqual([]);
+    expect(w.words()).toEqual([]);
+    expect(w.store.runs().filter((r) => r.state === "working")).toHaveLength(1);
+  });
 
   test("the chat whose hand-off waits is ended; until then it says why in the chat", async () => {
     const w = await held("the hand-off of a chat");

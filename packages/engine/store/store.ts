@@ -26,6 +26,7 @@ import {
   type InboxNotice,
   type InboxTicketSync,
   isRunInProgress,
+  isRunResting,
   loadWorkflow,
   type Project,
   type ProjectConfig,
@@ -317,7 +318,8 @@ export class Store {
    */
   private queue: Promise<unknown> = Promise.resolve();
   /**
-   * Run tokens (§13.2) of unfinished runs, as their SHA-256 only: the run id
+   * Run tokens (§13.2) of unfinished runs, and of stopped ones whose agent
+   * may still go on ({@link keepsToken}), as their SHA-256 only: the run id
    * by hash, and the hash by run id. Kept in memory and, as `token_sha256`,
    * in `runtime/runs.jsonl`; the token itself is never stored.
    */
@@ -350,7 +352,7 @@ export class Store {
       const codeExpires = stored[BRIDGE_CODE_EXPIRES_FIELD];
       const rest = withoutToken(run);
       runList[i] = rest;
-      if (typeof hash === "string" && TOKEN_HASH_PATTERN.test(hash) && isRunInProgress(rest)) {
+      if (typeof hash === "string" && TOKEN_HASH_PATTERN.test(hash) && keepsToken(rest)) {
         this.grantHash(rest.id, hash);
       }
       if (
@@ -928,7 +930,8 @@ export class Store {
 
   /**
    * The unfinished run a run token belongs to (§13.2), or `undefined`: a
-   * token is revoked when its run ends.
+   * token is refused once its run ends, and accepted again if the run goes on
+   * (§7.8).
    */
   runOfToken(token: string): Run | undefined {
     const id = this.tokenRuns.get(tokenHash(token));
@@ -1046,7 +1049,7 @@ export class Store {
 
   /** Inside the queue: appends the run to `runtime/runs.jsonl` and keeps its token. */
   private async putRun(run: Run, token: string | undefined): Promise<void> {
-    const kept = isRunInProgress(run)
+    const kept = keepsToken(run)
       ? token !== undefined
         ? tokenHash(token)
         : this.runTokens.get(run.id)
@@ -1075,12 +1078,17 @@ export class Store {
       this.changes.record({ kind: "ticket", project: run.project, key: run.ticket });
     } else if (run.chat !== undefined) {
       this.changes.record({ kind: "chat", project: run.project, id: run.chat });
-      // Its `agent_blocked` item comes or goes (§11).
+      // Its `agent_blocked` item, or its hand-off's that waits for a login, comes or goes (§11).
       const waits = (r: Run | undefined) =>
-        r?.state === "blocked" || (r?.sign_in !== undefined && isRunInProgress(r));
+        r?.state === "blocked" ||
+        r?.handoff_held !== undefined ||
+        (r?.sign_in !== undefined && isRunInProgress(r));
       if (waits(before) !== waits(run)) {
         this.changes.record({ kind: "inbox" });
       }
+    } else if (raisesItem(before?.state) || raisesItem(run.state)) {
+      // A planning run has no ticket to name: its item comes or goes (§11).
+      this.changes.record({ kind: "inbox" });
     }
   }
 
@@ -2588,6 +2596,20 @@ export class BridgeCodeRefusedError extends Error {
     super(BRIDGE_CODE_REFUSED);
     this.name = "BridgeCodeRefusedError";
   }
+}
+
+/**
+ * Whether a run's record keeps its token's hash (§13.2): while it is
+ * unfinished, and while it is stopped only because its agent rested, as it
+ * may go on with the same token (§7.8). The token opens nothing until then.
+ */
+function keepsToken(run: Run): boolean {
+  return isRunInProgress(run) || isRunResting(run);
+}
+
+/** Whether a run in this state has an inbox item (§11). */
+function raisesItem(state: Run["state"] | undefined): boolean {
+  return state === "blocked" || state === "stopped" || state === "failed";
 }
 
 /** A run without token fields: a plain `token` is never kept, the hashes only by the store. */

@@ -7,10 +7,12 @@
  */
 import { awaitsAcceptance } from "../discovery/acceptance.ts";
 import type { InboxKind } from "../model/inbox.ts";
+import { latestImplementationRun } from "../model/latest-run.ts";
 import type { ListedRun, Run, RunKind } from "../model/run.ts";
 import type { StateCategory } from "../model/workflow.ts";
 import { setList } from "../permissions/views.ts";
 
+export { agentReachable, offersAgent } from "../model/reachable-run.ts";
 export * from "../permissions/views.ts";
 
 export const RUN_ACTIONS = ["restart", "take-over", "cancel"] as const;
@@ -84,7 +86,8 @@ export function runActionQuestion(
  * run's stopped item (`agent_stopped`) offers restart, take over and cancel;
  * its blocked item (`agent_blocked`) take over and cancel, next to "Go to
  * agent". Any other run's item, a review run's or a planning run's, offers
- * cancel only: the engine restarts and takes over only implementation runs.
+ * cancel, and its stopped item restart too while the engine says that the
+ * run can be restarted (`restartable`): only implementation runs are taken over.
  * A chat run's item offers none: a chat is ended from the chat (§9.3).
  * An item that doesn't say its run's kind is treated the same way. Restart
  * and take over need the ticket in an `active` state (§7.8): an
@@ -100,16 +103,35 @@ export function inboxRunActions(item: {
   run_kind?: RunKind | null | undefined;
   state_category?: StateCategory | null | undefined;
   awaits_acceptance?: boolean | undefined;
+  restartable?: boolean | undefined;
 }): RunAction[] {
   if (typeof item.run !== "string" || item.run === "") return [];
   if (item.kind !== "agent_stopped" && item.kind !== "agent_blocked") return [];
   // A chat is ended from the chat (§9.3).
   if (item.run_kind === "chat") return [];
-  if (item.ticket === null || item.run_kind !== "implement") return ["cancel"];
+  if (item.ticket === null || item.run_kind !== "implement") {
+    return item.kind === "agent_stopped" && item.restartable === true
+      ? ["restart", "cancel"]
+      : ["cancel"];
+  }
   if (item.state_category !== "active") return ["cancel"];
   return item.kind === "agent_stopped" && item.awaits_acceptance !== true
     ? ["restart", "take-over", "cancel"]
     : ["take-over", "cancel"];
+}
+
+/**
+ * The run a ticket's key stands for in `board run <KEY>` (§13.4): its latest
+ * implementation run, or for restart and cancel its review run while that
+ * can be restarted (`restartable`, §7.8), as the ticket then waits for it. A
+ * review run that is `cancelled` already can only be restarted.
+ */
+export function runOfKey<
+  R extends Pick<Run, "id" | "kind" | "state" | "started_at"> & Pick<ListedRun, "restartable">,
+>(runs: readonly R[], action: RunAction): R | undefined {
+  const review = runs.find((r) => r.kind === "review" && r.restartable);
+  const acts = action === "restart" || (action === "cancel" && review?.state !== "cancelled");
+  return review && acts ? review : latestImplementationRun(runs);
 }
 
 /** The ticket's latest implementation run, the one the Runs tab and `board run <KEY>` act on. */
@@ -156,7 +178,9 @@ export interface RunTabOffer {
  * doesn't depend on the state, is offered.
  *
  * A review run whose hand-off waits offers Cancel run whatever the ticket's
- * state (§3.1, §7.11): no inbox item stands for it.
+ * state (§3.1, §7.11): no inbox item stands for it. One the engine says can
+ * be restarted (`restartable`, §7.8) offers Restart, and Cancel run unless it
+ * is cancelled already.
  *
  * @param ticketActive Whether the ticket's state is `active`; null until the workflow is loaded.
  * @param workflowProblem Why the workflow couldn't be loaded, if it couldn't.
@@ -165,7 +189,7 @@ export interface RunTabOffer {
  */
 export function runTabOffer(
   run: Pick<ListedRun, "id" | "state" | "terminal"> &
-    Partial<Pick<ListedRun, "kind" | "handoff_wait">>,
+    Partial<Pick<ListedRun, "kind" | "handoff_wait" | "restartable">>,
   latest: Pick<Run, "id"> | undefined,
   ticketActive: boolean | null,
   workflowProblem: string | null = null,
@@ -173,6 +197,10 @@ export function runTabOffer(
 ): RunTabOffer {
   if (run.kind === "review" && run.handoff_wait !== undefined) {
     return { actions: ["cancel"], note: null, error: false };
+  }
+  if (run.kind === "review" && run.restartable) {
+    const actions: RunAction[] = run.state === "cancelled" ? ["restart"] : ["restart", "cancel"];
+    return { actions, note: null, error: false };
   }
   if (ticketActive !== null) {
     const actions = runTabActions(run, latest, ticketActive);
@@ -203,7 +231,7 @@ export const RUN_ACTION_REFUSALS: Readonly<Record<string, string>> = Object.free
   not_restartable: "it can't be restarted",
   cannot_take_over: "it can't be taken over",
   at_capacity: "there is no room for another agent now",
-  not_latest: "it is no longer the ticket's latest run",
+  not_latest: "it is no longer the latest run",
   accounts_exhausted: "no account of the pool is available yet",
   not_cancellable: "the run is already over",
   run_starting: "the run is still starting; try again in a moment",

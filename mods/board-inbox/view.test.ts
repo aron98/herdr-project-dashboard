@@ -81,7 +81,11 @@ interface InboxView {
   ending: { item: string; run: string } | null;
   acting: string | null;
   done: string | null;
-  client: { request(method: string, path: string): Promise<unknown> };
+  message: string | null;
+  client: {
+    request(method: string, path: string): Promise<unknown>;
+    get(path: string): Promise<unknown>;
+  };
 }
 
 let view: InboxView;
@@ -226,4 +230,24 @@ test("End chat's question goes with the chat: once it waits no more, nothing is 
   view.inbox.data = { items: [ELEVATION, { ...EXHAUSTED, waiting } as InboxEntry, STOPPED] };
   draw(view);
   expect(view.ending).toBeNull();
+});
+
+test("Go to agent on a rested run's item attaches when the app doesn't show its terminal (§7.8)", async () => {
+  const item = { ...STOPPED, rested: true } as InboxEntry;
+  view.inbox.data = { items: [STOPPED] };
+  expect(ids()).not.toContain(`agent-${STOPPED.id}`);
+  view.inbox.data = { items: [item] };
+  const run = { id: "r_3", ticket: "DASH-3", terminal: "gpu-box/t3", state: "stopped" };
+  view.client.get = async () => ({ runs: [{ ...run, rested: true }] });
+  commands.length = 0;
+  const cx = new LiveCx();
+  clickOn(draw(view), `agent-${item.id}`, cx);
+  await Bun.sleep(0);
+  expect(commands).toEqual([
+    {
+      name: "terminal.open",
+      args: { argv: ["board", "attach", "DASH-3", "--run", "r_3"], place: "right" },
+    },
+  ]);
+  expect(view.message).toBeNull();
 });

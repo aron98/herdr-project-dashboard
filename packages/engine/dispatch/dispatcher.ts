@@ -149,19 +149,30 @@ export class Dispatcher {
 
   /**
    * Restarts a run (§7.8, `POST /v1/runs/:id/restart`): ends it if it is
-   * still under way and starts a new one for its ticket. Throws a
+   * still under way and starts a new one for its ticket, or with a planning
+   * run's request. Throws a
    * `RunActionError` when the run can't be restarted.
    */
   async restart(run: Run): Promise<StartRunResult> {
     const { nodes } = this.options;
     const node = findNode(nodes.topology, run.node)?.name;
-    const seen = nodes.latest()?.nodes.find((n) => n.node === node);
-    // The person may have signed in since that check: look again before refusing.
-    if (seen?.logins?.some((l) => l.state === "expired")) {
-      await nodes.recheck?.([seen.node]).catch(this.onError);
+    // The person may have signed in since the last check: look again before
+    // refusing. A planning run is placed again, so any node may be its own.
+    const expired = (nodes.latest()?.nodes ?? []).filter(
+      (n) =>
+        (run.kind === "plan" || n.node === node) && n.logins?.some((l) => l.state === "expired"),
+    );
+    if (expired.length > 0) {
+      await nodes.recheck?.(expired.map((n) => n.node)).catch(this.onError);
     }
-    const result = await this.inTurn(() =>
-      restartRun({ ...this.startOptions(), reachability: nodes.latest() }, run),
+    const result = await this.inTurn(async () =>
+      restartRun(
+        {
+          ...this.startOptions(),
+          reachability: run.kind === "plan" ? await this.reachability() : nodes.latest(),
+        },
+        run,
+      ),
     );
     if (result.started) this.track(result.delivered);
     return result;

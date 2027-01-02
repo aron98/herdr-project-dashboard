@@ -238,6 +238,20 @@ describe("inbox kinds", () => {
     ]);
   });
 
+  test("agent_stopped: a run that only the stop grace ended may have asked something (§7.8)", () => {
+    const over = { state: "stopped", ended_at: "2026-11-30T11:00:00Z", rested: true } as const;
+    const items = inbox([
+      project({ tickets: [ticket("DASH-1", "agent_review")], runs: [run("r1", "DASH-1", over)] }),
+    ]);
+    expect(items).toMatchObject([
+      {
+        kind: "agent_stopped",
+        rested: true,
+        reason: "the agent stopped without submitting; it may have asked something",
+      },
+    ]);
+  });
+
   test("agent_stopped: never for a run that stopped at a usage limit (§7.11)", () => {
     const ended = "2026-11-30T11:00:00Z";
     const limit = { account: "company", reason: "session" as const, until: "2026-12-01T15:00:00Z" };

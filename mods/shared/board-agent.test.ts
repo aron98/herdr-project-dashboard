@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { RUN_STATES } from "@herdr-board/core";
+import { agentReachable as coreRule, offersAgent } from "@herdr-board/core/run-actions";
 import {
+  agentReachable,
   CONNECT_HINT,
   findRun,
   goToAgent,
@@ -71,7 +74,7 @@ describe("go to agent (§7.10)", () => {
         kind: "attach",
         command: {
           name: "terminal.open",
-          args: { argv: ["board", "attach", "DASH-42"], place: "right" },
+          args: { argv: ["board", "attach", "DASH-42", "--run", "r_1"], place: "right" },
         },
         hint: CONNECT_HINT,
       });
@@ -90,6 +93,42 @@ describe("go to agent (§7.10)", () => {
       reason: expect.stringContaining("stopped"),
     });
     expect(goToAgent({ ...RUN, ticket: null }, none)).toMatchObject({ kind: "none" });
+  });
+
+  test("attaches to a stopped run whose agent rests and may have asked (§7.8)", () => {
+    const none = { terminals: [], agents: [] };
+    const rested = { ...RUN, state: "stopped", rested: true } as const;
+    expect(goToAgent(rested, none)).toMatchObject({
+      kind: "attach",
+      command: { args: { argv: ["board", "attach", "DASH-42", "--run", "r_1"] } },
+    });
+    // A planning run has no key to attach by: the ways out are named.
+    expect(goToAgent({ ...rested, ticket: null }, none)).toMatchObject({
+      kind: "none",
+      reason: expect.stringContaining("board nodes connect"),
+    });
+  });
+
+  test("the mods' rule is the core's, and what an inbox item offers can be reached", () => {
+    const none = { terminals: [], agents: [] };
+    for (const state of RUN_STATES) {
+      for (const terminal of ["t7", null]) {
+        for (const rested of [{ rested: true }, {}] as const) {
+          const run = { ...RUN, state, terminal, ...rested };
+          expect(agentReachable(run)).toBe(coreRule(run));
+          expect(goToAgent(run, none).kind).toBe(coreRule(run) ? "attach" : "none");
+        }
+      }
+    }
+    for (const rested of [{ rested: true }, {}] as const) {
+      for (const [kind, state] of [
+        ["agent_blocked", "blocked"],
+        ["agent_stopped", "stopped"],
+      ] as const) {
+        const reached = goToAgent({ ...RUN, state, ...rested }, none).kind !== "none";
+        expect(offersAgent({ kind, run: RUN.id, ...rested })).toBe(reached);
+      }
+    }
   });
 
   test("a finished run's terminal the app still shows is focused natively", () => {

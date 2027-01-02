@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   click,
+  commands,
   draw,
   FakeCx,
   type FakeElement,
@@ -160,4 +161,21 @@ test("Review: a round posted on the pull request links to its review there; one 
   const cx = new FakeCx();
   click(root, "round-pr-1", cx);
   expect(cx.opened).toEqual([url]);
+});
+
+test("Runs: Go to agent on a run whose agent rests attaches to that run (§7.8, §7.10)", () => {
+  view.tab = "runs";
+  view.runs.data = {
+    runs: [
+      run("r_1", { terminal: "gpu-box/t1" }),
+      run("r_2", { kind: "review", terminal: "gpu-box/t2", rested: true }),
+    ],
+  };
+  const root = draw(view);
+  expect(having(root, "id", "agent-r_1")).toEqual([]);
+  click(root, "agent-r_2");
+  expect(commands.at(-1)).toEqual({
+    name: "terminal.open",
+    args: { argv: ["board", "attach", "DASH-1", "--run", "r_2"], place: "right" },
+  });
 });

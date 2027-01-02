@@ -63,7 +63,12 @@ export class PlanError extends Error {
   }
 }
 
+/** A {@link PlanError} `node_unavailable`: the run's agent is signed out on its node (§7.8). */
+export class SignedOutError extends PlanError {}
+
 export interface StartPlanOptions extends StartRunOptions {
+  /** `false` for the person's restart, which what a run saw doesn't hold (§7.8). */
+  bySeen?: boolean;
   /** The latest node check (§7.3). */
   reachability: NodesResponse | undefined;
 }
@@ -91,7 +96,7 @@ const PROJECT_RUNS = {
 
 type ProjectRunOptions = Pick<
   StartPlanOptions,
-  "store" | "now" | "accountMarks" | "topology" | "reachability"
+  "store" | "now" | "accountMarks" | "topology" | "reachability" | "bySeen"
 >;
 
 /** Whether the agent of a run without a ticket is signed out on `node` (§7.8). */
@@ -102,14 +107,19 @@ function projectRunSignedOut(
   profile: string,
   node: string,
 ): SignedOut | undefined {
-  return signedOutFor(options, project, {
-    kind,
-    ticket: null,
-    profile,
-    node,
-    now: options.now(),
-    marks: options.accountMarks?.(),
-  });
+  return signedOutFor(
+    options,
+    project,
+    {
+      kind,
+      ticket: null,
+      profile,
+      node,
+      now: options.now(),
+      marks: options.accountMarks?.(),
+    },
+    options.bySeen === undefined ? {} : { bySeen: options.bySeen },
+  );
 }
 
 /**
@@ -165,7 +175,7 @@ export function routeProjectRun(
   const out = projectRunSignedOut(options, project, kind, profile.name, node);
   if (out !== undefined) {
     const words = PROJECT_RUNS[kind].start;
-    throw new PlanError("node_unavailable", `${words}: ${out.message}`, { node });
+    throw new SignedOutError("node_unavailable", `${words}: ${out.message}`, { node });
   }
   try {
     return requireAccount(options.store, project, {

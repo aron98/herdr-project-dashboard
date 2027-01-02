@@ -58,6 +58,29 @@ test("a ticket's key stands for its latest implementation run", async () => {
   expect(t.out).toEqual(["Restarted DASH-4: a new run r_next started on gpu-box."]);
 });
 
+test("a ticket's key stands for its review run while that can be restarted (§7.8)", async () => {
+  const runs = RUNS.map((r) => (r.kind === "review" ? { ...r, restartable: true } : r));
+  const t = cli((method, path) =>
+    method === "GET" ? Response.json({ runs }) : engine(method, path),
+  );
+  expect(await main(["run", "restart", "DASH-4"], t.options)).toBe(0);
+  expect(t.calls.at(-1)).toBe("POST /v1/runs/r_rev/restart");
+});
+
+test("cancel by a ticket's key passes over a review run that is cancelled already (§7.8)", async () => {
+  for (const [state, run] of [
+    ["stopped", "r_rev"],
+    ["cancelled", "r_new"],
+  ]) {
+    const runs = RUNS.map((r) => (r.kind === "review" ? { ...r, state, restartable: true } : r));
+    const t = cli((method, path) =>
+      method === "GET" ? Response.json({ runs }) : engine(method, path),
+    );
+    expect(await main(["run", "cancel", "DASH-4"], t.options)).toBe(0);
+    expect(t.calls.at(-1)).toBe(`POST /v1/runs/${run}/cancel`);
+  }
+});
+
 test("restart prints the permission sets it approved again (§7.12)", async () => {
   const t = cli((method, path) =>
     method === "GET"
@@ -97,7 +120,7 @@ test.each([
   ["take-over", "cannot_take_over", "it can't be taken over"],
   ["restart", "at_capacity", "there is no room for another agent now"],
   ["restart", "unknown_permission_set", "a permission set the config doesn't define"],
-  ["cancel", "not_latest", "it is no longer the ticket's latest run"],
+  ["cancel", "not_latest", "it is no longer the latest run"],
 ])("a refusal (%s, %s) is shown with its reason and exits with 1", async (action, code, reason) => {
   const t = cli((method, path) =>
     method === "GET"

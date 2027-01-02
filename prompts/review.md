@@ -54,5 +54,7 @@ so here in the terminal at once, and wait, instead of starting.
 
 {{permissions}}
 
-If you are stuck on a decision only the person can make, ask your question
-here in the terminal and wait for the answer.
+Don't ask questions and don't wait for an answer: nobody may be there, and a
+review that isn't submitted holds the ticket up. Judge what you can see. Say
+in the review what you couldn't check and why: in the `evidence` of its
+criterion, with `met` as far as you can tell, or as a finding.
