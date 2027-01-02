@@ -6,6 +6,8 @@ export const RUNTIME_DIR = "runtime";
 export const PROJECTS_DIR = "projects";
 export const LOCK_FILE = "engine.lock";
 export const GITIGNORE = ".gitignore";
+/** The highest ticket number of each deleted project's key prefix (§5.2); committed. */
+export const RETIRED_KEYS_FILE = "retired-keys.json";
 /** The data format's version, an integer (§4.6). */
 export const DATA_FORMAT_FILE = "data-format";
 /** Run records (§7), one JSON object per line. */
@@ -22,6 +24,10 @@ export const ACCOUNTS_FILE = "accounts.json";
 export const GRANTS_FILE = "grants.json";
 /** The projects' chats (§9.3), a folder per project. */
 export const CHATS_DIR = "chats";
+/** The pause of everything and of single projects (§7.1). */
+export const PAUSES_FILE = "paused.json";
+/** Deleted projects that still have something on their nodes (§7.1). */
+export const REMOVALS_FILE = "removals.json";
 /** What the scheduler last did for each schedule (§10). */
 export const SCHEDULE_RUNS_FILE = "schedules.json";
 /** The line `.gitignore` must contain so `runtime/` is never committed. */
@@ -91,6 +97,15 @@ export class DataFolder {
   }
   get chats(): string {
     return join(this.root, RUNTIME_DIR, CHATS_DIR);
+  }
+  get pauses(): string {
+    return join(this.root, RUNTIME_DIR, PAUSES_FILE);
+  }
+  get removals(): string {
+    return join(this.root, RUNTIME_DIR, REMOVALS_FILE);
+  }
+  get retiredKeys(): string {
+    return join(this.root, RETIRED_KEYS_FILE);
   }
   get scheduleRuns(): string {
     return join(this.root, RUNTIME_DIR, SCHEDULE_RUNS_FILE);

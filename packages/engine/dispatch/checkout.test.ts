@@ -643,6 +643,43 @@ describe("prepareCheckout (§7.5) running git on this machine", () => {
     );
   });
 
+  test("a deleted project's clone of another repository is moved aside before the first run only", async () => {
+    const { runtime, project, clone } = await staleClone();
+    const other = join(root, "other");
+    await must(["git", "clone", "-q", origin, other]);
+    await must(["git", "-C", clone, "remote", "set-url", "origin", other]);
+    await must(["git", "-C", clone, "branch", "board/DASH-9"]);
+    // Later on, a remote the person changed is theirs: nothing is moved.
+    await prepareCheckout(runtime, { ...request, project });
+    expect((await sh(["test", "-e", `${clone}.old-1`])).code).not.toBe(0);
+
+    // One whose worktrees are still used can't move.
+    const used = await prepareCheckout(runtime, {
+      ...request,
+      project,
+      isFirstOnNode: true,
+    }).catch((e: unknown) => e);
+    expect((used as Error).message).toContain("worktrees still use it");
+    await must(["rm", "-rf", join(home, ".herdr-board/worktrees")]);
+
+    const checkout = await prepareCheckout(runtime, { ...request, project, isFirstOnNode: true });
+    expect(checkout.cloned).toBe(true);
+    expect((await must(["git", "-C", clone, "remote", "get-url", "origin"])).trim()).toBe(
+      project.repo,
+    );
+    expect(
+      await must(["git", "-C", `${clone}.old-1`, "branch", "--list", "board/DASH-9"]),
+    ).toContain("board/DASH-9");
+    // The same repository's clone stays, also before the first run.
+    const again = await prepareCheckout(runtime, {
+      ...request,
+      project,
+      ticket: "DASH-2",
+      isFirstOnNode: true,
+    });
+    expect(again.cloned).toBe(false);
+  });
+
   test("an unreachable remote fails the preparation with an error naming it", async () => {
     const { runtime, project, clone } = await staleClone();
     const gone = join(root, "gone.git");

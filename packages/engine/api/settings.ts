@@ -8,6 +8,7 @@ import {
   effectiveProject,
   type Project,
   type ProjectConfig,
+  type ProjectPause,
   type RestartPending,
   SETTINGS,
   type SettingChange,
@@ -59,6 +60,8 @@ export interface ProjectSettingsView {
   restart_pending: RestartPending[];
   /** The configured `[integrate] mode`, the one in effect, and why they differ (§8.5). */
   integration: Integration;
+  /** While nothing may start in the project (§7.1): since when, and whether everything is paused. */
+  paused?: ProjectPause;
 }
 
 /** What `PATCH /v1/projects/:slug` answers. */
@@ -78,7 +81,9 @@ export function projectSettingsView(
   text: string | undefined,
 ): ProjectSettingsView {
   const { effective, sources } = effectiveProject(context.store.global ?? {}, config);
+  const paused = context.store.pauseOf(slug);
   return {
+    ...(paused ? { paused } : {}),
     project: { ...config, slug },
     file: context.store.folder.projectFile(slug),
     version: settingsVersion(text),

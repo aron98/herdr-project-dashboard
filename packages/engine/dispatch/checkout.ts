@@ -35,6 +35,12 @@ export interface CheckoutRequest {
    * already (§7.5, §8.5).
    */
   fresh?: boolean | undefined;
+  /**
+   * No run of the project had a worktree on the node yet, so another
+   * repository's clone where its own goes is a deleted project's (§7.1). A
+   * remote changed later, by hand or with `repo`, is the person's choice.
+   */
+  isFirstOnNode?: boolean | undefined;
 }
 
 export interface Checkout {
@@ -284,6 +290,8 @@ export interface PlanCheckoutRequest {
   node: string;
   aliases?: readonly string[];
   project: CheckoutRequest["project"];
+  /** As {@link CheckoutRequest.isFirstOnNode}. */
+  isFirstOnNode?: boolean;
   /** The planning run's id; it names the worktree. */
   run: string;
   worktreeRoot?: string | undefined;
@@ -341,7 +349,7 @@ export function chatWorktreePath(
  */
 export async function prepareDetached(
   runtime: NodeRuntime,
-  request: Pick<PlanCheckoutRequest, "node" | "aliases" | "project"> & {
+  request: Pick<PlanCheckoutRequest, "node" | "aliases" | "project" | "isFirstOnNode"> & {
     worktree: string;
     file: { path: string; text: string };
   },
@@ -417,7 +425,7 @@ export function nodeCommands(runtime: NodeRuntime, node: string): { exec: Exec; 
  */
 async function readyClone(
   { exec, must }: { exec: Exec; must: Exec },
-  request: Pick<CheckoutRequest, "node" | "aliases" | "project">,
+  request: Pick<CheckoutRequest, "node" | "aliases" | "project" | "isFirstOnNode">,
   configuredWorktree: string,
 ): Promise<{ clone: string; home: string | undefined; cloned: boolean }> {
   const { node, project } = request;
@@ -426,7 +434,10 @@ async function readyClone(
   const clone = expandHome(configuredClone, home);
 
   // 1. The clone.
-  const exists = (await exec("clone", ["test", "-e", `${clone}/.git`])).code === 0;
+  const kept = (await exec("clone", ["test", "-e", `${clone}/.git`])).code === 0;
+  const isDefault = configuredClone === `${DEFAULT_CLONE_ROOT}/${project.slug}`;
+  const mayMove = kept && isDefault && request.isFirstOnNode === true;
+  const exists = kept && !(mayMove && (await movedAside({ exec, must }, node, clone, project)));
   if (!exists) {
     await must("clone", ["git", "clone", "--", project.repo, clone], {
       timeoutSeconds: NETWORK_TIMEOUT,
@@ -437,6 +448,51 @@ async function readyClone(
   await fetchOrigin({ exec, must }, node, clone, project);
   await must("worktree", ["git", "-C", clone, "worktree", "prune"]);
   return { clone, home, cloned: !exists };
+}
+
+/**
+ * Makes room where the board's clone of the project goes when another
+ * repository's is there (§7.5): a deleted project's (§7.1) had the slug. It
+ * is renamed, never removed, since its branches may hold work; while a
+ * worktree still uses it, the preparation fails instead.
+ */
+async function movedAside(
+  { exec, must }: { exec: Exec; must: Exec },
+  node: string,
+  clone: string,
+  project: Pick<Project, "slug" | "repo">,
+): Promise<boolean> {
+  const origin = (
+    await exec("remote", ["git", "-C", clone, "config", "--get", "remote.origin.url"])
+  ).stdout.trim();
+  if (origin === "" || repoPath(origin) === repoPath(project.repo)) return false;
+  await must("worktree", ["git", "-C", clone, "worktree", "prune"]);
+  const listed = await must("worktree", ["git", "-C", clone, "worktree", "list", "--porcelain"]);
+  if (listed.stdout.split("\n").filter((l) => l.startsWith("worktree ")).length > 1) {
+    throw new CheckoutError(
+      "clone",
+      `clone on ${node}: ${clone} is a clone of ${redactUrl(origin)}, not of the project's repo ${redactUrl(project.repo)}, and worktrees still use it; remove them, or set the project's clone path on ${node}`,
+      false,
+    );
+  }
+  await must("clone", ["sh", "-c", MOVE_ASIDE_SCRIPT, "sh", clone]);
+  return true;
+}
+
+/** Shell snippet: rename the folder `$1` to the first free `$1.old-<n>`. */
+const MOVE_ASIDE_SCRIPT =
+  'n=1; while [ -e "$1.old-$n" ]; do n=$((n + 1)); done; mv "$1" "$1.old-$n"';
+
+/**
+ * The last two parts of a repository's address, `owner/name`, which its
+ * HTTPS and SSH addresses and host aliases have in common.
+ */
+function repoPath(url: string): string {
+  const parts = url
+    .replace(/\/+$/, "")
+    .replace(/\.git$/, "")
+    .split(/[/:]+/);
+  return parts.slice(-2).join("/").toLowerCase();
 }
 
 /**

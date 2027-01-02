@@ -36,6 +36,7 @@ import { GitHubAppService, type GitHubAppServiceOptions } from "./forge/github/c
 import { PullRequestFollower } from "./forge/pull-requests.ts";
 import { NodesService } from "./nodes/service.ts";
 import { type NodeSpec, Topology } from "./nodes/topology.ts";
+import { ProjectRemover } from "./projects/removal.ts";
 import { HcRuntime } from "./runtime/hc-runtime.ts";
 import type { NodeRuntime } from "./runtime/types.ts";
 import { Scheduler } from "./schedule/scheduler.ts";
@@ -281,10 +282,11 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     // that no longer hold, the moves' included (§11).
     const housekeeping = async () => {
       const at = now();
+      // Deletions cut short by a stop (§7.1), before anything of theirs is looked at.
+      await remover.finish();
       await store.remapRemovedStates(at);
       await pruneStoredInbox(store, at);
     };
-    if (!held) await housekeeping();
     const tokenFile = join(configDir, "token");
     const humanToken = await HumanAuth.open({
       token: await loadOrCreateHumanToken(tokenFile),
@@ -354,6 +356,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
         }),
       now,
       onChatRun: (run, delivered) => chats.started(run, delivered),
+      endChat: (chat) => chats.end(chat),
+      cleanRemoved: () => remover.cleanAll(),
       ...(options.dispatchInterval !== undefined ? { intervalMs: options.dispatchInterval } : {}),
     });
     const chats = new ChatService({ store, runtime, starter: dispatcher, now });
@@ -366,6 +370,18 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
         ? { intervalMs: options.pullRequestInterval }
         : {}),
     });
+    const remover = new ProjectRemover({
+      store,
+      runtime,
+      topology,
+      dispatcher,
+      pullRequests,
+      scheduler,
+      sync,
+      github,
+      now,
+    });
+    if (!held) await housekeeping();
     const limits = nodes;
     const tracker = new RunTracker({
       store,
@@ -434,6 +450,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
       github,
       pullRequests,
       sync,
+      remover,
       updater,
       parts,
       gate,

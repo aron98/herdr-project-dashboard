@@ -10,6 +10,7 @@ export * from "./grants.ts";
 export * from "./harness.ts";
 export * from "./inbox.ts";
 export * from "./latest-run.ts";
+export * from "./pause.ts";
 export * from "./permission-paths.ts";
 export * from "./permissions.ts";
 export * from "./pr.ts";

@@ -897,7 +897,8 @@ export class PullRequestFollower {
     for (const project of store.projects()) {
       const repo = this.repoOf(project);
       if (repo === undefined) continue;
-      for (const ticket of store.tickets(project.slug)) {
+      for (const ticket of store.project(project.slug) ? store.tickets(project.slug) : []) {
+        if (store.isRemoving(project.slug)) break;
         try {
           await this.follow(project, ticket, repo);
           await this.endWait(project.slug, ticket.key, repo);
@@ -1717,7 +1718,7 @@ export class PullRequestFollower {
       if (record.id === undefined || record.number === undefined) continue;
       const project = store.project(slug);
       const ticket = project && store.ticket(slug, key);
-      if (!project || !ticket) continue;
+      if (!project || !ticket || store.isRemoving(slug)) continue;
       const repo = this.repoOf(project);
       if (repo === undefined || !isOf(record, repo)) continue;
       const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;

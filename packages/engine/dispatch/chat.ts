@@ -33,6 +33,7 @@ import {
   deliver,
   endStart,
   grantBridgeCode,
+  isFirstOnNode,
   launch,
   newCredential,
   newRunId,
@@ -349,6 +350,7 @@ async function run(
       node: node.name,
       aliases: nodeAliases(topology, node, start.chosen),
       project,
+      isFirstOnNode: isFirstOnNode(store, project.slug, node.name),
       worktree: chatWorktreePath(store.global?.worktree_root, project.slug, run.id),
       file: { path: CHAT_FILE, text: chatFile(chat.record.title, project, chat.messages) },
     });

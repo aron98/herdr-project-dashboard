@@ -9,12 +9,12 @@
  * `keep_worktrees` (§6.3), waiting longer after each failure.
  */
 
-import type { AccountMark, Project, Run } from "@herdr-board/core";
+import type { AccountMark, EndingRun, Project, Run } from "@herdr-board/core";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
 import type { NodesResponse, NodesService } from "../nodes/service.ts";
 import type { Topology } from "../nodes/topology.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
-import type { Store } from "../store/store.ts";
+import { type Store, UnknownProjectError } from "../store/store.ts";
 import { AccountsExhaustedError, type PendingWait, type Unroutable } from "./accounts.ts";
 import { restartRun } from "./actions.ts";
 import { type ChatStart, startChatRun } from "./chat.ts";
@@ -22,6 +22,7 @@ import { CleanupRetries, cleanupClosedTerminals, cleanupWorktrees } from "./clea
 import { dropRefusedGrants, SignOffError } from "./elevation.ts";
 import { pendingHandoffs, startHandoff } from "./handoff.ts";
 import { integrateOptions } from "./integrate.ts";
+import { PauseEnder } from "./pause.ts";
 import { planDispatch, raiseNodeUnreachable } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
 import {
@@ -70,6 +71,10 @@ export interface DispatcherOptions {
   onChatRun?: (run: Run, delivered: Promise<void>) => void;
   /** Runs one pass may start per project of each kind; 100 by default. */
   maxStartsPerPass?: number;
+  /** Ends a chat as the person does (§9.3), for a pause that ends agents (§7.1). */
+  endChat?: (chat: string) => Promise<unknown>;
+  /** Cleans up what deleted projects left on nodes that are back (§7.1); each pass. */
+  cleanRemoved?: () => Promise<void>;
 }
 
 export class Dispatcher {
@@ -99,6 +104,9 @@ export class Dispatcher {
   /** The runs and hand-offs reported as unable to start, with the reason ({@link reportOnce}). */
   private readonly unroutable = new Map<string, string>();
 
+  /** Ends the agents of projects paused with "end them now" (§7.1). */
+  private readonly pauseEnder: PauseEnder;
+
   /** The accounts' marks for routing (§7.11). */
   private readonly accountMarks: () => readonly AccountMark[];
 
@@ -107,6 +115,14 @@ export class Dispatcher {
     this.onError = options.onError ?? ((error) => console.error("dispatcher:", error));
     this.accountMarks =
       options.accountMarks ?? (() => options.store.accounts?.marks(this.now()) ?? []);
+    this.pauseEnder = new PauseEnder({
+      store: options.store,
+      runtime: options.runtime,
+      topology: options.nodes.topology,
+      now: this.now,
+      endChat: options.endChat,
+      onError: this.onError,
+    });
   }
 
   /** Runs a pass now, after every change, and every `intervalMs`, until {@link stop}. */
@@ -174,7 +190,7 @@ export class Dispatcher {
   async plan(project: Project, prompt: string): Promise<StartRunResult> {
     const result = await this.inTurn(async () => {
       const reachability = await this.reachability();
-      const current = this.options.store.project(project.slug) ?? project;
+      const current = this.startable(project);
       return startPlanRun({ ...this.startOptions(), reachability }, current, prompt);
     });
     if (result.started) this.track(result.delivered);
@@ -188,11 +204,32 @@ export class Dispatcher {
   async chat(project: Project, start: ChatStart): Promise<StartRunResult> {
     const result = await this.inTurn(async () => {
       const reachability = await this.reachability();
-      const current = this.options.store.project(project.slug) ?? project;
+      const current = this.startable(project);
       return startChatRun({ ...this.startOptions(), reachability }, current, start);
     });
     if (result.started) this.chatStarted(result);
     return result;
+  }
+
+  /** The project as it is now; refused once it is being deleted, or gone (§7.1). */
+  private startable({ slug }: Project): Project {
+    const { store } = this.options;
+    const project = store.isRemoving(slug) ? undefined : store.project(slug);
+    if (project === undefined) throw new UnknownProjectError(slug);
+    return project;
+  }
+
+  /** Ends the agents a pause is to end (§7.1); resolves with those that couldn't be yet. */
+  endPaused(project: string): Promise<EndingRun[]> {
+    return this.pauseEnder.end(project);
+  }
+
+  /** Runs `work` while nothing of the project is starting or being moved on by a pass (§7.1). */
+  whileIdle<T>(project: string, work: () => Promise<T>): Promise<T> {
+    return this.inTurn(async () => {
+      await this.settling.get(project);
+      return work();
+    });
   }
 
   private chatStarted(result: Extract<StartRunResult, { started: true }>): void {
@@ -275,7 +312,8 @@ export class Dispatcher {
           this.onError(error);
         }
         // A review stored without its move (the engine stopped between the two).
-        this.settle(current);
+        if (!store.isRemoving(current.slug)) this.settle(current);
+        await this.pauseEnder.end(current.slug).catch(this.onError);
         // A grant never outlives the sandbox (§7.12).
         await dropRefusedGrants(store, current);
         // Hand-offs after a usage limit come before anything new (§7.11).
@@ -292,7 +330,8 @@ export class Dispatcher {
         }
         if (this.stopped) break;
         const project = store.project(listed.slug);
-        if (!project) break;
+        // Nothing starts in a paused project (§7.1).
+        if (!project || store.pauseOf(project.slug) !== undefined) break;
         const waiting: ReviewPlanOptions["waiting"] = [];
         const routing = this.accounts();
         const next = planRework(store, project, {
@@ -309,7 +348,7 @@ export class Dispatcher {
           break;
         }
         lastRework = routing.accountWaits;
-        const result = await this.startPlanned(() =>
+        const result = await this.startPlanned(project.slug, () =>
           startReworkRun(this.startOptions(), project, next),
         );
         // No account fits it any more: it stays where it is, as when planned so.
@@ -329,7 +368,8 @@ export class Dispatcher {
         }
         if (this.stopped) break;
         const project = store.project(listed.slug);
-        if (!project) break;
+        // Nothing starts in a paused project (§7.1).
+        if (!project || store.pauseOf(project.slug) !== undefined) break;
         const routing = this.accounts();
         const plan = await planDispatch(store, project, {
           topology: nodes.topology,
@@ -343,7 +383,9 @@ export class Dispatcher {
           break;
         }
         lastNew = routing.accountWaits;
-        const result = await this.startPlanned(() => startRun(this.startOptions(), project, next));
+        const result = await this.startPlanned(project.slug, () =>
+          startRun(this.startOptions(), project, next),
+        );
         // No account fits it any more: it stays where it is, as when planned so.
         if (result === undefined) continue;
         results.push(result);
@@ -362,7 +404,8 @@ export class Dispatcher {
         }
         if (this.stopped) break;
         const project = store.project(listed.slug);
-        if (!project) break;
+        // Nothing starts in a paused project (§7.1).
+        if (!project || store.pauseOf(project.slug) !== undefined) break;
         const waiting: ReviewPlanOptions["waiting"] = [];
         const routing = this.accounts();
         const next = planReview(store, project, {
@@ -378,7 +421,7 @@ export class Dispatcher {
           break;
         }
         lastReview = routing.accountWaits;
-        const result = await this.startPlanned(() =>
+        const result = await this.startPlanned(project.slug, () =>
           startReviewRun(this.startOptions(), project, next),
         );
         // No account fits it any more: it stays where it is, as when planned so.
@@ -403,6 +446,7 @@ export class Dispatcher {
         await cleanupWorktrees(cleanup, closed, this.onError);
       }
     }
+    if (!this.stopped) await this.options.cleanRemoved?.().catch(this.onError);
     if (!this.stopped) store.accounts?.setWaiting(waits, this.now(), cutShort);
     return results;
   }
@@ -421,6 +465,10 @@ export class Dispatcher {
   ): Promise<void> {
     for (const run of pendingHandoffs(this.options.store, project)) {
       if (this.stopped) return;
+      // In a paused project only the chats go on, which the person may also open (§7.1).
+      const isPaused = this.options.store.pauseOf(project.slug) !== undefined;
+      if (isPaused && (run.kind !== "chat" || this.options.store.isRemoving(project.slug)))
+        continue;
       const current = this.options.store.project(project.slug) ?? project;
       let outcome: Awaited<ReturnType<typeof startHandoff>>;
       try {
@@ -499,8 +547,8 @@ export class Dispatcher {
   }
 
   /**
-   * Starts a planned run; `undefined` when no account fits it any more
-   * (§7.11), or when its ticket asks for a set that needs sign-off since
+   * Starts a planned run; `undefined` when its project was paused (§7.1),
+   * no account fits it any more (§7.11), or when its ticket asks for a set that needs sign-off since
    * (§7.12). The marks and the time are read again at the start, so an
    * account marked since the plan leaves the ticket ready (or the review or
    * rework waiting), as if the plan had passed over it, rather than being an
@@ -509,8 +557,11 @@ export class Dispatcher {
    * replaces.
    */
   private async startPlanned(
+    project: string,
     start: () => Promise<StartRunResult>,
   ): Promise<StartRunResult | undefined> {
+    // Paused since it was planned.
+    if (this.options.store.pauseOf(project) !== undefined) return undefined;
     try {
       return await start();
     } catch (error) {

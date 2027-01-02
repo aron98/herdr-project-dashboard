@@ -444,6 +444,31 @@ describe("enabled", () => {
   });
 });
 
+describe("paused (§7.1)", () => {
+  test.each(["ops", undefined])(
+    "nothing is created while %p is paused, nor made up for once it is resumed",
+    async (project) => {
+      let s = await open();
+      await scheduler(s).tick();
+      await s.pauses.pause(project, clock, false);
+      at("2026-12-07T05:00:00Z");
+      expect(await scheduler(s).tick()).toEqual([]);
+
+      // The same after a restart, which sees more cron times missed.
+      await s.close();
+      at("2026-12-16T00:00:00Z");
+      s = await open();
+      expect(await scheduler(s).tick()).toEqual([]);
+      await s.pauses.resume(project);
+      expect(await scheduler(s).tick()).toEqual([]);
+      expect(scheduled(s)).toEqual([]);
+
+      at("2026-12-21T05:00:00Z");
+      expect((await scheduler(s).tick())[0]).toMatchObject({ kind: "created" });
+    },
+  );
+});
+
 describe("problems", () => {
   test("spawn_into that isn't a state: the run fails once and is reported", async () => {
     await writeSchedule(

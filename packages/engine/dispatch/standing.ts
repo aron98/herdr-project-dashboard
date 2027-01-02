@@ -120,6 +120,7 @@ export function restartRefusal(store: Store, run: Run): Standing | undefined {
 /** Whether the views offer Restart on a review or planning run (§3.1, §7.8). */
 export function restartable(store: Store, run: Run): boolean {
   if (run.kind !== "review" && run.kind !== "plan") return false;
+  if (store.pauseOf(run.project) !== undefined) return false;
   if (restartRefusal(store, run) !== undefined) return false;
   const ticket = run.ticket === null ? undefined : store.ticket(run.project, run.ticket);
   return ticket === undefined || !awaitsAcceptance(ticket);
@@ -129,12 +130,16 @@ export function restartable(store: Store, run: Run): boolean {
  * Whether a stopped run goes on when its agent works again (§7.8): only the
  * stop grace ended it (`rested`), no later run of its ticket (for a planning
  * run, of the project's planning runs) has started, and its ticket hasn't
- * moved since and doesn't wait for the person's acceptance (§14.7). Whether its terminal still runs is for the caller to check.
+ * moved since and doesn't wait for the person's acceptance (§14.7), and no
+ * pause of its project ends its agent (§7.1). Whether its terminal still runs
+ * is for the caller to check.
  */
 export function canGoOn(store: Store, run: Run): boolean {
   if (!isRunResting(run) || run.ended_at === null) return false;
   const project = store.project(run.project);
   if (!project || latestBeside(store, run)?.id !== run.id) return false;
+  const endBefore = store.pauses.endBefore(run.project);
+  if (endBefore !== undefined && Date.parse(run.started_at) <= endBefore) return false;
   if (run.ticket === null) return run.kind === "plan";
   const ticket = store.ticket(project.slug, run.ticket);
   if (!ticket || awaitsAcceptance(ticket)) return false;

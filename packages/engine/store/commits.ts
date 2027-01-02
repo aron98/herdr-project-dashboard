@@ -41,6 +41,13 @@ export interface HistoryOptions {
   onError?: ((error: unknown) => void) | undefined;
 }
 
+/** What a commit is for: its subject, and the folder whose files it changes together. */
+export interface CommitAbout {
+  subject: string;
+  /** Relative to the data folder. */
+  folder: string;
+}
+
 /** What one commit contained, for callers and tests. */
 export interface CommitSummary {
   message: string;
@@ -166,14 +173,17 @@ export class History {
     this.timer.unref?.();
   }
 
-  /** Commits everything changed so far now. Resolves to what was committed, if anything. */
-  async flush(): Promise<CommitSummary | undefined> {
+  /**
+   * Commits everything changed so far now; `about` names what the commit is
+   * mostly for. Resolves to what was committed, if anything.
+   */
+  async flush(about?: CommitAbout): Promise<CommitSummary | undefined> {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
     while (this.flushing) await this.flushing.catch(() => {});
-    this.flushing = this.commit();
+    this.flushing = this.commit(about);
     try {
       return await this.flushing;
     } finally {
@@ -196,7 +206,7 @@ export class History {
     this.timer = undefined;
   }
 
-  private async commit(): Promise<CommitSummary | undefined> {
+  private async commit(about?: CommitAbout): Promise<CommitSummary | undefined> {
     const seq = this.seq++;
     let staged: readonly string[];
     let taken: Map<string, Pending>;
@@ -230,7 +240,7 @@ export class History {
           taken.get(path)?.changes ?? [{ author: "manual" as Author, ticket: ticketOfPath(path) }]
         ).map((c) => ({ path, authors: [c.author], ticket: c.ticket })),
       );
-    const message = commitMessage(changes);
+    const message = commitMessage(changes, about);
     try {
       await commitStaged(this.options.root, message);
     } catch (error) {
@@ -271,8 +281,14 @@ const SUBJECT_TICKETS = 5;
  * (or other file) with who changed it, e.g. `DASH-42: agent:r-12, manual`.
  */
 export function commitMessage(
-  changes: readonly { path: string; authors: readonly Author[]; ticket?: string | undefined }[],
+  given: readonly { path: string; authors: readonly Author[]; ticket?: string | undefined }[],
+  about?: CommitAbout,
 ): string {
+  // A whole folder's change is one line, not one per file in it.
+  const inFolder = (path: string) => about !== undefined && path.startsWith(`${about.folder}/`);
+  const changes = given.map((c) =>
+    inFolder(c.path) ? { path: about?.folder as string, authors: c.authors } : c,
+  );
   const tickets = new Map<string, Author[]>();
   const files = new Map<string, Author[]>();
   for (const change of changes) {
@@ -285,7 +301,8 @@ export function commitMessage(
   const fileNames = [...files.keys()].sort();
 
   let subject: string;
-  if (ticketNames.length > SUBJECT_TICKETS) subject = `Update ${ticketNames.length} tickets`;
+  if (about !== undefined) subject = about.subject;
+  else if (ticketNames.length > SUBJECT_TICKETS) subject = `Update ${ticketNames.length} tickets`;
   else if (ticketNames.length > 0) subject = `Update ${ticketNames.join(", ")}`;
   else if (fileNames.length === 1) subject = `Update ${fileNames[0]}`;
   else subject = `Update ${fileNames.length} files`;

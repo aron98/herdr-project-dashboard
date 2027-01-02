@@ -38,6 +38,7 @@ import type {
 import type { Store } from "../store/store.ts";
 import { inTurn } from "./actions.ts";
 import type { LimitSeen } from "./handoff.ts";
+import { reachableNodes } from "./reachable.ts";
 import { canGoOn } from "./standing.ts";
 import { PROJECT_LABEL } from "./start.ts";
 
@@ -552,8 +553,10 @@ export class RunTracker {
     if (unfinished.length + rested.length === 0) return;
     const byRun = new Map<string, TerminalInfo>();
     const listed = new Set<string>();
-    const reachable = await this.reachableNodes(
-      new Set([...unfinished, ...rested].map((r) => r.node)),
+    const reachable = await reachableNodes(
+      runtime,
+      this.options.topology,
+      [...unfinished, ...rested].map((r) => r.node),
     );
     for (const node of reachable) {
       let terminals: TerminalInfo[];
@@ -660,40 +663,6 @@ export class RunTracker {
       this.forget(run.id);
     }
     return kept;
-  }
-
-  /**
-   * The nodes whose terminals can be listed now: the control node, and
-   * workers whose machine herdr-core is connected to. A listing of any other
-   * worker answers from what herdr-core last heard of it, or nothing, so its
-   * runs can't be judged by it (spike S3). Without the machines' states, only
-   * the control node.
-   */
-  private async reachableNodes(nodes: Set<string>): Promise<string[]> {
-    const { runtime, topology } = this.options;
-    let states: Map<string, string> | undefined;
-    const reachable: string[] = [];
-    for (const name of nodes) {
-      let machine: string | undefined;
-      try {
-        machine = topology.node(name).machine;
-      } catch {
-        continue; // A node the config no longer has.
-      }
-      if (machine === undefined) {
-        reachable.push(name);
-        continue;
-      }
-      if (states === undefined) {
-        try {
-          states = new Map((await runtime.machines()).map((m) => [m.name, m.state]));
-        } catch {
-          states = new Map();
-        }
-      }
-      if (states.get(machine) === "connected") reachable.push(name);
-    }
-    return reachable;
   }
 
   /** Records the terminal of a run whose start was cut short after `hc run` (an engine crash). */

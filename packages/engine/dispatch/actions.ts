@@ -36,13 +36,19 @@ import { capacityFor } from "./placement.ts";
 import { PlanError, type StartPlanOptions, startPlanRun } from "./plan.ts";
 import { restingReviewers, startReviewRun } from "./review.ts";
 import { restartRefusal } from "./standing.ts";
-import { dispatchProfile, type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
+import {
+  dispatchProfile,
+  pausedRefusal,
+  type StartRunOptions,
+  type StartRunResult,
+  startRun,
+} from "./start.ts";
 
 /** Why an action on a run was refused; the API turns it into its error. */
 export class RunActionError extends Error {
   override readonly name = "RunActionError";
   constructor(
-    /** `run_starting`, `not_restartable`, `at_capacity`, `accounts_exhausted`, `cannot_take_over`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`, `needs_sign_off`, `unknown_permission_set`, `needs_sandbox`, `needs_ssh_remote`, `chat_run`. */
+    /** `run_starting`, `not_restartable`, `at_capacity`, `accounts_exhausted`, `cannot_take_over`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`, `needs_sign_off`, `unknown_permission_set`, `needs_sandbox`, `needs_ssh_remote`, `chat_run`, `project_paused`. */
     readonly code: string,
     message: string,
     readonly details: Record<string, unknown> = {},
@@ -269,6 +275,7 @@ function requireStanding(store: Store, run: Run): void {
 async function restartReview(options: StartRunOptions, run: Run): Promise<StartRunResult> {
   const { store, topology } = options;
   requireStanding(store, run);
+  refusePaused(store, run, run.ticket ?? "the planning run");
   const project = store.project(run.project) as Project;
   const ticket = store.ticket(project.slug, run.ticket as string) as Ticket;
   refuseUnaccepted(run, ticket);
@@ -301,6 +308,7 @@ async function restartReview(options: StartRunOptions, run: Run): Promise<StartR
 async function restartPlan(options: RestartOptions, run: Run): Promise<StartRunResult> {
   const { store } = options;
   requireStanding(store, run);
+  refusePaused(store, run, run.ticket ?? "the planning run");
   const project = store.project(run.project) as Project;
   let result: StartRunResult;
   try {
@@ -325,6 +333,16 @@ async function restartPlan(options: RestartOptions, run: Run): Promise<StartRunR
     console.error(`couldn't end the agent of run ${run.id}:`, error);
   }
   return result;
+}
+
+/** Refuses to start a run in a paused project (§7.1). */
+function refusePaused(store: Store, run: Run, what: string): void {
+  if (store.pauseOf(run.project) === undefined) return;
+  throw new RunActionError(
+    "project_paused",
+    `${what} can't start again now: ${pausedRefusal(store, run.project)}`,
+    { run: run.id, project: run.project },
+  );
 }
 
 /** Refuses to start a run for a ticket that waits for the person's acceptance (§14.7). */
@@ -418,6 +436,7 @@ interface CheckedRestart {
 function checkRestart(options: StartRunOptions, run: Run): CheckedRestart {
   const { store, topology } = options;
   const { project, ticket } = latestOfTicket(store, run, "not_restartable");
+  refusePaused(store, run, ticket.key);
   const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
   if (category !== "active") {
     throw new RunActionError(

@@ -30,6 +30,7 @@ import { planRework } from "../dispatch/rework.ts";
 import { submitRun } from "../dispatch/submit.ts";
 import { NodesService, READINESS_CHECK } from "../nodes/service.ts";
 import { Topology } from "../nodes/topology.ts";
+import { ProjectRemover } from "../projects/removal.ts";
 import type { ExecResult } from "../runtime/types.ts";
 import { Store } from "../store/store.ts";
 import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
@@ -2214,6 +2215,85 @@ describe("a pull request only behind its base (§8.5)", () => {
       expect(record()?.own_heads ?? []).toEqual([]);
     },
   );
+});
+
+describe("deleting a project with pull requests (§7.1)", () => {
+  function remover(): ProjectRemover {
+    return new ProjectRemover({
+      store,
+      runtime,
+      topology: Topology.fromConfig(GLOBAL()),
+      github: app,
+      dispatcher: { whileIdle: (_slug, work) => work() },
+      pullRequests: follower,
+      scheduler: { readable: true, forget: async () => {} },
+      sync: { hold: async () => async () => {} },
+      now: () => clock,
+      onError: (error) => {
+        throw error;
+      },
+    });
+  }
+
+  test("names them, and closes them only when asked", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    const url = store.prs.get("dash", "DASH-1")?.url as string;
+    const projects = remover();
+    const shown = await projects.preview("dash");
+    expect(shown.pull_requests).toEqual([{ ticket: "DASH-1", number: 1, url }]);
+    expect(shown.unmerged).toMatchObject([{ branch: "board/DASH-1", commits: 1, uncommitted: 0 }]);
+
+    const gone = await projects.remove("dash", {
+      name: "dash",
+      seen: shown.seen,
+      closePullRequests: false,
+    });
+    expect(gone.closed_pull_requests).toEqual([]);
+    expect(store.project("dash")).toBeUndefined();
+    expect(store.prs.all()).toEqual([]);
+    await follower.pass();
+    expect(github.pull(REPO, 1).state).toBe("open");
+    expect(git("rev-parse", "--verify", "refs/heads/board/DASH-1")).not.toBe("");
+  });
+
+  test("one that can't be closed leaves the project as it is; closed, its branch stays", async () => {
+    await openStore("refined");
+    await implement();
+    await follower.pass();
+    const projects = remover();
+    const { seen } = await projects.preview("dash");
+    const request = { name: "Dashboard", seen, closePullRequests: true };
+    intercept = (method, path) =>
+      method === "PATCH" && path.endsWith("/pulls/1")
+        ? Response.json({ message: "Server Error" }, { status: 502 })
+        : undefined;
+    const refused = await projects.remove("dash", request).catch((e: unknown) => e);
+    expect(refused).toMatchObject({ status: 502, code: "pr_close_failed" });
+    expect(store.project("dash")).toBeDefined();
+    expect(store.ticket("dash", "DASH-1")).toBeDefined();
+
+    intercept = undefined;
+    const gone = await projects.remove("dash", request);
+    expect(gone.closed_pull_requests).toMatchObject([{ ticket: "DASH-1", number: 1 }]);
+    expect(github.pull(REPO, 1).state).toBe("closed");
+    expect(store.project("dash")).toBeUndefined();
+    expect(git("rev-parse", "--verify", "refs/heads/board/DASH-1")).not.toBe("");
+  });
+
+  test("a branch whose changes were squashed into the base isn't unmerged work", async () => {
+    await openStore("refined");
+    const run = await implement();
+    const projects = remover();
+    expect((await projects.preview("dash")).unmerged).toHaveLength(1);
+    const seed = join(root, "seed");
+    await must(["git", "-C", seed, "fetch", "-q", run.worktree as string, "board/DASH-1"]);
+    await must(["git", "-C", seed, "merge", "-q", "--squash", "FETCH_HEAD"]);
+    await must(["git", "-C", seed, "commit", "-q", "-m", "Say hello (#1)"]);
+    await must(["git", "-C", seed, "push", "-q", bare, "main"]);
+    expect((await projects.preview("dash")).unmerged).toEqual([]);
+  });
 });
 
 describe("what the pull request says", () => {

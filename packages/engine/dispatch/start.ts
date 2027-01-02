@@ -55,6 +55,7 @@ import { SignOffError, type TakenElevation, takeElevation } from "./elevation.ts
 import type { DispatchCandidate } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
 import { type DeliverOptions, deliverTask } from "./task.ts";
+import { removeTerminal } from "./terminals.ts";
 
 /** The labels every run terminal carries (§7.6). */
 export const TICKET_LABEL = "board.ticket";
@@ -225,18 +226,70 @@ export interface StartRunOptions {
 /** Thrown inside a start whose run may no longer start (`StartRunOptions.dropped`). */
 export class StartDropped extends Error {}
 
+/** Thrown inside a start that a pause ended, or the deletion of its project (§7.1). */
+class StartPaused extends StartDropped {}
+
+/** What a run says that "end them now" ended (§7.1). */
+export const ENDED_BY_PAUSE = "ended by the person, who paused the project";
+
+/**
+ * A run in progress as a pause ends it (§7.1). A review starts again by
+ * itself once the project is resumed, as one that never was; anything else
+ * is `stopped`, for the person to restart.
+ */
+export function endedByPause(run: Run, now: Date): Run {
+  const ended = { ...run, ended_at: run.ended_at ?? now.toISOString() };
+  if (run.submitted_at !== undefined) return { ...ended, state: "submitted" };
+  if (run.kind === "review" && run.handed_off_from === undefined) {
+    return { ...ended, state: "cancelled", dropped: true };
+  }
+  return { ...ended, state: "stopped", error: ENDED_BY_PAUSE };
+}
+
+/** Whether no run of the project got as far as a worktree on the node yet (§7.5). */
+export function isFirstOnNode(store: Store, project: string, node: string): boolean {
+  return !store.runs().some((r) => r.project === project && r.node === node && r.worktree !== null);
+}
+
+/** Why the person can't start a run in a paused project (§7.1), and how to go on. */
+export function pausedRefusal(store: Store, project: string): string {
+  return store.pauses.all() !== undefined
+    ? "everything is paused: resume first (board resume)"
+    : `${project} is paused: resume it first (board project resume ${project})`;
+}
+
+/** Why a run that is starting may no longer start: its project's pause or deletion, or its own reason. */
+function dropReason(
+  options: Pick<StartRunOptions, "store" | "dropped">,
+  run: Run,
+): StartDropped | undefined {
+  const { store } = options;
+  if (store.isRemoving(run.project)) return new StartPaused(`${run.project} is being deleted`);
+  const started = Date.parse(run.started_at);
+  const pause = store.pauseOf(run.project);
+  const endBefore = store.pauses.endBefore(run.project);
+  // The person may open a chat in a paused project; one that was open is ended as a chat.
+  if (run.kind !== "chat" && pause !== undefined) {
+    if (started > Date.parse(pause.since) || (endBefore !== undefined && started <= endBefore)) {
+      return new StartPaused(ENDED_BY_PAUSE);
+    }
+  }
+  const reason = options.dropped?.(run);
+  return reason === undefined ? undefined : new StartDropped(reason);
+}
+
 /**
  * Awaits a step of a run's start, then throws {@link StartDropped} when the
  * run was dropped meanwhile, so nothing after the step happens.
  */
 export async function whileDue<T>(
-  options: Pick<StartRunOptions, "dropped">,
+  options: Pick<StartRunOptions, "store" | "dropped">,
   run: Run,
   step: Promise<T>,
 ): Promise<T> {
   const result = await step;
-  const reason = options.dropped?.(run);
-  if (reason !== undefined) throw new StartDropped(reason);
+  const dropped = dropReason(options, run);
+  if (dropped !== undefined) throw dropped;
   return result;
 }
 
@@ -282,16 +335,17 @@ export async function launch(
     labels: runLabels(run),
     env,
   });
-  const reason = options.dropped?.(run);
+  const dropped = dropReason(options, run);
   const started = await store.updateRun(run.id, (current) => ({
     ...current,
     terminal: terminal.address,
     // The tracker (§7.8) may have seen it already.
     state: current.state === "starting" ? "working" : current.state,
   }));
-  if (reason !== undefined) {
+  if (dropped !== undefined) {
     await killAgent(runtime, started);
-    throw new StartDropped(reason);
+    if (dropped instanceof StartPaused) await removeTerminal(runtime, terminal.address);
+    throw dropped;
   }
   return started;
 }
@@ -308,8 +362,15 @@ export async function endStart(
 ): Promise<StartRunResult> {
   const message = error instanceof Error ? error.message : String(error);
   const launched = (options.store.run(run.id) ?? run).terminal !== null;
-  const dropped =
-    error instanceof StartDropped ? message : launched ? undefined : options.dropped?.(run);
+  const drop =
+    error instanceof StartDropped ? error : launched ? undefined : dropReason(options, run);
+  if (drop instanceof StartPaused) {
+    const ended = await options.store.updateRun(run.id, (current) =>
+      isRunInProgress(current) ? endedByPause(current, options.now()) : undefined,
+    );
+    return { started: false, run: ended, reason: drop.message };
+  }
+  const dropped = drop?.message;
   const ended = await options.store.updateRun(run.id, ({ error: _, ...current }) => ({
     ...current,
     state: dropped !== undefined ? "cancelled" : "failed",
@@ -525,6 +586,7 @@ export async function startRun(
       worktreeRoot: store.global?.worktree_root,
       brief: briefFor(store, project, moved, handoff && handoffNote(handoff)),
       fresh: startsAfresh(store, project.slug, moved.key),
+      isFirstOnNode: isFirstOnNode(store, project.slug, node.name),
     });
     run = await store.updateRun(run.id, (current) => ({
       ...current,
@@ -604,6 +666,8 @@ export function deliver(
       const message = `the task wasn't delivered: ${
         error instanceof Error ? error.message : String(error)
       }`;
+      // Its project was deleted meanwhile (§7.1).
+      if (store.run(run.id) === undefined) return;
       await store.updateRun(run.id, (current) =>
         current.ended_at !== null
           ? undefined

@@ -194,7 +194,7 @@ async function tokenStatus(w: World, agent: FakeTerminal): Promise<number> {
   return response.status;
 }
 
-type Item = InboxItem & { restartable?: true };
+type Item = InboxItem & { restartable?: true; paused?: true };
 
 async function stoppedItem(w: World): Promise<Item | undefined> {
   const { items } = (await (await api(w, "GET", "/v1/inbox")).json()) as { items: Item[] };
@@ -471,6 +471,43 @@ test("an answer during a restart doesn't bring the old run back beside the new o
   expect(unfinished.map((r) => r.id)).toEqual([((await response.json()) as { run: Run }).run.id]);
   expect(agent.live).toBe(false);
   expect(await tokenStatus(w, agent)).toBe(401);
+});
+
+test("in a paused project a stopped run isn't restarted, and goes on only while its agent may finish", async () => {
+  const w = await world();
+  const { run, agent } = await working(w, "review");
+  await rests(w, run, agent);
+  const post = (path: string, body: object) =>
+    fetch(new URL(path, w.engine.server.url), {
+      method: "POST",
+      headers: { authorization: `Bearer ${w.token}` },
+      body: JSON.stringify(body),
+    });
+  expect((await post("/v1/projects/dash/pause", { agents: "finish" })).status).toBe(200);
+  const item = await stoppedItem(w);
+  expect(item).toMatchObject({ run: run.id, rested: true, paused: true });
+  expect(item?.restartable).toBeUndefined();
+  const refused = await api(w, "POST", `/v1/runs/${run.id}/restart`);
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ error: { code: "project_paused" } });
+
+  // Its agent was there before the pause: an answer still reaches it.
+  agent.status("working");
+  await waitFor(() => stateOf(w, run) === "working", "the run to go on");
+  await rests(w, run, agent);
+
+  // "End them now" means the one that rests, too.
+  expect((await post("/v1/projects/dash/pause", { agents: "end" })).status).toBe(200);
+  expect(agent.live).toBe(false);
+  await settled(w);
+  expect(w.engine.store.run(run.id)).toMatchObject({ state: "stopped" });
+  expect(w.engine.store.run(run.id)?.rested).toBeUndefined();
+  expect(await tokenStatus(w, agent)).toBe(401);
+
+  expect((await post("/v1/projects/dash/resume", {})).status).toBe(200);
+  expect(await stoppedItem(w)).toMatchObject({ run: run.id, restartable: true });
+  expect((await api(w, "POST", `/v1/runs/${run.id}/restart`)).status).toBeLessThan(300);
+  await working(w, "review", run.id);
 });
 
 test("a planning run goes on after an answer, and is restarted with its request", async () => {

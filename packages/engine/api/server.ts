@@ -5,7 +5,7 @@
  * Everything else is the web board (§3.4).
  */
 
-import type { NextRunOf, Project, Run, Schedule, Ticket } from "@herdr-board/core";
+import type { EndingRun, NextRunOf, Project, Run, Schedule, Ticket } from "@herdr-board/core";
 import { WS_MAX_MESSAGE } from "@herdr-board/core";
 import type { WebBundle } from "@herdr-board/web/bundle";
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
@@ -13,9 +13,11 @@ import type { ChatService } from "../dispatch/chats.ts";
 import type { StartRunResult } from "../dispatch/start.ts";
 import type { GitHubAppService } from "../forge/github/credentials.ts";
 import type { NodesService } from "../nodes/service.ts";
+import type { ProjectRemover } from "../projects/removal.ts";
 import type { NodeRuntime } from "../runtime/types.ts";
 import type { Scheduler } from "../schedule/scheduler.ts";
 import type { GlobalSettings } from "../settings/global.ts";
+import { UnusableFileError } from "../store/json-file.ts";
 import type { Store } from "../store/store.ts";
 import {
   DeletedTicketError,
@@ -76,6 +78,7 @@ import { WriteGate } from "./gate.ts";
 import { healthRoutes } from "./health.ts";
 import { nodesRoutes } from "./nodes.ts";
 import { permissionRoutes } from "./permissions.ts";
+import { projectRoutes } from "./projects.ts";
 import { readRoutes } from "./read.ts";
 import { type Caller, type Match, Router } from "./router.ts";
 import { type AwaitsAcceptance, acceptanceIn, answerForRun } from "./run-answer.ts";
@@ -158,6 +161,8 @@ export interface ServerOptions {
   pullRequests?: ForgeProblems;
   /** The issue sync (§14); without it, the sync endpoints answer 503. */
   sync?: SyncService;
+  /** See {@link ApiContext}. */
+  remover?: Pick<ProjectRemover, "preview" | "remove">;
   /** Seconds a silent connection stays open, for tests; by default longer than a long poll. */
   idleTimeoutS?: number;
   /** The update check (§4.6). */
@@ -193,6 +198,8 @@ export const SESSION_CHECK_MS = 60_000;
 export interface RunStarter {
   restart(run: Run): Promise<StartRunResult>;
   plan(project: Project, prompt: string): Promise<StartRunResult>;
+  /** Ends the agents a project's pause is to end (§7.1); resolves with those it couldn't yet. */
+  endPaused?(project: string): Promise<EndingRun[]>;
 }
 
 /**
@@ -256,6 +263,8 @@ export interface ApiContext {
   pullRequests?: ForgeProblems | undefined;
   /** The issue sync (§14): linking, unlinking and its status. */
   sync?: SyncService | undefined;
+  /** Deletes projects (§7.1); without it, deleting answers 503. */
+  remover?: Pick<ProjectRemover, "preview" | "remove"> | undefined;
   /** The update check (§4.6): `/v1/engine/update`, `/v1/health` and the update items. */
   updater?: UpdateService | undefined;
   /** Holds changing requests back (§4.6); `/v1/health` says whether it does. */
@@ -276,6 +285,7 @@ export function apiRouter(context: ApiContext): Router {
   eventRoutes(router, context);
   readRoutes(router, context);
   writeRoutes(router, context);
+  projectRoutes(router, context);
   scheduleRoutes(router, context);
   nodesRoutes(router, context);
   accountRoutes(router, context);
@@ -555,6 +565,9 @@ function storeError(error: unknown): ApiError | undefined {
   if (error instanceof InvalidFileError) {
     return new ApiError(409, "invalid_file", error.message, { path: error.path });
   }
+  if (error instanceof UnusableFileError) {
+    return new ApiError(409, "invalid_file", error.message, { path: error.file });
+  }
   if (error instanceof DeletedTicketError) {
     return new ApiError(409, "ticket_deleted", error.message, { path: error.path });
   }
@@ -595,6 +608,7 @@ export function startServer(options: ServerOptions): EngineServer {
     contract: options.contract,
     pullRequests: options.pullRequests,
     sync: options.sync,
+    remover: options.remover,
     updater: options.updater,
     parts: options.parts,
     gate: options.gate,

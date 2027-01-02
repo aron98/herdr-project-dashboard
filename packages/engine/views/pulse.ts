@@ -25,7 +25,9 @@ export function pulse(
       schedules: store.schedules(project.slug),
       nextRunOf,
       now,
+      paused: store.pauseOf(project.slug),
     }),
   );
-  return { rows, inbox: items.length };
+  const all = store.pauses.all();
+  return { rows, inbox: items.length, ...(all ? { paused: { since: all.at } } : {}) };
 }

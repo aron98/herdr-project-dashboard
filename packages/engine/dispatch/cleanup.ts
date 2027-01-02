@@ -16,11 +16,12 @@ import {
   type Project,
   type Run,
 } from "@herdr-board/core";
-import { type NodesResponse, RUN_LABEL } from "../nodes/service.ts";
-import { type NodeRuntime, RuntimeError } from "../runtime/types.ts";
+import type { NodesResponse } from "../nodes/service.ts";
+import type { NodeRuntime } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { nodeCommands } from "./checkout.ts";
 import { hasEffect } from "./integrate.ts";
+import { removeRunTerminals } from "./terminals.ts";
 
 /** The project's `keep_worktrees` in milliseconds. */
 export function keepWorktreesMs(project: Pick<Project, "keep_worktrees">): number {
@@ -37,7 +38,7 @@ export function cleanupTerminals(project: Pick<Project, "cleanup">): CleanupTerm
  * folder already gone, or one that isn't a linked worktree (its `.git` is a
  * file), is left alone.
  */
-const REMOVE_IF_WORKTREE_SCRIPT = [
+export const REMOVE_IF_WORKTREE_SCRIPT = [
   '[ -f "$1/.git" ] || exit 0',
   'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) || exit',
   'git --git-dir="$c" worktree remove --force "$1"',
@@ -252,36 +253,4 @@ async function cleanEach(
     }
   }
   return cleaned;
-}
-
-/**
- * Removes a run's terminals on its node: those whose `board.run` label names
- * the run, not whatever holds the address the run recorded, which herdr-core
- * may since have given to an unrelated terminal (D90). A live one (a
- * resting agent) is ended first; one already gone is fine.
- */
-async function removeRunTerminals(runtime: NodeRuntime, run: Run): Promise<void> {
-  const terminals = await runtime.list(run.node, { [RUN_LABEL]: run.id });
-  for (const terminal of terminals) {
-    if (terminal.labels[RUN_LABEL] !== run.id) continue;
-    await removeTerminal(runtime, terminal.address);
-  }
-}
-
-/** Removes a terminal; one already gone is fine, one still live is ended first. */
-async function removeTerminal(runtime: NodeRuntime, terminal: string): Promise<void> {
-  const gone = (error: unknown) => error instanceof RuntimeError && error.kind === "not_found";
-  try {
-    await runtime.remove(terminal);
-  } catch (error) {
-    if (gone(error)) return;
-    if (!(error instanceof RuntimeError && error.kind === "live")) throw error;
-    await runtime.kill(terminal).catch((killed: unknown) => {
-      if (!(killed instanceof RuntimeError && ["not_found", "finished"].includes(killed.kind)))
-        throw killed;
-    });
-    await runtime.remove(terminal).catch((again: unknown) => {
-      if (!gone(again)) throw again;
-    });
-  }
 }

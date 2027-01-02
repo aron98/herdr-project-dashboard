@@ -24,14 +24,17 @@ export class PrRecords {
     readonly path: string,
     /** Called with the ticket after each change of its record, for the change feed. */
     private readonly onChange: (project: string, ticket: string) => void,
+    /** Whether the project is there: nothing is kept of one that was deleted meanwhile. */
+    private readonly isThere: (project: string) => boolean,
   ) {}
 
   /** Reads `runtime/prs.json`; a missing file is empty, an invalid one is kept in memory only. */
   static async load(
     path: string,
     onChange: (project: string, ticket: string) => void = () => {},
+    isThere: (project: string) => boolean = () => true,
   ): Promise<PrRecords> {
-    const records = new PrRecords(path, onChange);
+    const records = new PrRecords(path, onChange, isThere);
     let text: string | undefined;
     try {
       text = await readFile(path, "utf8");
@@ -63,6 +66,11 @@ export class PrRecords {
     return undefined;
   }
 
+  /** Whether the file could be read. */
+  get readable(): boolean {
+    return this.invalid === undefined;
+  }
+
   get(project: string, ticket: string): PrRecord | undefined {
     return this.file[project]?.[ticket];
   }
@@ -87,6 +95,7 @@ export class PrRecords {
       const current = this.get(project, ticket);
       const next = change(current);
       if (JSON.stringify(next) === JSON.stringify(current)) return current;
+      if (!this.isThere(project)) return next;
       const tickets = { ...(this.file[project] ?? {}) };
       if (next === undefined) delete tickets[ticket];
       else tickets[ticket] = next;
@@ -97,6 +106,18 @@ export class PrRecords {
       return next;
     };
     const result = this.queue.catch(() => {}).then(work);
+    this.queue = result.catch(() => {});
+    return result;
+  }
+
+  /** Drops a deleted project's records. */
+  forget(project: string): Promise<void> {
+    const result = this.queue.then(async () => {
+      if (!(project in this.file)) return;
+      const { [project]: _, ...rest } = this.file;
+      this.file = rest;
+      await this.write();
+    });
     this.queue = result.catch(() => {});
     return result;
   }

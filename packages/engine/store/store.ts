@@ -28,10 +28,15 @@ import {
   isRunInProgress,
   isRunResting,
   loadWorkflow,
+  noticeItemId,
   type Project,
   type ProjectConfig,
   ProjectConfigSchema,
+  type ProjectPause,
   projectPermissionProblems,
+  type RemovalRecord,
+  type RetiredKeys,
+  RetiredKeysSchema,
   type Review,
   ReviewSchema,
   type Run,
@@ -55,8 +60,10 @@ import { isTempFile, removeTempFiles, writeFileAtomic } from "./atomic.ts";
 import { ChangeLog } from "./changes.ts";
 import { Chats } from "./chats.ts";
 import { type Author, History } from "./commits.ts";
+import { git, headCommit } from "./git.ts";
 import { Grants } from "./grants.ts";
 import { enteredTimes, type StatusChange, statusHistory } from "./history.ts";
+import { JsonFile } from "./json-file.ts";
 import { isNotFound, keyNumber } from "./keys.ts";
 import {
   DATA_FORMAT_FILE,
@@ -66,6 +73,7 @@ import {
   isEditorFile,
   KEY_COUNTER_FILE,
   PROJECTS_DIR,
+  RETIRED_KEYS_FILE,
   REVIEWS_DIR,
   TICKETS_DIR,
 } from "./layout.ts";
@@ -87,6 +95,7 @@ import {
   type MigrationResult,
   migrateDataFolder,
 } from "./migrate.ts";
+import { Pauses } from "./pauses.ts";
 import { PrRecords } from "./prs.ts";
 import {
   byTicketAndNumber,
@@ -101,6 +110,7 @@ import {
   loadRuns,
   ROUND_FILE,
 } from "./records.ts";
+import { Removals } from "./removals.ts";
 import { FolderWatcher, slashPath } from "./watch.ts";
 
 /** What the store keeps per project besides {@link LoadedProject}. */
@@ -282,6 +292,16 @@ export class Store {
   grants!: Grants;
   /** The projects' chats (`runtime/chats/`, §9.3). */
   chats!: Chats;
+  /** The pauses of projects and of everything (`runtime/paused.json`, §7.1). */
+  pauses!: Pauses;
+  /** Deleted projects that still have something on their nodes (`runtime/removals.json`, §7.1). */
+  removals!: Removals;
+  /** The highest number each deleted project's key prefix had (`retired-keys.json`, §5.2). */
+  private retired!: JsonFile<RetiredKeys>;
+  /** Projects being deleted: nothing starts in them, and nothing of theirs is followed. */
+  private readonly removing = new Set<string>();
+  /** Projects deleted since the start, until one is made with the slug: no notice of theirs is kept. */
+  private readonly removed = new Set<string>();
   private watcher: FolderWatcher | undefined;
   /** Watches `runtime/` for a hand fix of an invalid `inbox.json`. */
   private runtimeWatcher: FolderWatcher | undefined;
@@ -430,9 +450,30 @@ export class Store {
       store.migration = migration;
       const opened = store;
       // A change of a ticket's pull request is a change of its project's ticket (§8.5).
-      store.prs = await PrRecords.load(folder.prs, (project, key) =>
-        opened.changes.record({ kind: "ticket", project, key }),
+      store.prs = await PrRecords.load(
+        folder.prs,
+        (project, key) => opened.changes.record({ kind: "ticket", project, key }),
+        (project) => opened.loaded.has(project),
       );
+      store.pauses = await Pauses.load(
+        folder.pauses,
+        (options.now ?? (() => new Date()))(),
+        (slug) => {
+          for (const p of slug === undefined ? opened.projects().map((q) => q.slug) : [slug]) {
+            opened.changes.record({ kind: "project", project: p });
+          }
+          // Its items say that it is paused (§11).
+          opened.changes.record({ kind: "inbox" });
+        },
+      );
+      store.removals = await Removals.load(folder.removals);
+      store.retired = await JsonFile.load(
+        folder.retiredKeys,
+        RETIRED_KEYS_FILE,
+        RetiredKeysSchema,
+        {},
+      );
+      for (const loaded of projects.values()) await store.skipRetiredKeys(loaded);
       store.accounts = await AccountMarks.load(
         folder.accounts,
         () => opened.changes.record({ kind: "accounts" }),
@@ -664,6 +705,18 @@ export class Store {
     for (const { path, message } of this.chats?.problems() ?? []) {
       all.push({ path: `${this.rel(this.folder.chats)}/${path}`, message });
     }
+    const pauses = this.pauses?.problem();
+    if (pauses !== undefined) all.push({ path: this.rel(this.folder.pauses), message: pauses });
+    const removals = this.removals?.problem();
+    if (removals !== undefined) {
+      all.push({ path: this.rel(this.folder.removals), message: removals });
+    }
+    if (this.retired?.invalid !== undefined) {
+      all.push({
+        path: RETIRED_KEYS_FILE,
+        message: `${this.retired.invalid}: a new project may use the ticket numbers of a deleted one again until it is fixed and the engine restarts`,
+      });
+    }
     if (this.enteredError !== undefined) {
       all.push({
         path: this.rel(this.folder.entered),
@@ -692,6 +745,38 @@ export class Store {
 
   project(slug: string): Project | undefined {
     return this.loaded.get(slug)?.project;
+  }
+
+  /** Whether nothing may start in the project (§7.1), and since when; one being deleted counts. */
+  pauseOf(slug: string): ProjectPause | undefined {
+    const pause = this.pauses?.of(slug);
+    if (pause !== undefined || !this.removing.has(slug)) return pause;
+    return { since: this.now().toISOString(), all: false };
+  }
+
+  isRemoving(slug: string): boolean {
+    return this.removing.has(slug);
+  }
+
+  /**
+   * Runs the deletion of a project, one at a time per project: until it is
+   * over nothing starts in it, and nothing of its tickets is followed.
+   */
+  async whileRemoving<T>(slug: string, work: () => Promise<T>): Promise<T> {
+    if (this.removing.has(slug)) {
+      throw new StoreConflictError("project_removing", `${slug} is being deleted already`, {
+        project: slug,
+      });
+    }
+    this.removing.add(slug);
+    this.changes.record({ kind: "project", project: slug });
+    try {
+      return await work();
+    } finally {
+      this.removing.delete(slug);
+      // Goes on as before when it wasn't deleted after all.
+      this.changes.record({ kind: "project", project: slug });
+    }
   }
 
   tickets(slug: string): Ticket[] {
@@ -1130,7 +1215,7 @@ export class Store {
         );
       }
       const next = await change(this.inboxFile);
-      if (next !== undefined) await this.putInbox(next);
+      if (next !== undefined) await this.putInbox(withoutProjects(next, this.removed));
       return this.inboxFile;
     });
   }
@@ -1282,6 +1367,7 @@ export class Store {
         });
       }
       const text = serialiseProjectConfig(this.checkSettings(slug, config, null));
+      this.removed.delete(slug);
       await mkdir(dir, { recursive: true });
       await this.putFile(this.folder.projectFile(slug), text, author);
       await this.reloadProject(slug);
@@ -1289,6 +1375,170 @@ export class Store {
       if (!project) throw new Error(`project ${slug} was written but couldn't be loaded`);
       return project;
     });
+  }
+
+  /**
+   * Inside the queue: a deleted project's ticket numbers aren't used again
+   * by one with its key prefix (§5.2), whose tickets would else meet the
+   * branches, pull requests and issues the old ones left.
+   */
+  private async skipRetiredKeys(project: LoadedProject): Promise<void> {
+    const prefix = project.project.key_prefix;
+    const last = this.retired.value[prefix];
+    if (last) await this.observeKey(project, `${prefix}-${last}`, "system");
+  }
+
+  /** Throws unless every file a deletion changes can be written (§5.6). */
+  requireRemovable(): void {
+    const unusable = [
+      [this.folder.inbox, this.inboxFile === undefined],
+      [this.folder.entered, !this.enteredReadable],
+      [this.folder.prs, !this.prs.readable],
+      [this.folder.grants, !this.grants.readable],
+      [this.folder.pauses, this.pauses.problem() !== undefined],
+      [this.folder.removals, this.removals.problem() !== undefined],
+      [this.folder.retiredKeys, this.retired.invalid !== undefined],
+    ] as const;
+    for (const [path, isUnusable] of unusable) {
+      if (!isUnusable) continue;
+      const file = this.rel(path);
+      throw new StoreConflictError(
+        "invalid_file",
+        `${file} is invalid, so the project can't be taken out of it; fix or remove it first`,
+        { path: file },
+      );
+    }
+  }
+
+  /**
+   * Deletes a project (§7.1): its folder, in one commit, and its records in
+   * `runtime/`. What was changed before is committed first, so the record's
+   * `before` has the project as it was; the record is in
+   * `runtime/removals.json` before anything goes. `describe` says what of a
+   * run is to be cleaned up on its node.
+   */
+  async removeProject(
+    slug: string,
+    describe: (run: Run) => RemovalRecord["runs"][number],
+  ): Promise<RemovalRecord> {
+    this.check();
+    this.requireRemovable();
+    return this.finishRemoval(await this.recordRemoval(slug, describe));
+  }
+
+  /** Goes on with a deletion that is written down, also one an engine stop cut short. */
+  async finishRemoval(record: RemovalRecord): Promise<RemovalRecord> {
+    this.check();
+    const slug = record.project;
+    await this.serial(async () => {
+      const loaded = this.loaded.get(slug);
+      if (loaded) await this.retireKeys(loaded);
+      const dir = this.folder.project(slug);
+      const files = await filesIn(dir);
+      await rm(dir, { recursive: true, force: true });
+      for (const path of files) this.history.record({ path: this.rel(path), author: "human" });
+      await this.forgetProject(slug);
+    });
+    const cleaning: RemovalRecord = { ...record, stage: "cleaning" };
+    await this.removals.put(cleaning);
+    this.changes.record({ kind: "project", project: slug });
+    // A commit that fails is tried again with the next one; the files are gone already.
+    await this.history
+      .flush({ subject: `Delete project ${slug}`, folder: `${PROJECTS_DIR}/${slug}` })
+      .catch(() => {});
+    return cleaning;
+  }
+
+  /** Commits the project as it is, and writes down that it is about to go. */
+  private async recordRemoval(
+    slug: string,
+    describe: (run: Run) => RemovalRecord["runs"][number],
+  ): Promise<RemovalRecord> {
+    const folder = `${PROJECTS_DIR}/${slug}`;
+    for (let tries = 0; ; tries++) {
+      // Not in the store's queue: what it finds edited by hand is handled there.
+      await this.history.flush();
+      const record = await this.serial(async () => {
+        const project = this.get(slug).project;
+        const changed = await git(this.folder.root, [
+          "status",
+          "--porcelain",
+          "--untracked-files=all",
+          "--",
+          folder,
+        ]);
+        const before = changed.trim() === "" ? await headCommit(this.folder.root) : null;
+        if (before === null) return undefined;
+        const entry: RemovalRecord = {
+          project: slug,
+          key_prefix: project.key_prefix,
+          at: this.now().toISOString(),
+          stage: "removing",
+          before,
+          runs: this.runList.filter((r) => r.project === slug).map(describe),
+        };
+        await this.removals.put(entry);
+        return entry;
+      });
+      if (record !== undefined) return record;
+      if (tries >= 5) {
+        throw new StoreConflictError(
+          "project_changing",
+          `${folder} keeps changing, so it can't be kept in the history; try again`,
+          { project: slug },
+        );
+      }
+    }
+  }
+
+  /** Inside the queue: writes down the highest number of the project's key prefix. */
+  private async retireKeys({ project, counter }: LoadedProject): Promise<void> {
+    const changed = await this.retired.change((keys) => ({
+      ...keys,
+      [project.key_prefix]: Math.max(keys[project.key_prefix] ?? 0, counter.current),
+    }));
+    if (changed) this.history.record({ path: RETIRED_KEYS_FILE, author: "human" });
+  }
+
+  /** Inside the queue: takes a project whose folder is gone out of memory and `runtime/`. */
+  private async forgetProject(slug: string): Promise<void> {
+    this.loaded.delete(slug);
+    this.records.delete(slug);
+    this.removed.add(slug);
+    const dir = this.folder.project(slug);
+    const isInside = (path: string) => path === dir || path.startsWith(`${dir}${sep}`);
+    for (const path of [...this.known.keys()]) if (isInside(path)) this.known.delete(path);
+    for (const path of [...this.deletedByHand]) if (isInside(path)) this.deletedByHand.delete(path);
+    this.found.delete(this.rel(dir));
+    this.clearProblems(`${this.rel(dir)}/`);
+
+    await this.forgetRuns(slug);
+    if (this.stateEntries.delete(slug)) await this.writeEntered();
+    if (this.inboxFile) {
+      const left = withoutProjects(this.inboxFile, new Set([slug]));
+      if (left !== this.inboxFile) await this.putInbox(left);
+    }
+    await this.prs.forget(slug);
+    await this.grants.forget(slug);
+    await this.chats.removeProject(slug);
+    this.accounts.forget(slug);
+    await this.pauses.resume(slug);
+  }
+
+  /** Inside the queue: drops a project's runs and their tokens, here and in `runtime/runs.jsonl`. */
+  private async forgetRuns(slug: string): Promise<void> {
+    const text = await readText(this.folder.runs);
+    if (text !== undefined) {
+      const left = text.split("\n").filter((line) => projectOfRunLine(line) !== slug);
+      await writeFileAtomic(this.folder.runs, left.join("\n"), RUNS_FILE_MODE);
+    }
+    for (const run of this.runList.filter((r) => r.project === slug)) {
+      this.runList.splice(this.runList.indexOf(run), 1);
+      const token = this.runTokens.get(run.id);
+      if (token !== undefined) this.tokenRuns.delete(token);
+      this.runTokens.delete(run.id);
+      this.bridgeCodes.delete(run.id);
+    }
   }
 
   /**
@@ -1965,6 +2215,11 @@ export class Store {
     }
     if (entry) entries.set(key, entry);
     else entries.delete(key);
+    await this.writeEntered();
+  }
+
+  /** Inside the queue: writes `runtime/entered.json`, without entries that no longer hold. */
+  private async writeEntered(): Promise<void> {
     const file: EnteredFile = {};
     for (const [s, map] of [...this.stateEntries.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
       const tickets = this.loaded.get(s)?.tickets;
@@ -2484,6 +2739,8 @@ export class Store {
         previous.hasWorkflowFile = loaded.hasWorkflowFile;
       } else {
         this.loaded.set(slug, loaded);
+        this.removed.delete(slug);
+        await this.skipRetiredKeys(loaded);
       }
       this.records.set(slug, records);
       this.learn(loaded.texts);
@@ -2606,6 +2863,27 @@ function keepsToken(run: Run): boolean {
 /** Whether a run in this state has an inbox item (§11). */
 function raisesItem(state: Run["state"] | undefined): boolean {
   return state === "blocked" || state === "stopped" || state === "failed";
+}
+
+/** The project a line of `runtime/runs.jsonl` is about; `undefined` when it can't be read. */
+function projectOfRunLine(line: string): string | undefined {
+  try {
+    return (JSON.parse(line) as { project?: string } | null)?.project;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The inbox file without these projects' notices, and the dismissals that were of them. */
+function withoutProjects(inbox: InboxFile, slugs: ReadonlySet<string>): InboxFile {
+  const gone = (inbox.notices ?? []).filter((n) => slugs.has(n.project));
+  if (gone.length === 0) return inbox;
+  const ids = new Set(gone.map(noticeItemId));
+  return {
+    ...inbox,
+    notices: (inbox.notices ?? []).filter((n) => !slugs.has(n.project)),
+    dismissed: inbox.dismissed.filter((d) => !ids.has(d.id)),
+  };
 }
 
 /** A run without token fields: a plain `token` is never kept, the hashes only by the store. */

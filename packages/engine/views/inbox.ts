@@ -74,6 +74,8 @@ export type InboxEntry = InboxItem & {
   awaits_acceptance?: true;
   /** For an `agent_stopped` item of a review or planning run: the person can restart it (§7.8). */
   restartable?: true;
+  /** When its project is paused (§7.1): no run of it can be restarted, and none starts. */
+  paused?: true;
 };
 
 /**
@@ -96,6 +98,7 @@ export function inboxEntries(items: readonly InboxItem[], store: Store, now: Dat
     ...permissionFacts(item, store, now),
     ...acceptanceFact(item, store),
     ...restartFact(item, store),
+    ...(item.project !== null && store.pauseOf(item.project) ? { paused: true as const } : {}),
   }));
 }
 

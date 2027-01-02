@@ -680,17 +680,45 @@ export class SyncService {
     }
   }
 
+  /**
+   * Stops a project's sync while the project is being deleted (§7.1), once
+   * what it is at is over, and answers how to go on: a deleted project's
+   * record is removed (its issues stay as they are), another's sync goes on.
+   */
+  async hold(slug: string): Promise<() => Promise<void>> {
+    this.busy.add(slug);
+    await this.reconciling.get(slug);
+    await this.cancel(slug);
+    return async () => {
+      this.jobs.delete(slug);
+      if (!this.options.store.project(slug)) {
+        this.cache.delete(slug);
+        await this.records.remove(slug);
+        this.busy.delete(slug);
+        return;
+      }
+      this.busy.delete(slug);
+      const known = this.cache.get(slug);
+      if (known && !known.link.done) this.launch(slug);
+      else this.reconcile(slug);
+    };
+  }
+
+  /** Calls off a project's link and passes, and waits for those under way. */
+  private async cancel(slug: string): Promise<void> {
+    const job = this.jobs.get(slug);
+    if (!job) return;
+    job.cancelled = true;
+    if (job.timer) clearTimeout(job.timer);
+    job.passTimer?.();
+    await job.running?.catch(() => {});
+    await job.passes;
+  }
+
   /** Stops a project's link and removes its record. */
   private async forget(slug: string): Promise<void> {
-    const job = this.jobs.get(slug);
-    if (job) {
-      job.cancelled = true;
-      if (job.timer) clearTimeout(job.timer);
-      job.passTimer?.();
-      await job.running?.catch(() => {});
-      await job.passes;
-      this.jobs.delete(slug);
-    }
+    await this.cancel(slug);
+    this.jobs.delete(slug);
     this.cache.delete(slug);
     await this.records.remove(slug);
     await dropSyncFailed(this.options.store, slug);

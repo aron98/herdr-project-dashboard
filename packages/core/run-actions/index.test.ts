@@ -47,6 +47,11 @@ describe("inboxRunActions", () => {
     ]);
   });
   test("a ticket that waits for the person's acceptance isn't restarted (§14.7)", () => {
+    // Nor is anything in a paused project (§7.1).
+    expect(inboxRunActions({ kind: "agent_stopped", ...impl, paused: true })).toEqual([
+      "take-over",
+      "cancel",
+    ]);
     expect(inboxRunActions({ kind: "agent_stopped", ...impl, awaits_acceptance: true })).toEqual([
       "take-over",
       "cancel",

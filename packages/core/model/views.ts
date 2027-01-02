@@ -12,6 +12,7 @@ import {
   RiskSchema,
   TicketTypeSchema,
 } from "./common.ts";
+import { ProjectPauseSchema } from "./pause.ts";
 import { CardPrSchema } from "./pr.ts";
 import { StateCategorySchema } from "./workflow.ts";
 
@@ -56,6 +57,8 @@ export const PulseRowSchema = z.strictObject({
   /** `⏲`: the next scheduled run, if any. */
   next_run: NextRunSchema.nullable(),
   state: PulseStateSchema,
+  /** While nothing starts in the project (§7.1). */
+  paused: ProjectPauseSchema.exactOptional(),
 });
 export type PulseRow = z.infer<typeof PulseRowSchema>;
 
@@ -64,6 +67,8 @@ export const PulseSchema = z.strictObject({
   rows: z.array(PulseRowSchema),
   /** Open inbox items across projects: the Dock badge (§3.1). */
   inbox: z.int().nonnegative(),
+  /** While everything is paused (§7.1): since when. */
+  paused: z.strictObject({ since: DateTimeSchema }).exactOptional(),
 });
 export type Pulse = z.infer<typeof PulseSchema>;
 
@@ -169,5 +174,7 @@ export const BoardSchema = z.strictObject({
   project: IdSchema,
   columns: z.array(ColumnSchema),
   lanes: z.array(LaneSchema),
+  /** While nothing starts in the project (§7.1). */
+  paused: ProjectPauseSchema.exactOptional(),
 });
 export type Board = z.infer<typeof BoardSchema>;

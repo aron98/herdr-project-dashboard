@@ -185,6 +185,17 @@ export class Chats {
     });
   }
 
+  /** Deletes every chat of a deleted project, also those whose files can't be used. */
+  removeProject(project: string): Promise<void> {
+    return this.serial(async () => {
+      await rm(join(this.root, project), { recursive: true, force: true });
+      for (const [id, chat] of this.loaded) {
+        if (chat.record.project === project) this.loaded.delete(id);
+      }
+      for (const [id, chat] of this.invalid) if (chat.project === project) this.invalid.delete(id);
+    });
+  }
+
   /** Resolves once the writes under way are done. */
   async written(): Promise<void> {
     await this.queue.catch(() => {});

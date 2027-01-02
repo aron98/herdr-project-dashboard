@@ -3,6 +3,7 @@
  * `●`, `⛔`, the next scheduled run and the most urgent state. Pure functions
  * over a project's tickets, runs, inbox items and schedules.
  */
+import type { ProjectPause } from "../model/pause.ts";
 import { FINISHED_RUN_STATES, type RunState } from "../model/run.ts";
 import { DEFAULT_SCHEDULE_ENABLED } from "../model/schedule.ts";
 import type { NextRun, Progress, PulseRow, PulseState } from "../model/views.ts";
@@ -183,6 +184,8 @@ export interface PulseRowInput<S extends MetricsSchedule> {
   schedules: Iterable<S>;
   nextRunOf: NextRunOf<S>;
   now: Date;
+  /** The project's pause (§7.1): its schedules then have no next run. */
+  paused?: ProjectPause | undefined;
 }
 
 /** Computes a project's pulse row (§3.1 Level 0). */
@@ -198,7 +201,8 @@ export function pulseRow<S extends MetricsSchedule>(input: PulseRowInput<S>): Pu
     inbox,
     running,
     blocked,
-    next_run: nextScheduledRun(input.schedules, input.nextRunOf, input.now),
+    next_run: input.paused ? null : nextScheduledRun(input.schedules, input.nextRunOf, input.now),
     state: pulseState({ blocked, inbox, running }),
+    ...(input.paused ? { paused: input.paused } : {}),
   };
 }

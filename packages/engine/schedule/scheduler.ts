@@ -121,6 +121,28 @@ export class Scheduler {
     return all;
   }
 
+  /** Whether `runtime/schedules.json` can be written. */
+  get readable(): boolean {
+    return this.runsReadable;
+  }
+
+  /** Forgets a deleted project's schedules (§7.1), so one with its slug starts afresh. */
+  forget(slug: string): Promise<void> {
+    const work = this.queue.then(async () => {
+      if (!this.loaded) await this.load();
+      const dir = `${this.rel(this.store.folder.project(slug))}/`;
+      for (const path of this.scheduleProblems.keys()) {
+        if (path.startsWith(dir)) this.clearProblem(path);
+      }
+      if (!(slug in this.runs)) return;
+      const { [slug]: _, ...rest } = this.runs;
+      this.runs = rest;
+      await this.save();
+    });
+    this.queue = work.catch(() => {});
+    return work;
+  }
+
   /** What the scheduler last handled for each schedule. */
   records(): ScheduleRunsFile {
     return structuredClone(this.runs);
@@ -249,7 +271,8 @@ export class Scheduler {
         if (due) {
           record = { ...record, last_run: due.toISOString() };
           changed = true;
-          if (enabled) {
+          // While the project is paused, as while the schedule is off: no run, and none made up for (§10).
+          if (enabled && this.store.pauseOf(slug) === undefined) {
             const outcome = await this.runOnce(project, schedule, due, now);
             outcomes.push(outcome);
             if (outcome.kind === "failed") {

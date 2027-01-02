@@ -125,7 +125,13 @@ export function board(store: Store, project: Project, now: Date): Board {
       });
     }
   }
-  return { project: project.slug, columns, lanes: [...lanes.values()] };
+  const paused = store.pauseOf(project.slug);
+  return {
+    project: project.slug,
+    columns,
+    lanes: [...lanes.values()],
+    ...(paused ? { paused } : {}),
+  };
 }
 
 /** The issue a linked project's ticket is mirrored as (§14), for its card's badge. */

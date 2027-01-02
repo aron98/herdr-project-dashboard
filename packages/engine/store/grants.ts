@@ -54,6 +54,11 @@ export class Grants {
     return undefined;
   }
 
+  /** Whether the file could be read. */
+  get readable(): boolean {
+    return this.invalid === undefined;
+  }
+
   get(project: string, ticket: string): Grant | undefined {
     return this.file[project]?.[ticket];
   }
@@ -78,6 +83,15 @@ export class Grants {
     if (Object.keys(tickets).length === 0) delete this.file[project];
     this.queue = this.queue.then(() => this.write());
     this.onChange(project, ticket);
+    return this.queue;
+  }
+
+  /** Drops a deleted project's grants. */
+  forget(project: string): Promise<void> {
+    if (!(project in this.file)) return this.queue;
+    const { [project]: _, ...rest } = this.file;
+    this.file = rest;
+    this.queue = this.queue.then(() => this.write());
     return this.queue;
   }
 

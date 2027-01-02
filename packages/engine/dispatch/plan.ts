@@ -33,10 +33,12 @@ import {
   deliver,
   endStart,
   grantBridgeCode,
+  isFirstOnNode,
   launch,
   newCredential,
   newRunId,
   nodeAliases,
+  pausedRefusal,
   promptPermissions,
   routedEnv,
   runEnv,
@@ -54,7 +56,7 @@ export class PlanError extends Error {
   override readonly name = "PlanError";
   constructor(
     /** `node_unavailable` (503), `at_capacity` (409) or `accounts_exhausted` (409, §7.11). */
-    readonly code: "node_unavailable" | "at_capacity" | "accounts_exhausted",
+    readonly code: "node_unavailable" | "at_capacity" | "accounts_exhausted" | "project_paused",
     message: string,
     readonly details: Record<string, unknown> = {},
   ) {
@@ -186,6 +188,11 @@ export async function startPlanRun(
   handoff?: { from: Run; node: NodeSpec; routing?: AccountRouting },
 ): Promise<StartRunResult> {
   const { store, runtime, topology, now } = options;
+  if (store.pauseOf(project.slug) !== undefined) {
+    throw new PlanError("project_paused", pausedRefusal(store, project.slug), {
+      project: project.slug,
+    });
+  }
   const { node, chosen } =
     handoff !== undefined
       ? { node: handoff.node, chosen: handoff.node.name }
@@ -243,6 +250,7 @@ export async function startPlanRun(
       node: node.name,
       aliases: nodeAliases(topology, node, chosen),
       project,
+      isFirstOnNode: isFirstOnNode(store, project.slug, node.name),
       run: run.id,
       worktreeRoot: store.global?.worktree_root,
       request: requestFile(prompt),

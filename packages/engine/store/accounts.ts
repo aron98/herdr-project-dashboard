@@ -165,6 +165,11 @@ export class AccountMarks {
     this.onWaiting();
   }
 
+  /** Drops what waited in a deleted project. */
+  forget(project: string): void {
+    this.waits = this.waits.filter((w) => w.project !== project);
+  }
+
   private change(next: (marks: AccountMarkRecord[]) => AccountMarkRecord[]): Promise<void> {
     const work = async () => {
       const marks = next(this.file.marks);

@@ -40,18 +40,23 @@ export function reviewProfile(
  * state has a `review` effect, and none of its review runs started since it
  * entered that state (`since`), so each entry gets one run. A run that
  * failed or stopped isn't started again by itself; the inbox shows it (§7.8).
+ * One dropped doesn't count: a pause ended it before its review (§7.1).
  */
 export function reviewNeeded(
   ticket: Pick<Ticket, "key" | "status">,
   workflow: Pick<Workflow, "states">,
-  runs: readonly Pick<Run, "kind" | "ticket" | "started_at">[],
+  runs: readonly (Pick<Run, "kind" | "ticket" | "started_at"> & Partial<Pick<Run, "dropped">>)[],
   since: string,
 ): { profile: string } | undefined {
   const profile = reviewProfile(workflow, ticket.status);
   if (profile === undefined) return undefined;
   const from = Date.parse(since);
   const started = runs.some(
-    (r) => r.kind === "review" && r.ticket === ticket.key && !(Date.parse(r.started_at) < from),
+    (r) =>
+      r.kind === "review" &&
+      r.ticket === ticket.key &&
+      !r.dropped &&
+      !(Date.parse(r.started_at) < from),
   );
   return started ? undefined : { profile };
 }

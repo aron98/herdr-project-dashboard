@@ -94,7 +94,8 @@ export function runActionQuestion(
  * implementation run's item whose ticket is in another state, such as
  * `review`, or doesn't say its state's category, offers cancel only. A
  * ticket made of an outsider's issue isn't restarted until the person
- * accepts it (§14.7): its item offers take over and cancel.
+ * accepts it (§14.7): its item offers take over and cancel. So does one of a
+ * paused project, where nothing starts (§7.1).
  */
 export function inboxRunActions(item: {
   kind: InboxKind;
@@ -104,18 +105,19 @@ export function inboxRunActions(item: {
   state_category?: StateCategory | null | undefined;
   awaits_acceptance?: boolean | undefined;
   restartable?: boolean | undefined;
+  paused?: boolean | undefined;
 }): RunAction[] {
   if (typeof item.run !== "string" || item.run === "") return [];
   if (item.kind !== "agent_stopped" && item.kind !== "agent_blocked") return [];
   // A chat is ended from the chat (§9.3).
   if (item.run_kind === "chat") return [];
   if (item.ticket === null || item.run_kind !== "implement") {
-    return item.kind === "agent_stopped" && item.restartable === true
+    return item.kind === "agent_stopped" && item.restartable === true && item.paused !== true
       ? ["restart", "cancel"]
       : ["cancel"];
   }
   if (item.state_category !== "active") return ["cancel"];
-  return item.kind === "agent_stopped" && item.awaits_acceptance !== true
+  return item.kind === "agent_stopped" && item.awaits_acceptance !== true && item.paused !== true
     ? ["restart", "take-over", "cancel"]
     : ["take-over", "cancel"];
 }

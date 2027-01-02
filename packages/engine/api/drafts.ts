@@ -39,6 +39,7 @@ const PLAN_STATUS: Record<PlanError["code"], number> = {
   node_unavailable: 503,
   at_capacity: 409,
   accounts_exhausted: 409,
+  project_paused: 409,
 };
 
 export function draftRoutes(router: Router, context: ApiContext): void {
