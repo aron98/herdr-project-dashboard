@@ -7,23 +7,27 @@
  * change feed; the nodes are read when the page opens and after a save,
  * since each `GET /v1/nodes` asks herdr-core afresh for reachability, and
  * **Check now** checks each of them, readiness included (§13.3). The form is built from
- * `GET /v1/settings/schema`.
+ * `GET /v1/settings/schema`, its sections in the order of need, with a
+ * search over them (`settings-guide.tsx`).
  */
 import type { Health, PermissionSetView, SettingInfo } from "@herdr-board/core";
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { type SettingSection, settingSections } from "@herdr-board/core/settings-layout";
+import type { ComponentChildren } from "preact";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AccountsSection } from "./accounts.tsx";
 import { post } from "./api.ts";
 import { useResource } from "./resource.ts";
 import { healthView, type NodesAnswer, nodeRows, when } from "./settings.ts";
+import { Field, RestartNotices, SaveBar, Section, useSettingsEditor } from "./settings-editor.tsx";
+import { nodeFields, permissionFields, profileFields } from "./settings-form.ts";
 import {
-  Field,
-  RestartNotices,
-  SaveBar,
-  Section,
-  type SettingsEditor,
-  useSettingsEditor,
-} from "./settings-editor.tsx";
-import { fieldGroups, nodeFields, permissionFields, profileFields } from "./settings-form.ts";
+  Advanced,
+  Found,
+  foundSections,
+  SearchField,
+  SectionGuide,
+  SettingsSearch,
+} from "./settings-guide.tsx";
 import { NamedTables } from "./settings-sections.tsx";
 
 export interface SettingsPageProps {
@@ -62,104 +66,138 @@ export function SettingsPage({ revision, now, onSessionEnded, signOut }: Setting
     onSessionEnded,
   );
   const fields = schema.data?.settings ?? null;
-  return (
-    <div class="settings">
-      <h1>Settings</h1>
-      <Engine revision={revision + checks} now={now} onSessionEnded={onSessionEnded} />
-      {editor.data && <RestartNotices pending={editor.data.restart_pending} />}
-      <GlobalSettings editor={editor} fields={fields} />
-      <Nodes
-        revision={revision}
-        now={now}
-        onSessionEnded={onSessionEnded}
-        onChecked={onChecked}
-        refresh={nodeEdits}
-      />
-      {editor.data && fields && (
-        <Section id="node-settings" title="Node settings">
-          <NamedTables
-            editor={editor}
-            section="nodes"
-            noun="node"
-            fields={nodeFields(fields, "global")}
-            fresh={{ roles: ["worker"] }}
-          />
-        </Section>
-      )}
-      {editor.data && fields && (
-        <Section id="profiles" title="Agent profiles">
-          <NamedTables
-            editor={editor}
-            section="agents"
-            noun="profile"
-            fields={profileFields(fields, "global")}
-            fresh={{}}
-          />
-        </Section>
-      )}
-      <AccountsSection
-        revision={revision}
-        now={now}
-        editor={editor}
-        fields={fields}
-        onSessionEnded={onSessionEnded}
-      />
-      {editor.data && fields && (
-        <Section id="permissions" title="Permissions">
-          <p class="muted">
-            What a ticket can ask for beyond its run's sandbox. A set needs your sign-off for each
-            run, unless the ticket's project pre-approves it in its own settings; every
-            implementation run gets the set named default.
-          </p>
-          <NamedTables
-            editor={editor}
-            section="permissions"
-            noun="permission set"
-            fields={permissionFields(fields)}
-            fresh={{}}
-          />
-        </Section>
-      )}
-      <SignOut signOut={signOut} />
-      <SaveBar
-        editor={editor}
-        approvedBy={(set) => sets.data?.sets.find((s) => s.name === set)?.approved_by ?? []}
-      />
-    </div>
+  const sections = useMemo(() => settingSections(fields ?? [], "global"), [fields]);
+  const [text, setText] = useState("");
+  const query = text.trim();
+  const shown = new Set(foundSections(sections, query, editor).map((s) => s.id));
+  const loaded = editor.data !== null && fields !== null;
+  const field = (info: SettingInfo) => (
+    <Field key={info.setting} editor={editor} info={info} path={info.setting} />
   );
-}
-
-/** The plain global settings, by section, or why they can't be edited here. */
-function GlobalSettings({
-  editor,
-  fields,
-}: {
-  editor: SettingsEditor;
-  fields: SettingInfo[] | null;
-}) {
-  if (editor.error && editor.data === null) {
-    return (
-      <p role="alert" class="problem" data-testid="settings-error">
-        {editor.error.message}
-      </p>
+  /** A section's content: what it is for, its plain settings, and its tables. */
+  const content = (section: SettingSection) => {
+    if (editor.data === null || fields === null) return null;
+    const guide = (
+      <SectionGuide file="global" section={section} effective={editor.data.effective} />
     );
-  }
-  if (editor.data === null || fields === null) return <p class="muted">Loading the settings…</p>;
+    const plain = section.settings.filter((info) => !info.setting.includes("<name>"));
+    switch (section.id) {
+      case "nodes":
+        return (
+          <Nodes
+            revision={revision}
+            now={now}
+            onSessionEnded={onSessionEnded}
+            onChecked={onChecked}
+            refresh={nodeEdits}
+            guide={guide}
+          >
+            <Section id="node-settings" title="Node settings">
+              <div class="fields">{plain.map(field)}</div>
+              <NamedTables
+                editor={editor}
+                section="nodes"
+                noun="node"
+                fields={nodeFields(fields, "global")}
+                fresh={{ roles: ["worker"] }}
+              />
+            </Section>
+          </Nodes>
+        );
+      case "accounts":
+        return (
+          <AccountsSection
+            revision={revision}
+            now={now}
+            editor={editor}
+            fields={fields}
+            onSessionEnded={onSessionEnded}
+          >
+            {guide}
+          </AccountsSection>
+        );
+      case "advanced":
+        return <Advanced section={section} editor={editor} field={field} />;
+      default:
+        return (
+          <Section id={section.id} title={section.title}>
+            {guide}
+            {plain.length > 0 && <div class="fields">{plain.map(field)}</div>}
+            {section.id === "profiles" && (
+              <NamedTables
+                editor={editor}
+                section="agents"
+                noun="profile"
+                fields={profileFields(fields, "global")}
+                fresh={{}}
+              />
+            )}
+            {section.id === "permissions" && (
+              <NamedTables
+                editor={editor}
+                section="permissions"
+                noun="permission set"
+                fields={permissionFields(fields)}
+                fresh={{}}
+              />
+            )}
+          </Section>
+        );
+    }
+  };
   return (
-    <>
-      <p class="muted">
-        Saved to <code>{editor.data.file}</code>; edits by hand work too.
-      </p>
-      {fieldGroups(fields, "global").map((group) => (
-        <Section key={group.id} id={group.id} title={group.title}>
-          <div class="fields">
-            {group.fields.map((info) => (
-              <Field key={info.setting} editor={editor} info={info} path={info.setting} />
-            ))}
-          </div>
-        </Section>
-      ))}
-    </>
+    <SettingsSearch.Provider value={query}>
+      <div class="settings">
+        <h1>Settings</h1>
+        {loaded && <SearchField text={text} onText={setText} found={shown.size > 0} />}
+        <Found when={query === ""}>
+          <Engine revision={revision + checks} now={now} onSessionEnded={onSessionEnded} />
+        </Found>
+        {editor.data && <RestartNotices pending={editor.data.restart_pending} />}
+        {editor.error && editor.data === null ? (
+          <p role="alert" class="problem" data-testid="settings-error">
+            {editor.error.message}
+          </p>
+        ) : loaded ? (
+          <p class="muted">
+            Saved to <code>{editor.data?.file}</code>; edits by hand work too.
+          </p>
+        ) : (
+          <p class="muted">Loading the settings…</p>
+        )}
+        {sections.map((section) => (
+          <Found key={section.id} when={shown.has(section.id)}>
+            {content(section)}
+          </Found>
+        ))}
+        {!loaded && editor.error !== null && (
+          // The nodes and the accounts' marks are there to see even so.
+          <>
+            <Nodes
+              revision={revision}
+              now={now}
+              onSessionEnded={onSessionEnded}
+              onChecked={onChecked}
+              refresh={nodeEdits}
+            />
+            <AccountsSection
+              revision={revision}
+              now={now}
+              editor={editor}
+              fields={fields}
+              onSessionEnded={onSessionEnded}
+            />
+          </>
+        )}
+        <Found when={query === ""}>
+          <SignOut signOut={signOut} />
+        </Found>
+        <SaveBar
+          editor={editor}
+          approvedBy={(set) => sets.data?.sets.find((s) => s.name === set)?.approved_by ?? []}
+        />
+      </div>
+    </SettingsSearch.Provider>
   );
 }
 
@@ -228,6 +266,8 @@ function Nodes({
   onSessionEnded,
   onChecked,
   refresh,
+  guide,
+  children,
 }: {
   revision: number;
   now: Date;
@@ -235,6 +275,10 @@ function Nodes({
   onChecked: () => void;
   /** Goes up when a saved change checks nodes. */
   refresh: number;
+  /** What the section is for. */
+  guide?: ComponentChildren;
+  /** The nodes' settings. */
+  children?: ComponentChildren;
 }) {
   // A new check only on request: every `GET /v1/nodes` asks herdr-core. It
   // starts at 1, so the section loads on open without waiting for the feed
@@ -271,6 +315,7 @@ function Nodes({
   return (
     <section aria-labelledby="nodes-heading" data-testid="nodes">
       <h2 id="nodes-heading">Nodes</h2>
+      {guide}
       {error?.status === 404 ? (
         <p class="muted">This engine doesn't check nodes.</p>
       ) : (
@@ -325,6 +370,7 @@ function Nodes({
           {checking ? "Checking…" : "Check now"}
         </button>
       )}
+      {children}
     </section>
   );
 }

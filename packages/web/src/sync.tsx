@@ -73,6 +73,8 @@ interface SyncSectionProps {
   onDirty: (dirty: boolean) => void;
   /** The project isn't linked, here or by someone else: edits of `[sync]` go (§12.5). */
   onUnlinked: () => void;
+  /** What the section is for. */
+  guide: ComponentChildren;
   /** The `[sync]` settings to edit, while the project is linked. */
   children: ComponentChildren;
 }
@@ -83,6 +85,7 @@ export function SyncSection({
   onSessionEnded,
   onDirty,
   onUnlinked,
+  guide,
   children,
 }: SyncSectionProps) {
   const { data, error, reload } = useResource<{ sync: SyncStatusView }>(
@@ -115,6 +118,7 @@ export function SyncSection({
   return (
     <div id={SYNC_SECTION} ref={section} class="sync-section">
       <Section id={SYNC_SECTION} title="Issue sync">
+        {guide}
         {error !== null && (
           <p role="alert" class="problem">
             {error.message}

@@ -384,7 +384,9 @@ test("without a pool the section says so and offers Add account", async ({ page 
   await quietInbox(page);
   await signIn(page);
   await open(page, "/settings#accounts");
-  await expect(page.getByTestId("no-pool")).toBeVisible();
+  await expect(page.getByTestId("guide-accounts")).toContainText(
+    "No accounts: every agent uses the login of its worker.",
+  );
   await page.getByRole("button", { name: "Add account" }).click();
   await page.getByLabel(/account.*name|name.*account/i).fill("company");
   await page.keyboard.press("Enter");
@@ -563,6 +565,8 @@ poolTest(
     const { settings } = await globalView(request);
     expect(settings.accounts ?? {}).toEqual({});
     expect(settings.pool).toBeUndefined();
-    await expect(page.getByTestId("no-pool")).toBeVisible();
+    await expect(page.getByTestId("guide-accounts")).toContainText(
+      "No accounts: every agent uses the login of its worker.",
+    );
   },
 );

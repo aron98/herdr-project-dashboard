@@ -28,6 +28,7 @@ import {
   takeTheirs,
   valueAt,
 } from "@herdr-board/core/settings-editor";
+import { settingKey, settingName } from "@herdr-board/core/settings-layout";
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useId, useRef, useState } from "preact/hooks";
 import { ApiFailure, send } from "./api.ts";
@@ -35,7 +36,6 @@ import { LeaveConfirm, useLeaveGuard } from "./leave.tsx";
 import { useResource } from "./resource.ts";
 import {
   confirmationText,
-  fieldLabel,
   RESTART_HOW,
   restartText,
   type SettingsAnswer,
@@ -44,6 +44,7 @@ import {
   sourceText,
   writeRefusal,
 } from "./settings-form.ts";
+import { useFinds } from "./settings-guide.tsx";
 
 /** A write's answer the page shows after saving. */
 export interface Saved {
@@ -305,7 +306,8 @@ export function useSettingsEditor({
 // ── Fields ────────────────────────────────────────────────────────────────────
 
 /**
- * One setting's field: its value in the file (or the edit), the effective
+ * One setting's field: its plain name and key, what it does, its value in
+ * the file (or the edit), the effective
  * value it falls back to, where that comes from, and the engine's problems
  * with it. `start` is the table an edit of a profile's part starts from
  * when the file doesn't set the profile.
@@ -315,7 +317,7 @@ export function Field({
   info,
   path,
   start,
-  label = fieldLabel(path),
+  label = settingName(info, path),
   fallback,
 }: {
   editor: SettingsEditor;
@@ -327,7 +329,9 @@ export function Field({
   fallback?: unknown;
 }) {
   const id = useId();
+  const finds = useFinds();
   const data = editor.data;
+  if (!finds(info, path)) return null;
   const value = editor.value(path);
   const effective = data === null ? undefined : valueAt(data.effective, path);
   const source = data === null ? undefined : sourceOf(data.sources, path);
@@ -344,8 +348,9 @@ export function Field({
     return (
       <div class="field read-only" data-testid={`field-${path}`}>
         <span class="field-label">
-          <code>{label}</code>
+          {label} <code>{settingKey(path)}</code>
         </span>
+        {info.help && <span class="field-help">{info.help}</span>}
         <span class="field-value">{settingText(effective ?? value ?? fallback)}</span>
         <span class="field-note muted">
           <InFiles file={data?.file} line={data?.lines?.[path]} path={path} />
@@ -360,9 +365,14 @@ export function Field({
       data-testid={`field-${path}`}
     >
       <label class="field-label" for={id}>
-        <code>{label}</code>
+        {label} <code>{settingKey(path)}</code>
         {info.elevated && <span class="badge">confirm</span>}
       </label>
+      {info.help && (
+        <span class="field-help" id={`${id}-help`}>
+          {info.help}
+        </span>
+      )}
       <Input id={id} info={info} value={value} placeholder={placeholder} onChange={onChange} />
       <span class="field-note muted">
         {changed
@@ -436,6 +446,7 @@ function Input({
     return (
       <select
         id={id}
+        aria-describedby={`${id}-help`}
         value={inputText(value)}
         onChange={(event) => onChange(inputValue(info.type, event.currentTarget.value))}
       >
@@ -508,6 +519,7 @@ function TextInput({
     return (
       <textarea
         id={id}
+        aria-describedby={`${id}-help`}
         rows={Math.max(2, text.split("\n").length)}
         value={text}
         placeholder={
@@ -520,6 +532,7 @@ function TextInput({
   return (
     <input
       id={id}
+      aria-describedby={`${id}-help`}
       type="text"
       inputMode={type === "integer" || type === "number" ? "decimal" : undefined}
       value={text}

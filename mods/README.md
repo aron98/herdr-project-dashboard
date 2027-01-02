@@ -63,6 +63,10 @@ Mods can't import from outside their folder at run time, so every mod folder
   something: a new ticket, a plan, a new project and the
   schedule editor (what each sends, how a refusal reads, and what happens
   when a schedule changed elsewhere). The web board's pages share them.
+- `lib/settings-layout.js` (`board-settings`), from
+  `packages/core/settings/layout.ts`: the sections of the settings in their
+  order, what each says, and the search (§12.5). The settings' names and
+  explanations come with the schema. The web board's pages share them.
 - `lib/chat-views.js` (`board-view` and `board-inbox`): the rules of the
   project chat (§9.3) from `packages/core/chat-views`: which chat shows and
   its messages in order, what its entries and its status line say, and its

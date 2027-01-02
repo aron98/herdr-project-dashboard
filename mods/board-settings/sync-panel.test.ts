@@ -232,7 +232,7 @@ describe("a linked project", () => {
   test('opened with section "sync", the page starts with it', async () => {
     const order = async (props: Record<string, unknown>) => {
       const all = texts(draw(await open(props)));
-      return all.indexOf("Issue sync") < all.indexOf("General");
+      return all.indexOf("Issue sync") < all.indexOf("Merging");
     };
     expect(await order({ section: "sync" })).toBe(true);
     expect(await order({})).toBe(false);

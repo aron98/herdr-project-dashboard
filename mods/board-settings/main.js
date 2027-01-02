@@ -3,17 +3,14 @@
  * the palette ("Board: settings") as a tab, and from the board's toolbar
  * with `props: {project}`.
  *
- * - Pages in a side list: **Engine** (status and problems, the restart
- *   notice, the global settings other than nodes and profiles), **Nodes**
- *   (each node's state, **Check now**, **Add node**, per node its settings
- *   and **Remove**), **Agent profiles** (add, edit, remove), **Accounts**
- *   (§7.11: the pool in order, each account's usage-limit mark with
- *   **Clear**, the accounts, `[pool]` and `[tiers.*]`), **Permissions**
- *   (the permission sets: add, edit, remove), one page per
- *   project (its settings, its issue sync (`sync-panel.js`, §14), clones
- *   and profiles, with **Override for this
- *   project** and **Remove override**) and **New project**
- *   (`new-project-panel.js`).
+ * - Pages in a side list, under a search over all settings: **Engine**
+ *   (status and problems, the restart notice), then one per section of
+ *   `lib/settings-layout.js` in its order (Agents, Accounts, Nodes, Review,
+ *   … and **Advanced** last), one page per project (its sections, its issue
+ *   sync (`sync-panel.js`, §14), its **Advanced** part closed) and **New
+ *   project** (`new-project-panel.js`).
+ * - Each section says what it is for and what follows from its settings;
+ *   each setting has a name, its key and an explanation.
  * - The fields come from the engine's schema (`GET /v1/settings/schema`).
  *   Each shows its value and where it comes from (built-in, global or
  *   project); an empty field takes the setting out of the file. Settings
@@ -47,7 +44,7 @@ import {
   addProfile,
   addSet,
   afterSave,
-  builtinBelow,
+  belowOf,
   changeLine,
   chipOn,
   clearAccountPath,
@@ -60,6 +57,7 @@ import {
   editorKey,
   editText,
   fieldValue,
+  findSettings,
   followFile,
   formatValue,
   GLOBAL_PAGES,
@@ -69,7 +67,6 @@ import {
   isLoopbackUrl,
   KEEP_CHANGING_TEXT,
   keepMine,
-  LINKED_REPO,
   localFileText,
   NODES_CHECK_PATH,
   NODES_PATH,
@@ -89,7 +86,6 @@ import {
   problemsFor,
   profileNames,
   profileOf,
-  projectBelow,
   projectPath,
   RESENDS,
   RESTART_HOW,
@@ -101,12 +97,18 @@ import {
   restartNotice,
   revertEditor,
   SCHEMA_PATH,
+  SEARCH_FROM,
+  SEARCH_ROWS,
   SETTINGS_PATH,
   SOURCE_TEXT,
+  sectionState,
   setNames,
   setSetting,
+  settingKey,
   settingKinds,
   settingLine,
+  settingName,
+  settingSections,
   stayInFilesText,
   TAKES_EFFECT_TEXT,
   takeTheirs,
@@ -121,6 +123,7 @@ import { SyncPanel } from "./sync-panel.js";
 /** @typedef {import("./settings.js").SettingsView} SettingsView */
 /** @typedef {import("./settings.js").SettingInfo} SettingInfo */
 /** @typedef {import("./settings.js").Field} Field */
+/** @typedef {import("./settings.js").SettingSection} SettingSection */
 /** @typedef {import("./settings.js").Problem} Problem */
 /** @typedef {import("./settings.js").Preview} Preview */
 
@@ -146,6 +149,8 @@ const SMALL = 11.5;
 const TOOLBAR_H = 40;
 const SIDE_W = 190;
 const LABEL_W = 210;
+/** Between settings, each with its explanation. */
+const ROW_GAP = 12;
 
 const STATUS_TEXT = {
   starting: "Connecting…",
@@ -226,6 +231,15 @@ export default class SettingsViewMod extends View {
     this.input.on("blur", (_e, cx) => this.commitEdit(cx));
     this.nameInput = InputState.new({ placeholder: "name (an id: a-z, 0-9, - and _)" });
     this.nameInput.on("submit", (_e, cx) => this.finishAdding(cx));
+    /** What the person searches the settings for; the pages show while it is short. */
+    this.query = "";
+    this.search = InputState.new({ placeholder: "Search the settings" });
+    this.search.on("change", (_e, cx) => {
+      this.query = this.search.value();
+      cx.notify();
+    });
+    /** Whether the Advanced part of a project's settings is open. */
+    this.advanced = false;
     /** The New project page's form; kept while the tab is open, like the edits. */
     this.newProject = new NewProjectPanel(this.client, {
       handle: this.handle,
@@ -269,6 +283,7 @@ export default class SettingsViewMod extends View {
     this.wake?.();
     this.input.release();
     this.nameInput.release();
+    this.search.release();
     this.newProject.release();
     this.syncPanel.release();
     await this.client.stop();
@@ -364,6 +379,7 @@ export default class SettingsViewMod extends View {
     state.confirm = ["allow_public_bind", "permissions.registries"];
     state.reviewing = true;
     this.editing = { key: "global", path: "chat.idle_timeout", type: "duration" };
+    this.query = "app id";
     this.adding = "node";
     this.newProject.setNodes(["self", "gpu-box"]);
     this.newProject.problems = new Map([["slug", ["Check"]]]);
@@ -482,6 +498,7 @@ export default class SettingsViewMod extends View {
     this.commitEdit(cx);
     this.page = page;
     this.adding = null;
+    this.clearSearch();
     this.project.moveTo(this.projectPathOf(page));
     this.syncPanel.show(this.projectShown());
     if (page.kind === "project") {
@@ -492,6 +509,15 @@ export default class SettingsViewMod extends View {
       });
     }
     cx.notify();
+  }
+
+  clearSearch() {
+    this.query = "";
+    this.search.set_value("");
+  }
+
+  searching() {
+    return this.query.trim().length >= SEARCH_FROM;
   }
 
   /** The new project's board opens, and its settings are shown here (§3.1). */
@@ -1031,7 +1057,11 @@ export default class SettingsViewMod extends View {
               .overflow_y_scrollbar()
               .p(16)
               .gap(14)
-              .children(checking() ? this.everyPage(t) : [this.pageContent(t, this.page)]),
+              .children(
+                checking()
+                  ? this.everyPage(t)
+                  : [this.searching() ? this.searchPage(t) : this.pageContent(t, this.page)],
+              ),
           ),
       )
       .when(editor !== undefined && editor.conflicts.length > 0, (el) =>
@@ -1047,6 +1077,7 @@ export default class SettingsViewMod extends View {
       ...GLOBAL_PAGES.map((p) => this.pageContent(t, /** @type {Page} */ ({ kind: p.kind }))),
       this.pageContent(t, { kind: "new-project" }),
       this.pageContent(t, { kind: "project", slug: "check" }),
+      this.searchPage(t),
       // Its chips are the New project page's.
       this.syncPanel.linkForm(t, this.syncPanel.form(CHECK_LINK), ["people"]),
     ];
@@ -1147,6 +1178,7 @@ export default class SettingsViewMod extends View {
       .border_r(1)
       .border_color(t.border)
       .overflow_y_scrollbar()
+      .child(div().pb(6).child(Input.new(this.search)))
       .children(GLOBAL_PAGES.map((p) => item(/** @type {Page} */ ({ kind: p.kind }), p.title)))
       .child(div().pt(12).pb(4).px(10).text_size(SMALL).text_color(t.dim).child("PROJECTS"))
       .children(projects.map((p) => item({ kind: "project", slug: p.slug }, p.name ?? p.slug)))
@@ -1171,7 +1203,7 @@ export default class SettingsViewMod extends View {
     const state = this.fileState(key);
     switch (page.kind) {
       case "engine":
-        return this.enginePage(t, key, editor, state);
+        return this.enginePage(t, editor, state);
       case "nodes":
         return this.nodesPage(t, key, editor, state);
       case "profiles":
@@ -1182,6 +1214,8 @@ export default class SettingsViewMod extends View {
         return this.permissionsPage(t, key, editor, state);
       case "project":
         return this.projectPage(t, key, editor, state, page);
+      default:
+        return this.sectionPage(t, key, editor, state, this.section("global", page.kind));
     }
   }
 
@@ -1214,8 +1248,7 @@ export default class SettingsViewMod extends View {
       );
   }
 
-  enginePage(t, key, editor, state) {
-    const fields = plainFields(this.schemaSettings(), "global");
+  enginePage(t, editor, state) {
     const health = this.health.data;
     const pending = restartNotice(this.settings.data?.restart_pending);
     return v_flex()
@@ -1254,25 +1287,177 @@ export default class SettingsViewMod extends View {
             .child(div().text_size(SMALL).text_color(t.muted).child(RESTART_HOW)),
         ),
       )
+      .child(this.pageHeader(t, editor, state, []));
+  }
+
+  // ── Sections ───────────────────────────────────────────────────────────────
+
+  /**
+   * A section of a file's settings, as the core lays them out (§12.5).
+   *
+   * @param {"global" | "project"} file
+   * @param {string} id
+   * @returns {SettingSection | undefined} Undefined when the engine knows none of its settings.
+   */
+  section(file, id) {
+    return settingSections(this.schemaSettings(), file).find((s) => s.id === id);
+  }
+
+  /** What a section is for, and what follows from its settings as they are in the file. */
+  guide(t, editor, section) {
+    if (section === undefined) return div();
+    const state = sectionState(editor.file, section.id, editor.base.effective);
+    return v_flex()
+      .gap(3)
+      .child(div().text_color(t.muted).child(section.intro))
+      .when(state !== null, (el) => el.child(div().child(state ?? "")));
+  }
+
+  /** A field with what applies below it. */
+  row(t, key, editor, state, field) {
+    const global = editor.file === "project" ? this.globalSettings() : undefined;
+    const { readOnly, ...below } = belowOf(editor, field, global);
+    return this.fieldRow(t, key, editor, state, field, below, { readOnly });
+  }
+
+  /** The plain fields of a section, by part for **Advanced**. */
+  sectionRows(t, key, editor, state, section) {
+    const rows = (/** @type {readonly SettingInfo[]} */ settings) =>
+      plainFields(settings).map((field) => this.row(t, key, editor, state, field));
+    if (section === undefined) return [];
+    if (section.groups === undefined) return rows(section.settings);
+    return section.groups.map((group) =>
+      v_flex()
+        .gap(ROW_GAP)
+        .child(subheading(t, group.title))
+        .when(group.intro !== "", (el) =>
+          el.child(div().text_size(SMALL).text_color(t.muted).child(group.intro)),
+        )
+        .children(rows(group.settings)),
+    );
+  }
+
+  /** The page of a section without tables: what it is for, and its settings. */
+  sectionPage(t, key, editor, state, section) {
+    if (section === undefined) {
+      return div().text_color(t.dim).child("This engine doesn't have these settings.");
+    }
+    return v_flex()
+      .gap(ROW_GAP)
+      .child(heading(t, section.title))
+      .child(this.guide(t, editor, section))
       .child(
         this.pageHeader(
           t,
           editor,
           state,
-          fields.map((f) => f.path),
+          section.settings.map((info) => info.setting),
+        ),
+      )
+      .children(this.sectionRows(t, key, editor, state, section));
+  }
+
+  /** The settings the search finds, of the shown project or of `config.toml`, by section. */
+  searchPage(t) {
+    const key = editorKey(this.page);
+    const editor = this.editors[key];
+    if (editor === undefined) return this.placeholder(t, this.page);
+    const state = this.fileState(key);
+    const query = this.query.trim();
+    const all = findSettings(this.schemaSettings(), editor, query, {
+      ...this.settings.data,
+      settings: this.globalSettings(),
+    });
+    const found = all.slice(0, SEARCH_ROWS);
+    const sections = [...new Map(found.map((f) => [f.section.id, f.section])).values()];
+    return v_flex()
+      .id("settings-found")
+      .gap(ROW_GAP)
+      .child(
+        h_flex()
+          .gap(8)
+          .items_center()
+          .child(heading(t, `“${query}”`))
+          .child(div().flex_1())
+          .child(
+            button(t, "clear-search", "Clear search", (_e, cx) => {
+              this.clearSearch();
+              cx.notify();
+            }),
+          ),
+      )
+      .when(all.length === 0, (el) =>
+        el.child(div().text_color(t.dim).child(`No setting matches “${query}”.`)),
+      )
+      .child(
+        this.pageHeader(
+          t,
+          editor,
+          state,
+          found.map((f) => f.field.path),
         ),
       )
       .children(
-        sections(fields).map(([title, list]) =>
+        sections.map((section) =>
           v_flex()
-            .gap(6)
-            .child(subheading(t, title))
+            .gap(ROW_GAP)
+            .child(
+              div()
+                .id(`found-${section.id}`)
+                .text_color(t.muted)
+                .font_semibold()
+                .when(this.page.kind !== "project", (el) =>
+                  el
+                    .cursor_pointer()
+                    .hover((s) => s.text_color(t.foreground))
+                    .tooltip("Open the page")
+                    .on_click((_e, cx) =>
+                      this.open(/** @type {Page} */ ({ kind: section.id }), cx),
+                    ),
+                )
+                .child(section.title),
+            )
             .children(
-              list.map((field) =>
-                this.fieldRow(t, key, editor, state, field, builtinBelow(field.path, field.info)),
-              ),
+              found
+                .filter((f) => f.section.id === section.id)
+                .map(({ of, field, empty }) =>
+                  empty
+                    ? this.emptyRow(t, field)
+                    : v_flex()
+                        .when(of !== null, (el) =>
+                          el.child(
+                            div()
+                              .text_size(SMALL)
+                              .text_color(t.dim)
+                              .child(of ?? ""),
+                          ),
+                        )
+                        .child(this.row(t, key, editor, state, field)),
+                ),
             ),
         ),
+      )
+      .when(all.length > found.length, (el) =>
+        el.child(
+          div()
+            .text_color(t.dim)
+            .child(`${all.length - found.length} more: search for something longer.`),
+        ),
+      );
+  }
+
+  /** A setting nothing has yet (an account's, without accounts): its name and explanation. */
+  emptyRow(t, field) {
+    return h_flex()
+      .gap(10)
+      .items_start()
+      .child(fieldLabel(t, field))
+      .child(
+        div()
+          .flex_1()
+          .min_w(0)
+          .text_color(t.muted)
+          .child(field.info.help ?? ""),
       );
   }
 
@@ -1281,7 +1466,8 @@ export default class SettingsViewMod extends View {
     const names = nodeNames(editor);
     const declared = getPath(editor.draft, "nodes") !== undefined;
     const live = /** @type {any[]} */ (this.nodes.data?.nodes ?? []);
-    const shown = names.map((n) => `nodes.${n}`);
+    const section = this.section("global", "nodes");
+    const shown = ["default_node", ...names.map((n) => `nodes.${n}`)];
     return v_flex()
       .gap(12)
       .child(
@@ -1304,6 +1490,7 @@ export default class SettingsViewMod extends View {
           )
           .child(button(t, "add-node", "Add node", (_e, cx) => this.startAdding("node", cx))),
       )
+      .child(this.guide(t, editor, section))
       .when(this.adding === "node", (el) => el.child(this.addBar(t, "Add node", "node")))
       .when(!declared, (el) =>
         el.child(
@@ -1316,12 +1503,12 @@ export default class SettingsViewMod extends View {
         ),
       )
       .child(this.pageHeader(t, editor, state, shown))
+      .children(this.sectionRows(t, key, editor, state, section))
       .children(
         names.map((name) => {
           const node = live.find((n) => n.node === name);
           const status = nodeStatus(node);
           const fields = namedFields(schema, "global", "nodes", name);
-          const effective = getPath(editor.base.effective, `nodes.${name}`);
           return card(t, `node-${name}`)
             .child(
               h_flex()
@@ -1359,16 +1546,7 @@ export default class SettingsViewMod extends View {
                 .filter((p) => p.field === `nodes.${name}`)
                 .map((p) => problemLine(t, p.message)),
             )
-            .children(
-              fields.map((field) =>
-                this.fieldRow(t, key, editor, state, field, {
-                  value:
-                    getPath(effective, field.path.split(".").slice(2).join(".")) ??
-                    field.info.default,
-                  source: "builtin",
-                }),
-              ),
-            );
+            .children(fields.map((field) => this.row(t, key, editor, state, field)));
         }),
       );
   }
@@ -1382,12 +1560,13 @@ export default class SettingsViewMod extends View {
         h_flex()
           .gap(8)
           .items_center()
-          .child(heading(t, "Agent profiles"))
+          .child(heading(t, "Agents"))
           .child(div().flex_1())
           .child(
             button(t, "add-profile", "Add profile", (_e, cx) => this.startAdding("profile", cx)),
           ),
       )
+      .child(this.guide(t, editor, this.section("global", "profiles")))
       .when(this.adding === "profile", (el) => el.child(this.addBar(t, "Add profile", "profile")))
       .child(
         this.pageHeader(
@@ -1409,8 +1588,7 @@ export default class SettingsViewMod extends View {
     const rows = accountRows(this.accounts.data, new Date());
     const order = schema.find((info) => info.setting === "pool.order");
     const tiers = tierFields(schema, editor);
-    const own = (/** @type {Field} */ field) =>
-      this.fieldRow(t, key, editor, state, field, builtinBelow(field.path, field.info));
+    const own = (/** @type {Field} */ field) => this.row(t, key, editor, state, field);
     const exact = (/** @type {string} */ path) =>
       problemsFor(state.problems, path)
         .filter((p) => p.field === path)
@@ -1427,17 +1605,8 @@ export default class SettingsViewMod extends View {
             button(t, "add-account", "Add account", (_e, cx) => this.startAdding("account", cx)),
           ),
       )
+      .child(this.guide(t, editor, this.section("global", "accounts")))
       .when(this.adding === "account", (el) => el.child(this.addBar(t, "Add account", "account")))
-      .when(names.length === 0, (el) =>
-        el.child(
-          div()
-            .text_size(SMALL)
-            .text_color(t.dim)
-            .child(
-              "No account pool: runs use their profiles as they are. Add an account to start one.",
-            ),
-        ),
-      )
       .children(
         [this.accounts.error?.message, this.accounts.data?.problem]
           .filter((text) => typeof text === "string")
@@ -1553,14 +1722,7 @@ export default class SettingsViewMod extends View {
           .child(div().flex_1())
           .child(button(t, "add-set", "Add set", (_e, cx) => this.startAdding("set", cx))),
       )
-      .child(
-        div()
-          .text_size(SMALL)
-          .text_color(t.muted)
-          .child(
-            "What a ticket can ask for beyond its run's sandbox. A set needs your sign-off for each run, unless the ticket's project pre-approves it in its own settings; every implementation run gets the set named default.",
-          ),
-      )
+      .child(this.guide(t, editor, this.section("global", "permissions")))
       .when(this.adding === "set", (el) => el.child(this.addBar(t, "Add set", "set")))
       .child(
         this.pageHeader(
@@ -1569,9 +1731,6 @@ export default class SettingsViewMod extends View {
           state,
           names.map((n) => `permissions.${n}`),
         ),
-      )
-      .when(names.length === 0, (el) =>
-        el.child(div().text_color(t.dim).child("No permission sets in config.toml")),
       )
       .children(names.map((name) => this.setCard(t, key, editor, state, name)));
   }
@@ -1612,7 +1771,7 @@ export default class SettingsViewMod extends View {
       )
       .children(
         namedFields(this.schemaSettings(), "global", "permissions", name).map((field) =>
-          this.fieldRow(t, key, editor, state, field, builtinBelow(field.path, field.info)),
+          this.row(t, key, editor, state, field),
         ),
       );
   }
@@ -1626,43 +1785,74 @@ export default class SettingsViewMod extends View {
   projectPage(t, key, editor, state, page) {
     const schema = this.schemaSettings();
     const global = this.globalSettings();
-    const fields = plainFields(schema, "project");
     const nodes = cloneNodes(editor, this.settings.data?.effective);
     const profiles = profileNames(editor, global);
     const shown = [
-      ...fields.map((f) => f.path),
+      ...plainFields(schema).map((f) => f.path),
       ...nodes.map((n) => `nodes.${n}`),
       ...profiles.map((n) => `agents.${n}`),
     ];
-    const below = (field) => projectBelow(field.path, field.info, global);
-    const row = (field) => this.fieldRow(t, key, editor, state, field, below(field));
-    const isSync = (field) => field.path.startsWith("sync.");
-    const syncRows = fields.filter((f) => isSync(f) && f.path !== LINKED_REPO).map(row);
-    const sync = [subheading(t, "Issue sync"), this.syncPanel.render(t, page.slug, syncRows)];
+    /** What a section has besides its plain settings. @param {SettingSection} section */
+    const more = (section) => {
+      if (section.id === "profiles") {
+        return profiles.map((name) =>
+          this.profileCard(t, key, editor, state, schema, name, global),
+        );
+      }
+      if (section.id !== "nodes") return [];
+      return nodes
+        .flatMap((name) => namedFields(schema, "project", "nodes", name))
+        .map((field) => this.row(t, key, editor, state, field));
+    };
+    /** @param {SettingSection} section */
+    const draw = (section) => {
+      if (section.id === "advanced") return this.advancedPart(t, key, editor, state, section);
+      const rows = this.sectionRows(t, key, editor, state, section);
+      return v_flex()
+        .gap(ROW_GAP)
+        .child(subheading(t, section.title))
+        .child(this.guide(t, editor, section))
+        .children(
+          section.id === "sync"
+            ? [this.syncPanel.render(t, page.slug, rows)]
+            : [...rows, ...more(section)],
+        );
+    };
+    const sections = settingSections(schema, "project");
     // Opened on its issue sync (§3.1), the page starts with it.
-    const syncFirst = page.section === "sync";
+    if (page.section === "sync") sections.sort((a, b) => order(a) - order(b));
     return v_flex()
-      .gap(12)
+      .gap(18)
       .child(heading(t, `Project · ${editor.base.settings?.name ?? key.slice("project:".length)}`))
       .child(this.pageHeader(t, editor, state, shown))
-      .children(syncFirst ? sync : [])
-      .children(
-        sections(fields.filter((field) => !isSync(field))).map(([title, list]) =>
-          v_flex().gap(6).child(subheading(t, title)).children(list.map(row)),
-        ),
+      .children(sections.map(draw));
+  }
+
+  /** A project's **Advanced** part, closed until opened or while a setting in it has a problem. */
+  advancedPart(t, key, editor, state, section) {
+    const open =
+      this.advanced ||
+      checking() ||
+      section.settings.some((info) => problemsFor(state.problems, info.setting).length > 0);
+    return v_flex()
+      .gap(ROW_GAP)
+      .child(
+        div()
+          .id("advanced")
+          .pt(6)
+          .font_semibold()
+          .cursor_pointer()
+          .hover((s) => s.text_color(t.accent))
+          .on_click((_e, cx) => {
+            this.advanced = !open;
+            cx.notify();
+          })
+          .child(`${open ? "▾" : "▸"} ${section.title}`),
       )
-      .children(syncFirst ? [] : sync)
-      .child(subheading(t, "Clones (per node)"))
       .children(
-        nodes.flatMap((name) =>
-          namedFields(schema, "project", "nodes", name).map((field) =>
-            this.fieldRow(t, key, editor, state, field, { value: null, source: "builtin" }),
-          ),
-        ),
-      )
-      .child(subheading(t, "Agent profiles"))
-      .children(
-        profiles.map((name) => this.profileCard(t, key, editor, state, schema, name, global)),
+        open
+          ? [this.guide(t, editor, section), ...this.sectionRows(t, key, editor, state, section)]
+          : [],
       );
   }
 
@@ -1676,7 +1866,6 @@ export default class SettingsViewMod extends View {
     const builtin =
       current.source === "builtin" || (!isProject && current.own && isBuiltinName(name));
     const fields = namedFields(schema, editor.file, "agents", name);
-    const readOnly = isProject && !current.own;
     return card(t, `profile-${name}`)
       .child(
         h_flex()
@@ -1709,23 +1898,12 @@ export default class SettingsViewMod extends View {
           .filter((p) => p.field === `agents.${name}`)
           .map((p) => problemLine(t, p.message)),
       )
-      .children(
-        fields.map((field) => {
-          const fieldName = field.path.split(".").slice(2).join(".");
-          const below = current.own
-            ? { value: field.info.default, source: /** @type {const} */ ("builtin") }
-            : {
-                value: getPath(current.profile, fieldName) ?? field.info.default,
-                source: current.source,
-              };
-          return this.fieldRow(t, key, editor, state, field, below, { readOnly });
-        }),
-      );
+      .children(fields.map((field) => this.row(t, key, editor, state, field)));
   }
 
   /**
-   * One setting: its name, its value (a control by type), where the value
-   * comes from, and the engine's problems with it.
+   * One setting: its plain name and key, what it does, its value (a control
+   * by type), where the value comes from, and the engine's problems with it.
    *
    * @param {Field} field
    * @param {{ value: unknown; source: import("./settings.js").Source }} below
@@ -1735,31 +1913,24 @@ export default class SettingsViewMod extends View {
     const { path, info } = field;
     const current = fieldValue(editor, path, below);
     const problems = problemsFor(state.problems, path);
-    const label = labelOf(path);
     const editable = info.editable && options.readOnly !== true;
     return h_flex()
       .gap(10)
       .items_start()
-      .child(
-        v_flex()
-          .w(LABEL_W)
-          .flex_none()
-          .child(
-            div()
-              .child(label)
-              .tooltip(
-                `${path}: takes effect ${TAKES_EFFECT_TEXT[info.takes_effect] ?? info.takes_effect}`,
-              ),
-          )
-          .when(info.elevated, (el) =>
-            el.child(div().text_size(SMALL).text_color(t.blocked).child("needs confirmation")),
-          ),
-      )
+      .child(fieldLabel(t, field))
       .child(
         v_flex()
           .flex_1()
           .min_w(0)
           .gap(4)
+          .when(info.help !== undefined, (el) =>
+            el.child(
+              div()
+                .text_size(SMALL)
+                .text_color(t.muted)
+                .child(info.help ?? ""),
+            ),
+          )
           .child(
             h_flex()
               .gap(6)
@@ -2060,31 +2231,27 @@ function isBuiltinName(name) {
   return ["implementer", "reviewer", "planner", "chat"].includes(name);
 }
 
-/** A field's label: its path without the node's, profile's, account's or permission set's part. */
-function labelOf(/** @type {string} */ path) {
-  const parts = path.split(".");
-  if (parts[0] === "tiers") return parts.slice(2).join(" ");
-  const named =
-    parts.length > 2 && ["agents", "nodes", "accounts", "permissions"].includes(parts[0] ?? "");
-  return named ? parts.slice(2).join(".") : path;
+/** A setting's plain name, its key for people who edit the file, and whether it asks first. */
+function fieldLabel(t, /** @type {Field} */ { path, info }) {
+  return v_flex()
+    .w(LABEL_W)
+    .flex_none()
+    .child(
+      div()
+        .id(`name-${path}`)
+        .child(settingName(info, path))
+        .tooltip(
+          `${path}: takes effect ${TAKES_EFFECT_TEXT[info.takes_effect] ?? info.takes_effect}`,
+        ),
+    )
+    .child(div().text_size(SMALL).text_color(t.dim).child(settingKey(path)))
+    .when(info.elevated, (el) =>
+      el.child(div().text_size(SMALL).text_color(t.blocked).child("needs confirmation")),
+    );
 }
 
-/**
- * The plain fields in sections: the file's own settings, then each table.
- *
- * @param {Field[]} fields
- * @returns {[string, Field[]][]}
- */
-function sections(fields) {
-  /** @type {Map<string, Field[]>} */
-  const groups = new Map();
-  for (const field of fields) {
-    const parts = field.path.split(".");
-    const title = parts.length === 1 ? "General" : `[${parts.slice(0, -1).join(".")}]`;
-    groups.set(title, [...(groups.get(title) ?? []), field]);
-  }
-  return [...groups];
-}
+/** Issue sync before the other sections of a project. @param {SettingSection} section */
+const order = (section) => (section.id === "sync" ? 0 : 1);
 
 /** The problems `/v1/health` lists, one line each. */
 function healthProblems(health) {

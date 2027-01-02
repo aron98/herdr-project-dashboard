@@ -12,7 +12,7 @@
  * account (`accounts.<name>`) and a tier's entry for a provider
  * (`tiers.<tier>.<provider>`, §7.11) are units too, so one is added and
  * removed as one; a write merges them, so their patch names each part removed.
- * `[pool]` is one too, so it goes with the last setting in it.
+ * `[pool]` and `[github]` are one each too, so they go with the last setting in them.
  *
  * It imports nothing at run time, so the web board's bundle takes it
  * without the schemas (`@herdr-board/core/settings-editor`).
@@ -47,16 +47,19 @@ export function editUnit(file: SettingsFile, path: string): string {
   if (file === "global" && parts[0] === "accounts" && parts.length >= 2) {
     return parts.slice(0, 2).join(".");
   }
-  if (file === "global" && parts[0] === "pool") return "pool";
+  if (file === "global" && WHOLE.includes(parts[0] as string)) return parts[0] as string;
   if (file === "global" && parts[0] === "tiers" && parts.length >= 3) {
     return parts.slice(0, 3).join(".");
   }
   return path;
 }
 
+/** The tables of `config.toml` that are one unit each. */
+const WHOLE = ["pool", "github"];
+
 /** Whether a write merges a unit's table rather than replacing it (§13.3). */
 function isMerged(unit: string): boolean {
-  return unit === "pool" || unit.startsWith("accounts.") || unit.startsWith("tiers.");
+  return WHOLE.includes(unit) || unit.startsWith("accounts.") || unit.startsWith("tiers.");
 }
 
 /** The merge patch (RFC 7396) that turns `from` into `to`: `null` for each part removed. */
@@ -146,8 +149,8 @@ export function setEdit(
     next = withValueAt(from ?? {}, part, wanted);
   }
   // A tier's entry with nothing left in it is no entry: its model is required.
-  // `[pool]` with nothing left in it goes too.
-  const goesEmpty = unit === "pool" || unit.startsWith("tiers.");
+  // `[pool]` or `[github]` with nothing left in it goes too.
+  const goesEmpty = WHOLE.includes(unit) || unit.startsWith("tiers.");
   if (goesEmpty && isTable(next) && Object.keys(next).length === 0) next = undefined;
   const result = { ...edits };
   if (sameSetting(base, next) || (inherited && sameSetting(start, next))) delete result[unit];

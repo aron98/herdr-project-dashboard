@@ -13,6 +13,7 @@ import type {
   SettingsFile,
 } from "@herdr-board/core";
 import { approvedConfirmation, setConfirmation } from "@herdr-board/core/run-actions";
+import { inSettingsFile } from "@herdr-board/core/settings-layout";
 import { ApiFailure } from "./api.ts";
 
 /** What `GET /v1/settings` and `GET /v1/projects/:slug` answer (§13.3). */
@@ -35,69 +36,18 @@ export interface SettingsWriteAnswer extends SettingsAnswer {
   diff?: string;
 }
 
-/** A section of a settings form and its settings. */
-export interface FieldGroup {
-  id: string;
-  title: string;
-  fields: SettingInfo[];
-}
-
-const GLOBAL_TITLES: Record<string, string> = {
-  "": "Engine",
-  chat: "Project chat",
-  review: "Review",
-  inbox: "Inbox weights",
-};
-
-const PROJECT_TITLES: Record<string, string> = {
-  "": "Project",
-  review: "Review",
-  integrate: "Integrate",
-  cleanup: "Cleanup",
-  placement: "Placement",
-  sync: "Issue sync",
-  permissions: "Permissions",
-};
-
-/** Whether a schema entry is a setting of `file`. */
-function inFile(info: SettingInfo, file: SettingsFile): boolean {
-  return info.file === file || info.file === "both";
-}
-
-/**
- * The plain settings of a file, by section: everything but the profiles,
- * the nodes and the account pool, which have sections of their own. Sections keep the schema's
- * order.
- */
-export function fieldGroups(schema: readonly SettingInfo[], file: SettingsFile): FieldGroup[] {
-  const titles = file === "global" ? GLOBAL_TITLES : PROJECT_TITLES;
-  const groups = new Map<string, FieldGroup>();
-  for (const info of schema) {
-    if (!inFile(info, file) || info.setting.includes("<name>")) continue;
-    // The pool's order stands with the accounts (§3.1, Accounts).
-    if (info.setting.startsWith("pool.")) continue;
-    const dot = info.setting.indexOf(".");
-    const id = dot === -1 ? "" : info.setting.slice(0, dot);
-    let group = groups.get(id);
-    if (!group) {
-      group = { id: id || "main", title: titles[id] ?? `[${id}]`, fields: [] };
-      groups.set(id, group);
-    }
-    group.fields.push(info);
-  }
-  return [...groups.values()];
-}
-
 /** The settings of each profile (`agents.<name>.…`) a file can set. */
 export function profileFields(schema: readonly SettingInfo[], file: SettingsFile): SettingInfo[] {
   return schema.filter(
-    (info) => inFile(info, file) && /^agents\.<name>\.[^.]+$/.test(info.setting),
+    (info) => inSettingsFile(info, file) && /^agents\.<name>\.[^.]+$/.test(info.setting),
   );
 }
 
 /** The settings of each node (`nodes.<name>.…`) a file can set. */
 export function nodeFields(schema: readonly SettingInfo[], file: SettingsFile): SettingInfo[] {
-  return schema.filter((info) => inFile(info, file) && /^nodes\.<name>\.[^.]+$/.test(info.setting));
+  return schema.filter(
+    (info) => inSettingsFile(info, file) && /^nodes\.<name>\.[^.]+$/.test(info.setting),
+  );
 }
 
 /** The settings of each account (`accounts.<name>.…`, §7.11). */
@@ -118,11 +68,6 @@ export function permissionFields(schema: readonly SettingInfo[]): SettingInfo[] 
 /** A schema entry's path for one node, profile, account, provider or permission set. */
 export function pathFor(info: SettingInfo, name: string): string {
   return info.setting.replace("<name>", name);
-}
-
-/** The last part of a dotted path, as the form labels a setting. */
-export function fieldLabel(path: string): string {
-  return path.slice(path.lastIndexOf(".") + 1);
 }
 
 /** Where a value comes from, in words (§12.5). */

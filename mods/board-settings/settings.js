@@ -14,24 +14,22 @@
  */
 
 import { poolOrderWith, poolOrderWithout } from "./lib/account-views.js";
-import { BUILTIN_AGENT_PROFILES, BUILTIN_PROFILES, TIERS } from "./lib/contract.js";
+import { BUILTIN_AGENT_PROFILES, BUILTIN_PROFILES, SETTINGS, TIERS } from "./lib/contract.js";
 import { approvedConfirmation, setConfirmation } from "./lib/run-actions.js";
+import { settingMatches, settingSections } from "./lib/settings-layout.js";
 
 export { ACCOUNTS_PATH, accountRows, clearAccountPath } from "./lib/account-views.js";
+export {
+  sectionState,
+  settingKey,
+  settingName,
+  settingSections,
+} from "./lib/settings-layout.js";
 
 /**
  * One entry of `GET /v1/settings/schema` (§13.3).
  *
- * @typedef {object} SettingInfo
- * @property {string} setting Its dotted path, `<name>` for a node, profile or permission set.
- * @property {"global" | "project" | "both"} file
- * @property {string} type
- * @property {readonly string[]} [values]
- * @property {unknown} default
- * @property {string} takes_effect
- * @property {boolean} editable
- * @property {string} [why_not]
- * @property {boolean} elevated
+ * @typedef {import("./lib/settings-layout.js").SettingInfo} SettingInfo
  */
 
 /** The mod's folder name, as the palette and the board's toolbar open it. */
@@ -49,18 +47,28 @@ export const projectPath = (slug) => `/v1/projects/${encodeURIComponent(slug)}`;
 
 // ── Pages ─────────────────────────────────────────────────────────────────────
 
+/** @typedef {import("./lib/settings-layout.js").SettingSection} SettingSection */
+/** @typedef {import("./lib/settings-layout.js").SectionId} SectionId */
+/** @typedef {"profiles" | "accounts" | "nodes" | "review" | "limits" | "github" | "permissions" | "chat" | "advanced"} GlobalSection */
+
 /**
- * @typedef {{ kind: "engine" } | { kind: "nodes" } | { kind: "profiles" } | { kind: "accounts" } | { kind: "permissions" } | { kind: "new-project" } | { kind: "project"; slug: string; section?: "sync" }} Page
+ * @typedef {{ kind: "engine" } | { kind: GlobalSection } | { kind: "new-project" } | { kind: "project"; slug: string; section?: "sync" }} Page
  */
 
-/** The pages in the side list before the projects. */
-export const GLOBAL_PAGES = /** @type {const} */ ([
+/**
+ * The pages in the side list before the projects: the engine's status, then
+ * a page for each section of `config.toml`'s settings, in their order
+ * (§3.1), **Advanced** last.
+ *
+ * @type {readonly { kind: "engine" | GlobalSection; title: string }[]}
+ */
+export const GLOBAL_PAGES = [
   { kind: "engine", title: "Engine" },
-  { kind: "nodes", title: "Nodes" },
-  { kind: "profiles", title: "Agent profiles" },
-  { kind: "accounts", title: "Accounts" },
-  { kind: "permissions", title: "Permissions" },
-]);
+  ...settingSections(/** @type {any} */ (SETTINGS), "global").map(({ id, title }) => ({
+    kind: /** @type {GlobalSection} */ (id),
+    title,
+  })),
+];
 
 /**
  * The page the props open: `{ project }` opens that project's settings (the
@@ -81,16 +89,8 @@ export function pageFromProps(p) {
       : { kind: "project", slug };
   }
   const page = props?.page;
-  if (
-    page === "nodes" ||
-    page === "profiles" ||
-    page === "accounts" ||
-    page === "permissions" ||
-    page === "new-project"
-  ) {
-    return { kind: page };
-  }
-  return { kind: "engine" };
+  if (page === "new-project") return { kind: page };
+  return { kind: GLOBAL_PAGES.find((p) => p.kind === page)?.kind ?? "engine" };
 }
 
 /** @param {Page} page */
@@ -584,6 +584,31 @@ export function projectBelow(path, info, global) {
   return { value: info?.default ?? null, source: "builtin" };
 }
 
+/**
+ * What applies to a field when the file doesn't set it, and whether the
+ * field can be edited as it is: a profile a project doesn't override can't.
+ *
+ * @param {SettingsEditor} editor
+ * @param {Field} field
+ * @param {Record<string, unknown> | undefined} [global] For a project: the global settings.
+ * @returns {{ value: unknown; source: Source; readOnly?: boolean }}
+ */
+export function belowOf(editor, { path, info }, global) {
+  const [table, name, ...rest] = path.split(".");
+  const builtin = /** @type {const} */ ("builtin");
+  if (table === "agents" && name !== undefined) {
+    const { profile, source, own } = profileOf(editor, name, global);
+    if (own) return { value: info.default, source: builtin };
+    const value = getPath(profile, rest.join(".")) ?? info.default;
+    return { value, source, readOnly: editor.file === "project" };
+  }
+  if (table === "nodes") {
+    if (editor.file === "project") return { value: null, source: builtin };
+    return { value: getPath(editor.base.effective, path) ?? info.default, source: builtin };
+  }
+  return editor.file === "project" ? projectBelow(path, info, global) : builtinBelow(path, info);
+}
+
 /** @param {string} name */
 function builtinProfile(name) {
   return Object.hasOwn(BUILTIN_AGENT_PROFILES, name)
@@ -603,22 +628,15 @@ export const SOURCE_TEXT = /** @type {const} */ ({
 /** @typedef {{ path: string; info: SettingInfo }} Field */
 
 /**
- * The schema's settings of a file without a `<name>` in them: the engine's
- * own settings (or a project's), `[review]` and `[inbox.weights]` included.
- * `[pool]` stands on the Accounts page.
+ * The fields of settings without a `<name>` in them: a section's (or a part
+ * of one's) own, without those of its tables.
  *
- * @param {readonly SettingInfo[]} schema
- * @param {"global" | "project"} file
+ * @param {readonly SettingInfo[]} settings
  * @returns {Field[]}
  */
-export function plainFields(schema, file) {
-  return schema
-    .filter(
-      (info) =>
-        (info.file === file || info.file === "both") &&
-        !info.setting.includes("<") &&
-        !info.setting.startsWith("pool."),
-    )
+export function plainFields(settings) {
+  return settings
+    .filter((info) => !info.setting.includes("<") && info.setting !== LINKED_REPO)
     .map((info) => ({ path: info.setting, info }));
 }
 
@@ -960,14 +978,13 @@ export function removeAccount(editor, name) {
 }
 
 /**
- * The model and effort of each tier, for every provider of the accounts (as
- * edited) and those a tier names already.
+ * The providers a tier may name: those of the accounts (as edited) and those
+ * a tier names already.
  *
- * @param {readonly SettingInfo[]} schema
  * @param {SettingsEditor} editor
- * @returns {{ tier: string; fields: Field[] }[]}
+ * @returns {string[]}
  */
-export function tierFields(schema, editor) {
+function tierProviders(editor) {
   /** @type {Set<string>} */
   const providers = new Set();
   for (const name of accountNames(editor)) {
@@ -979,11 +996,23 @@ export function tierFields(schema, editor) {
     if (isTable(entries))
       for (const p of Object.keys(/** @type {object} */ (entries))) providers.add(p);
   }
+  return [...providers].sort();
+}
+
+/**
+ * The model and effort of each tier, for every provider it may name.
+ *
+ * @param {readonly SettingInfo[]} schema
+ * @param {SettingsEditor} editor
+ * @returns {{ tier: string; fields: Field[] }[]}
+ */
+export function tierFields(schema, editor) {
+  const providers = tierProviders(editor);
   return TIERS.map((/** @type {string} */ tier) => ({
     tier,
-    fields: [...providers]
-      .sort()
-      .flatMap((provider) => namedFields(schema, "global", `tiers.${tier}`, provider)),
+    fields: providers.flatMap((provider) =>
+      namedFields(schema, "global", `tiers.${tier}`, provider),
+    ),
   }));
 }
 
@@ -1010,6 +1039,71 @@ export function toggled(list, value) {
 export function chipOn(type, value, chip) {
   if (type === "enum[]") return Array.isArray(value) && value.includes(chip);
   return value === chip;
+}
+
+// ── Search ────────────────────────────────────────────────────────────────────
+
+/** The shortest text that is searched for: one letter is in nearly every setting. */
+export const SEARCH_FROM = 2;
+
+/** How many found settings are drawn: the app stops a view that draws for too long. */
+export const SEARCH_ROWS = 30;
+
+/**
+ * A setting the search found.
+ *
+ * @typedef {object} Found
+ * @property {SettingSection} section
+ * @property {string | null} of The profile, node, account, set or tier it is of.
+ * @property {Field} field
+ * @property {boolean} empty Whether nothing has it yet: an account's setting without accounts.
+ */
+
+/**
+ * The settings of a file whose name, explanation or key has every word of
+ * `query`, in the order of the pages: those of each profile, node, account
+ * and set there is, and of a table without an entry once.
+ *
+ * @param {readonly SettingInfo[]} schema
+ * @param {SettingsEditor} editor
+ * @param {string} query
+ * @param {SettingsView | undefined} [globalView] For a project: the global settings.
+ * @returns {Found[]}
+ */
+export function findSettings(schema, editor, query, globalView) {
+  const words = query.trim();
+  const { file } = editor;
+  const names = (/** @type {string} */ table) => {
+    if (table === "agents") return profileNames(editor, globalView?.settings);
+    if (table === "nodes") {
+      return file === "global" ? nodeNames(editor) : cloneNodes(editor, globalView?.effective);
+    }
+    if (table === "accounts") return accountNames(editor);
+    return table === "permissions" ? setNames(editor) : tierProviders(editor);
+  };
+  const linked = file === "global" || editor.base.settings?.sync !== undefined;
+  return settingSections(schema, file).flatMap((section) =>
+    section.settings
+      .filter((info) => info.setting !== LINKED_REPO)
+      .flatMap(
+        /** @returns {Found[]} */ (info) => {
+          const [table, rest] = info.setting.split(".<name>.");
+          const none = { section, of: null, field: { path: info.setting, info }, empty: true };
+          if (rest === undefined) {
+            // Editing one while the project isn't linked would link it (§12.5).
+            return [{ ...none, empty: section.id === "sync" && !linked }];
+          }
+          const found = names(/** @type {string} */ (table)).map((name) => ({
+            section,
+            of: table?.startsWith("tiers.") ? table.slice("tiers.".length) : name,
+            field: { path: `${table}.${name}.${rest}`, info },
+            empty: false,
+          }));
+          return found.length > 0 ? found : [none];
+        },
+      )
+      .filter(({ field }) => settingMatches(field.info, field.path, words)),
+  );
 }
 
 // ── The engine's answers ──────────────────────────────────────────────────────

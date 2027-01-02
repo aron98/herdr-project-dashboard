@@ -13,6 +13,8 @@
  * the new version when none of its settings changed.
  */
 import { type APIRequestContext, expect, type Locator, type Page, test } from "@playwright/test";
+import { SETTINGS } from "../../core/settings/index.ts";
+import { settingSections } from "../../core/settings/layout.ts";
 import {
   AUTH,
   browserDialogs,
@@ -55,6 +57,11 @@ async function unfold(item: Locator): Promise<void> {
     await item.locator("summary").first().click();
   }
   await expect(details).toHaveAttribute("open", "");
+}
+
+/** Opens the page's **Advanced** part, which is closed until then. */
+function openAdvanced(page: Page): Promise<void> {
+  return unfold(page.getByTestId("section-advanced").locator(".."));
 }
 
 /** Opens the review of the edits. */
@@ -208,6 +215,7 @@ test.describe("project settings", () => {
     await expect(field(page, "slug")).toContainText(slug);
 
     await input(page, "review.max_rounds").fill("5");
+    await openAdvanced(page);
     await input(page, "cleanup.terminals").selectOption("with_worktrees");
     await input(page, "base_branch").fill("trunk");
     await expect(page.getByTestId("save-bar")).toContainText("3 settings changed");
@@ -537,6 +545,7 @@ test.describe("global settings", () => {
     await restoringGlobal(request, ["inbox", "weights", kind], async () => {
       const statuses = writeStatuses(page, "/v1/settings");
       await openSettings(page);
+      await openAdvanced(page);
       await input(page, at).fill("33");
       let sheet = await review(page);
       await expect(sheet).toContainText(`${at}: not set → 33`);
@@ -575,6 +584,7 @@ test.describe("global settings", () => {
     await restoringGlobal(request, ["allow_public_bind"], async () => {
       await openSettings(page);
       await expect(page.getByTestId("restart-notice")).toHaveCount(0);
+      await openAdvanced(page);
       await input(page, "allow_public_bind").selectOption("true");
       const sheet = await review(page);
       await expect(sheet.getByRole("heading", { name: "Confirm" })).toBeVisible();
@@ -640,5 +650,118 @@ test.describe("global settings", () => {
     await expect(notice).toContainText("board engine start");
     // The feed keeps reloading the page while other tests write config.toml.
     await page.unrouteAll({ behavior: "ignoreErrors" });
+  });
+});
+
+function titles(file: "global" | "project"): string[] {
+  return settingSections(SETTINGS, file).map((section) => section.title);
+}
+
+/** The page's sections in order, by their headings, without those inside Accounts and Nodes. */
+async function headings(page: Page): Promise<string[]> {
+  const all = await page.locator(".settings h2").filter({ visible: true }).allTextContents();
+  return all.filter((heading) => !["Account settings", "Node settings"].includes(heading));
+}
+
+test.describe("the guidance (§12.5)", () => {
+  test("the sections stand by need, each with what it is for, and Advanced is closed", async ({
+    page,
+  }) => {
+    await openSettings(page);
+    expect(await headings(page)).toEqual(["Engine", ...titles("global"), "Session"]);
+    for (const { id, intro } of settingSections(SETTINGS, "global")) {
+      await expect(page.getByTestId(`guide-${id}`)).toContainText(intro);
+    }
+    const advanced = page.getByTestId("section-advanced");
+    await expect(advanced).not.toHaveAttribute("open", "");
+    await expect(field(page, "inbox.weights.due")).toBeHidden();
+    await openAdvanced(page);
+    await expect(field(page, "inbox.weights.due")).toBeVisible();
+    // What stays in the file stands together, with why.
+    await expect(page.getByTestId("group-files").locator("h3")).toHaveText("Only in the file");
+    await expect(page.getByTestId("group-files").getByTestId("field-bind")).toBeVisible();
+    await expectNoSidewaysScroll(page);
+  });
+
+  test("a project's settings stand the same way", async ({ page, request }) => {
+    const slug = await createProject(request);
+    await openProjectSettings(page, slug);
+    expect(await headings(page)).toEqual(titles("project"));
+    await expect(field(page, "cleanup.terminals")).toBeHidden();
+    await expect(field(page, "key_prefix")).toBeHidden();
+    await openAdvanced(page);
+    await expect(field(page, "cleanup.terminals")).toBeVisible();
+    await expect(field(page, "key_prefix")).toBeVisible();
+    await expectNoSidewaysScroll(page);
+  });
+
+  test("every setting of both files has a field with its name, key and explanation", async ({
+    page,
+    request,
+  }) => {
+    const slug = await createProject(request);
+    // Entries of the tables that have none yet, added on the page and not saved.
+    const add = async (label: string, button: string, name: string) => {
+      await page.getByLabel(label).fill(name);
+      await page.getByRole("button", { name: button }).click();
+    };
+    const expectFields = async (file: "global" | "project") => {
+      const fields = await page.locator("[data-testid^=field-]").evaluateAll((all) =>
+        all.map((el) => ({
+          path: (el.getAttribute("data-testid") as string).slice("field-".length),
+          text: el.textContent ?? "",
+        })),
+      );
+      const missing = SETTINGS.filter((i) => i.file === file && !i.setting.endsWith("<name>"))
+        // The link form of the Issue sync section sets these: it has words of its own.
+        .filter((i) => !i.setting.startsWith("sync."))
+        .filter((info) => {
+          const path = new RegExp(
+            `^${info.setting.replaceAll(".", "\\.").replace("<name>", "[^.]+")}$`,
+          );
+          const found = fields.filter((f) => path.test(f.path));
+          return (
+            found.length === 0 ||
+            found.some(
+              (f) => !f.text.includes(info.name ?? "-") || !f.text.includes(info.help ?? "-"),
+            )
+          );
+        })
+        .map((i) => i.setting);
+      expect(missing).toEqual([]);
+    };
+    await openSettings(page);
+    await page.getByRole("button", { name: "Add account" }).click();
+    await page.getByLabel(/account.*name|name.*account/i).fill("company");
+    await page.keyboard.press("Enter");
+    await add("New permission set's name", "Add permission set", uniqueName("p"));
+    await expectFields("global");
+    await page.getByRole("button", { name: "Discard" }).click();
+    await page.goto(`/projects/${slug}/settings`);
+    await expect(page.getByTestId("guide-project")).toBeVisible();
+    await expectFields("project");
+  });
+
+  test("the search finds settings by name, explanation and key", async ({ page }) => {
+    await openSettings(page);
+    const search = page.getByRole("searchbox", { name: "Search the settings" });
+    // By its key, in the closed Advanced part too.
+    await search.fill("inbox.weights.due");
+    await expect(field(page, "inbox.weights.due")).toBeVisible();
+    expect(await headings(page)).toEqual(["Advanced"]);
+    await expect(field(page, "max_agents")).toBeHidden();
+    // By its name and its explanation.
+    const info = SETTINGS.find((i) => i.setting === "max_agents");
+    for (const words of [info?.name, info?.help]) {
+      await search.fill(words ?? "");
+      await expect(field(page, "max_agents")).toBeVisible();
+    }
+    await search.fill("zzzz");
+    await expect(page.getByText("No setting matches “zzzz”.")).toBeVisible();
+    await expectNoSidewaysScroll(page);
+    // Without it, the page is as it was: Advanced is closed.
+    await search.fill("");
+    await expect(field(page, "max_agents")).toBeVisible();
+    await expect(field(page, "inbox.weights.due")).toBeHidden();
   });
 });

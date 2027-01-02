@@ -29,8 +29,10 @@ import {
   editorKey,
   editText,
   fieldValue,
+  findSettings,
   followFile,
   formatValue,
+  GLOBAL_PAGES,
   getPath,
   isDirty,
   isLoopbackUrl,
@@ -71,6 +73,7 @@ import {
   setPath,
   setSetting,
   settingLine,
+  settingSections,
   sha256Hex,
   stayInFilesText,
   takeTheirs,
@@ -96,6 +99,7 @@ describe("pages", () => {
     });
     expect(pageFromProps({ page: "nodes" })).toEqual({ kind: "nodes" });
     expect(pageFromProps({ page: "profiles" })).toEqual({ kind: "profiles" });
+    expect(pageFromProps({ page: "limits" })).toEqual({ kind: "limits" });
     expect(pageFromProps({ page: "nope" })).toEqual({ kind: "engine" });
     expect(pageFromProps(null)).toEqual({ kind: "engine" });
     expect(editorKey({ kind: "nodes" })).toBe("global");
@@ -105,7 +109,11 @@ describe("pages", () => {
   });
 
   test("the fields come from the schema: plain ones, and each node's and profile's", () => {
-    const global = plainFields(schema, "global").map((f) => f.path);
+    const fieldsOf = (file: "global" | "project") =>
+      settingSections(schema, file).flatMap((section) =>
+        plainFields(section.settings).map((f) => f.path),
+      );
+    const global = fieldsOf("global");
     expect(global).toContain("max_agents");
     expect(global).toContain("review.human");
     expect(global).toContain("inbox.weights.human_review");
@@ -113,7 +121,7 @@ describe("pages", () => {
     expect(global).not.toContain("name");
     expect(global.some((p) => p.includes("<"))).toBe(false);
 
-    const project = plainFields(schema, "project").map((f) => f.path);
+    const project = fieldsOf("project");
     expect(project).toContain("name");
     expect(project).toContain("integrate.mode");
     expect(project).toContain("max_agents");
@@ -133,6 +141,53 @@ describe("pages", () => {
     expect(namedFields(schema, "global", "agents", "coder").map((f) => f.path)).toContain(
       "agents.coder.sandbox",
     );
+  });
+
+  test("the side list: the engine, then the sections in the order of need, Advanced last", () => {
+    expect(GLOBAL_PAGES.map((p) => p.title)).toEqual([
+      "Engine",
+      "Agents",
+      "Accounts",
+      "Nodes",
+      "Review",
+      "Limits and times",
+      "GitHub",
+      "Permissions",
+      "Project chat",
+      "Advanced",
+    ]);
+  });
+
+  test("the search finds settings by name, explanation and key, in every table there is", () => {
+    const editor = createEditor(
+      "global",
+      view({
+        nodes: { self: { roles: ["control", "worker"] }, "gpu-box": { roles: ["worker"] } },
+        accounts: { company: { provider: "anthropic", kind: "subscription", harness: "claude" } },
+        pool: { order: ["company"] },
+      }),
+    );
+    const find = (query: string) => findSettings(schema, editor, query);
+    const paths = (query: string) => find(query).map((f) => f.field.path);
+    expect(paths("stop_grace")).toEqual(["stop_grace"]);
+    expect(paths("QUIET agent")).toContain("stop_grace");
+    expect(paths("gpu-box roles")).toEqual(["nodes.gpu-box.roles"]);
+    expect(paths("tiers light effort")).toEqual(["tiers.light.anthropic.effort"]);
+    expect(find("gpu-box roles")[0]).toMatchObject({ of: "gpu-box", empty: false });
+    expect(paths("no such thing")).toEqual([]);
+    // Without a permission set, its settings are found once, to read about.
+    expect(find("git_push")).toMatchObject([
+      { empty: true, field: { path: "permissions.<name>.git_push" } },
+    ]);
+
+    const project = createEditor("project", view({ name: "Dash" }));
+    const inProject = (query: string) =>
+      findSettings(schema, project, query, { ...editor.base, effective: editor.base.settings });
+    expect(inProject("clone gpu-box").map((f) => f.field.path)).toEqual(["nodes.gpu-box.clone"]);
+    // Editing one while the project isn't linked would link it (§12.5).
+    expect(inProject("sync.direction")).toMatchObject([{ empty: true }]);
+    const linked = createEditor("project", view({ sync: { repo: "example/app" } }));
+    expect(findSettings(schema, linked, "sync.direction")).toMatchObject([{ empty: false }]);
   });
 
   test("settings that stay in files say why and where", () => {
@@ -832,6 +887,11 @@ function isPoolSetting({ setting }: SettingInfo): boolean {
   return /^(accounts|pool|tiers)\./.test(setting);
 }
 
+/** Whether a setting is of the GitHub App, whose number and key file go together (§8.6). */
+function isGitHubSetting({ setting }: SettingInfo): boolean {
+  return setting.startsWith("github.");
+}
+
 /** A valid value for a setting that differs from what applies now, for the dry run of each one. */
 function sampleValue(entry: SettingInfo, path: string, editor: SettingsEditor): unknown {
   const now = getPath(editor.draft, path) ?? getPath(editor.base.effective, path) ?? entry.default;
@@ -1135,8 +1195,8 @@ describe("each setting can be edited through the engine", () => {
 
   test("every editable setting of the schema takes an edit (a dry run)", async () => {
     const globalSettings = (await globalView()).settings;
-    // The pool's settings only hold together: they have a test of their own below.
-    const editable = schema.filter((s) => s.editable && !isPoolSetting(s));
+    // The pool's settings only hold together, as the App's do: they have tests of their own below.
+    const editable = schema.filter((s) => s.editable && !isPoolSetting(s) && !isGitHubSetting(s));
     expect(editable.length).toBeGreaterThan(30);
     const checked: string[] = [];
     for (const entry of editable) {
@@ -1180,6 +1240,43 @@ describe("each setting can be edited through the engine", () => {
         : [`${e.file}:${e.setting}`],
     );
     expect(checked).toEqual(expected);
+  });
+
+  test("the GitHub App: its number and key file together; cleared, [github] goes", async () => {
+    const before = await readFile(join(configDir, "config.toml"), "utf8");
+    let editor = createEditor("global", await globalView());
+    editor = editField(editor, "github.app_id", 123456);
+    // Its number alone is refused, naming what is missing.
+    const alone = readRefusal(
+      await client
+        .request("PATCH", SETTINGS_PATH, writeBody(editor, { dryRun: true }))
+        .catch((e: unknown) => e),
+    );
+    expect(alone).toMatchObject({
+      kind: "problems",
+      problems: [{ field: "github.private_key_file" }],
+    });
+    editor = editField(editor, "github.private_key_file", "~/github-app.pem");
+    const added = await save(editor);
+    expect(added.saved.settings.github).toEqual({
+      app_id: 123456,
+      private_key_file: "~/github-app.pem",
+    });
+    editor = followFile(editor, "global", added.saved);
+    for (const [path, value] of [
+      ["github.person_token_file", "~/person-token"],
+      ["github.poll_interval", "2m"],
+    ] as const) {
+      const { preview, saved } = await save(editField(editor, path, value));
+      expect(preview.changes.map((c) => c.setting)).toEqual([path]);
+      editor = createEditor("global", saved);
+    }
+    for (const info of schema.filter(isGitHubSetting)) {
+      editor = editField(editor, info.setting, undefined);
+    }
+    const { saved } = await save(editor);
+    expect(saved.settings.github).toBeUndefined();
+    expect((await readFile(join(configDir, "config.toml"), "utf8")).trim()).toBe(before.trim());
   });
 
   test("the account pool: added as a whole, and then each of its settings takes an edit", async () => {

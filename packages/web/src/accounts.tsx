@@ -13,6 +13,7 @@ import {
   poolOrderWithout,
 } from "@herdr-board/core/account-views";
 import { isSettingsTable, valueAt } from "@herdr-board/core/settings-editor";
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ApiFailure, post } from "./api.ts";
 import { useResource } from "./resource.ts";
@@ -30,12 +31,15 @@ export function AccountsSection({
   now,
   editor,
   fields,
+  children,
   onSessionEnded,
 }: {
   revision: number;
   now: Date;
   editor: SettingsEditor;
   fields: SettingInfo[] | null;
+  /** What the section is for. */
+  children?: ComponentChildren;
   onSessionEnded: () => void;
 }) {
   const { data, error, reload } = useResource<AccountsView>(
@@ -72,6 +76,7 @@ export function AccountsSection({
   return (
     <section id="accounts" ref={section} aria-labelledby="accounts-heading" data-testid="accounts">
       <h2 id="accounts-heading">Accounts</h2>
+      {children}
       {(error || problem) && (
         <p role="alert" class="problem">
           {problem ?? error?.message}
@@ -79,11 +84,6 @@ export function AccountsSection({
       )}
       {data?.problem && <p class="problem">{data.problem}</p>}
       {data === null && !error && <p class="muted">Loading…</p>}
-      {data !== null && data.accounts.length === 0 && (
-        <p class="muted" data-testid="no-pool">
-          No account pool: runs use their profiles as they are. Add an account to start one.
-        </p>
-      )}
       {data !== null && data.accounts.length > 0 && (
         <ol class="accounts" data-testid="account-list">
           {accountRows(data, now).map((row) => (
@@ -139,7 +139,7 @@ function PoolSettings({ editor, fields }: { editor: SettingsEditor; fields: Sett
         />
         {orderInfo && providers.length > 0 && (
           <div class="fields">
-            <Field editor={editor} info={orderInfo} path="pool.order" label="pool.order" />
+            <Field editor={editor} info={orderInfo} path="pool.order" />
           </div>
         )}
       </Section>
@@ -151,15 +151,7 @@ function PoolSettings({ editor, fields }: { editor: SettingsEditor; fields: Sett
               {providers.flatMap((provider) =>
                 tierFields(fields, tier).map((info) => {
                   const path = pathFor(info, provider);
-                  return (
-                    <Field
-                      key={path}
-                      editor={editor}
-                      info={info}
-                      path={path}
-                      label={path.split(".").slice(2).join(" ")}
-                    />
-                  );
+                  return <Field key={path} editor={editor} info={info} path={path} />;
                 }),
               )}
             </div>

@@ -10,6 +10,7 @@
     "./contract": "./contract/index.ts",
     "./run-actions": "./run-actions/index.ts",
     "./settings-editor": "./settings/edit.ts",
+    "./settings-layout": "./settings/layout.ts",
     "./ticket-dialog": "./ticket-dialog/index.ts",
     "./view-actions": "./view-actions/index.ts",
     "./version": "./model/version.ts",
