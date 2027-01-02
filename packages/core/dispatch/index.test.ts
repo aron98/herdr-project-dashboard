@@ -207,6 +207,14 @@ describe("runCapacity (§7.4)", () => {
     ).toBe(true);
   });
 
+  test("a chat run takes no place and needs none", () => {
+    const chats = ["a", "b", "c"].map((id) => run({ id, kind: "chat", ticket: null }));
+    expect(runCapacity("implement", "dash", "self", chats, limits)).toBe(true);
+    const full = ["d", "e", "f"].map((id) => run({ id }));
+    expect(runCapacity("implement", "dash", "self", full, limits)).not.toBe(true);
+    expect(runCapacity("chat", "dash", "self", full, limits)).toBe(true);
+  });
+
   test("finished runs don't count", () => {
     const runs = [
       run({ id: "a", state: "submitted", ended_at: "2026-12-01T11:30:00Z" }),

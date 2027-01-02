@@ -110,6 +110,11 @@ export function chatNoteText(about: ChatNote, detail?: string): string {
 
 // ── Times ─────────────────────────────────────────────────────────────────────
 
+/** `[chat] max_open`, else 2: the most chats open on one node. */
+export function chatMaxOpen(global: Pick<GlobalConfig, "chat"> | undefined): number {
+  return global?.chat?.max_open ?? CONFIG_DEFAULTS.chat.max_open;
+}
+
 /** `[chat] idle_timeout`, else 30 minutes; in ms. */
 export function chatIdleTimeoutMs(global: Pick<GlobalConfig, "chat"> | undefined): number {
   return durationMs(global?.chat?.idle_timeout ?? CONFIG_DEFAULTS.chat.idle_timeout);

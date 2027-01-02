@@ -509,14 +509,14 @@ first, with their titles and whether one is open, and **New chat**.
   smaller; a draft's note has **Open draft** (the draft view), and a note
   about a blocked or silent agent has **Go to agent** (§7.10). A `queued`
   message is marked as waiting. A line under the messages says what the
-  chat does: starting, working, waiting for you, asking in its terminal
-  (Go to agent), waiting for an account until a time, ended (and why) or
-  failed (and its `error`).
+  chat does: starting (and what it waits for, below), working, waiting for
+  you, asking in its terminal (Go to agent), waiting for an account until a
+  time, ended (and why) or failed (and its `error`).
 - The input below: **Send** (or ⌘Enter) sends the message. In an ended
   chat the input is replaced by **Reopen**.
 - **Rename**, **End chat** and **Delete** in the chat's menu; End chat and
   Delete ask first. When the project already has an open chat, New chat
-  offers to go to it or end it; a refusal (`at_capacity`,
+  offers to go to it or end it; a refusal (`at_capacity`, below,
   `accounts_exhausted`, a node that can't take it) is shown with its
   reason.
 - It follows the change feed (`kind: "chat"`, §13.1) and reads only the
@@ -533,6 +533,22 @@ first, with their titles and whether one is open, and **New chat**.
 - **Go to agent** works when the app shows the run's terminal; otherwise it
   says so and names `board nodes connect` and the web board, since a chat
   run has no ticket for `board attach` (§7.10).
+- While a chat starts, the line under the messages says what it waits for:
+  cloning the project, fetching its code or starting the agent, each with
+  the node, or a question of the agent's in its terminal (Go to agent). New
+  chat shows the chat as soon as the engine has it, not only once its agent
+  runs. It goes there once: a person who shows another chat or project
+  meanwhile, also one they come back to, isn't taken away from it.
+- A project without a chat has the input too: Send (or New chat) opens the
+  first one with what is typed as its message.
+- A refusal stands right by the input, and what was typed stays there. When
+  the node has as many open chats as it may (§9.3), the refusal names them
+  with their projects and offers to end one, which then goes on with the
+  new or reopened chat. When that one can't be ended, the reason stands in
+  the same place, whichever project the chat is of. Text typed after Send
+  while the first chat still opens goes along into that chat's input. Text
+  typed in a chat that then ended or failed to start is kept too: the view
+  says so next to Reopen, and it is in the input again after it.
 
 #### Schedules
 
@@ -736,17 +752,20 @@ large screen; the web shows the same graph to look at.
   project part has the switcher (D92).
 - **Chat** works as the board mod's Chat (§3.1), from the board's toolbar:
   the list beside the chat, above it on phones, and the same questions,
-  waits and refusals. The input stays in reach while the messages scroll;
-  ⌘Enter or Ctrl+Enter sends. What is typed for a chat stays when the person
-  looks at another one of the project, and leaving the project's chats with
-  it unsent asks first; text whose Send is out is unsent again only when that
-  Send fails. While another chat is open, New chat and Reopen ask:
+  steps of a start, waits and refusals, which stand by the input. The input
+  stays in reach while the messages scroll; ⌘Enter or Ctrl+Enter sends. What
+  is typed for a chat stays when the person looks at another one of the
+  project, and leaving the project's chats with it unsent asks first; text
+  whose Send is out is unsent again only when that Send fails. While another chat is open, New chat and Reopen ask:
   go to that one, or end it first, which then goes on with the new or
   reopened chat; when that is refused, the message also says that the open
   chat was ended. A question is about the chat it names: when that chat ends,
   is reopened or deleted, or another one is shown, the question is taken
-  back. An answer that comes once the person is at another chat or project
-  neither shows there nor takes them away from it.
+  back (one about a node's open chats, maybe of other projects, only when
+  another chat is shown). An answer that comes once the person is at another
+  chat or project neither shows there nor takes them away from it. New chat
+  names the chat it was pressed in in the address, so Back leads to that one
+  and not to the new chat.
 - **Live:** every page follows the change feed (`/v1/events/ws`) and updates
   in place. When the connection drops, a thin bar says so and the page
   reconnects with backoff. The backoff (here and on the Agent page's
@@ -2825,11 +2844,17 @@ nodes too; a planning run that can't be placed is refused with the reason
 | Implementation runs per project | **3** | `max_agents` in the global config; per project in `project.toml` |
 | Review runs per project | 2 | `max_reviewers` |
 | Runs per node (all projects) | none | `[nodes.<name>] max_agents` |
+| Open chats per node (all projects) | 2 | `[chat] max_open` (§9.3) |
 
-A planning run (§9.1) and a chat run (§9.3) count against `max_agents`. Runs count while they
-are unfinished (`starting`, `working`, `blocked`; a resting chat run is
-`working`, §7.8), except those of a
-removed project (§7.8), which no longer count anywhere. When the project's limit
+A planning run (§9.1) counts against `max_agents`. Runs count while they
+are unfinished (`starting`, `working`, `blocked`), except those of a
+removed project (§7.8), which no longer count anywhere. A chat run (§9.3)
+counts against neither `max_agents`, and is never refused or held back for
+them: a chat has a limit of its own. `running_agents` of `GET /v1/nodes`
+(§13.3) is this count, and the views and `board doctor` show it with the
+limit, apart from the node's chats and from the agents that still rest in
+the terminal of an ended run: "3 of 3 running, 1 chat, 4 finished and still
+open". When the project's limit
 is reached, nothing of the project starts. When only the chosen node is
 full, that ticket waits and the next ready ticket, on another node, may
 start (D52). The person's restart of a run (§7.8) starts a run too, and is
@@ -3047,8 +3072,9 @@ Profiles can point to their own template (§12.3).
   | `idle` / `done` | `working` (the chat's `agent` is `resting`) | |
   | terminal exited, or killed by the engine when the chat ends | `failed`, or `stopped` with `ended` | |
 
-  A resting chat run stays `working`, so it stays unfinished (§7.4): it
-  counts against the limits, keeps its token and keeps its chat open. The
+  A resting chat run stays `working`, so it stays unfinished: it keeps its
+  token and keeps its chat open, which counts against `[chat] max_open`
+  (§9.3). The
   chat itself records what the agent is doing, `agent: working | resting |
   blocked`, from the same events, for the views and for delivering
   messages. A draft a chat submits (`board draft submit`) is no
@@ -5259,12 +5285,23 @@ and the views offer to go on in that one or end it. One person (D21) talks to
 one project's chat at a time, and an open chat holds an agent. A project
 keeps any number of ended chats.
 
-**Capacity.** A chat run counts against the project's `max_agents` and its
-node's `max_agents` while it is unfinished (§7.4), as a planning run does:
-it is an agent on the node, using an account. When the project or the node
-is full, opening (or reopening) a chat is refused (409 `at_capacity`)
-instead of waiting, and the run starts in the dispatcher's turn, as a
-planning run does. An idle chat gives its place back when it ends.
+**Capacity.** A chat needs no free place: its run doesn't count against the
+`max_agents` of its project or node (§7.4) and isn't refused for them, so
+the person can ask what is going on while the board is busy. Chats have a
+limit of their own instead, `[chat] max_open` (default 2, §12.1): the most
+chats open on one node, of all projects, those whose hand-off waits
+included. When the chat's node has that many, opening (or reopening) one is
+refused (409 `at_capacity`) instead of waiting. The message names the open
+chats with their projects, `details` has them in `chats` (`{ id, title,
+project }`) with the `node`, and the views offer to end one (§3.1). Lowering
+the limit ends no chat, and a chat's hand-off (§7.11) keeps its place. The
+run starts in the dispatcher's turn, as a planning run does.
+
+**Starting.** While a chat starts, the API gives what it waits for as its
+`step`: `clone` (the project's clone is made), `checkout` (the fetch and the
+worktree) or `agent` (until the agent has reported something and has its
+task). A start that stops at a question in the agent's terminal is
+`blocked`, as at any other time.
 
 **Ending.** A chat ends when:
 - the person ends it (**End chat**, `POST /v1/chats/:id/end`, `board chat
@@ -5337,7 +5374,7 @@ off).
   60 characters) until the person renames it (`PATCH /v1/chats/:id`).
 - **Reopened:** an ended chat can be reopened (`POST /v1/chats/:id/reopen`),
   which starts a new chat run for it, held to the rules above (one open chat
-  per project, capacity, accounts). The new run's `.board/chat.md` holds the
+  per project, the node's open chats, accounts). The new run's `.board/chat.md` holds the
   chat's history as data: the latest messages, newest kept, up to 200
   messages and 100 KiB. A harness's own session isn't resumed, since it
   lives with an account and a node that may have changed.
@@ -5631,6 +5668,7 @@ sandbox = "none"
 prompt = "builtin:chat"
 
 [chat]                          # project chat (§9.3)
+max_open = 2                    # the most chats open on one node, apart from max_agents
 idle_timeout = "30m"            # an open chat with no message for this long ends
 keep = "30d"                    # an ended chat is deleted this long after its last message
 
@@ -6304,7 +6342,7 @@ them as the person would (§14).
 | `GET /v1/tickets/:key/runs` | Runs of a ticket |
 | `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8); a restart of a run with an elevated set whose project now runs unsandboxed (a profile that runs its code has `sandbox = "none"`) is a 409 `needs_sandbox`, and one whose ticket asks for another set that needs sign-off a 409 `needs_sign_off`, or for one the config doesn't define a 409 `unknown_permission_set` (§7.12) |
 | `GET /v1/runs/:id/attach` | Human token only: WebSocket with the run's terminal stream (§7.10) |
-| `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
+| `GET /v1/nodes` | Nodes, roles, reachability, agents per node (running, of chats, and finished but still open), and the SSH entries `board nodes connect` needs |
 | `POST /v1/nodes/check` | Human token only: check every node now, readiness included (§4.3) |
 | `POST /v1/forges/check` | Human token only: check the board's GitHub App now, for `board doctor` (§8.6) |
 | `GET /v1/settings` / `PATCH` | Human token only: the global settings of `config.toml` / change them (§12.5) |
@@ -6842,11 +6880,12 @@ up; the request doesn't change what `/v1/health` reports:
   "running_agents_error": null,
   "nodes": [
     { "node": "self", "roles": ["control", "worker"], "runtime": null, "max_agents": null,
-      "reachable": true, "state": "connected", "message": null, "running_agents": 1, "ssh": null,
+      "reachable": true, "state": "connected", "message": null,
+      "running_agents": 1, "chat_agents": 1, "finished_agents": 2, "ssh": null,
       "check_pending": false, "ready": true, "problems": [], "warnings": [], "board_version": "0.10.2" },
     { "node": "gpu-box", "roles": ["worker"], "runtime": "gpu-box", "max_agents": 4,
       "reachable": false, "state": "unreachable", "message": "machine gpu-box is unreachable: …",
-      "running_agents": 0, "ssh": { "host": "gpu-box", "target": "dev@gpu-box", "via": false },
+      "running_agents": 0, "chat_agents": 0, "finished_agents": 0, "ssh": { "host": "gpu-box", "target": "dev@gpu-box", "via": false },
       "check_pending": false, "ready": null, "problems": [], "warnings": [], "board_version": null }
   ]
 }
@@ -6854,9 +6893,12 @@ up; the request doesn't change what `/v1/health` reports:
 
 `state` is herdr-core's (`connected`, `connecting`, `needs_login`,
 `unreachable`), or `unknown` for a machine the control node's herdr-core
-doesn't know; `message` says what to do. `running_agents` counts live
-terminals with a `board.run` label; it is `null` on every node when the
-terminals couldn't be listed, and `running_agents_error` says why. `ssh`
+doesn't know; `message` says what to do. `running_agents` counts the
+node's unfinished runs as `max_agents` does (§7.4), and `chat_agents` its
+unfinished chat runs (§9.3). `finished_agents` counts the live terminals
+with a `board.run` label of no such run, left open for reading; it is `null`
+on every node when the terminals couldn't be listed, and
+`running_agents_error` says why. `ssh`
 is how the control node reaches the worker, for `board nodes connect` (§7.10).
 `check_pending` (on every node) is `true` while a check of that node, after
 a change to its settings (§12.5) or `POST /v1/nodes/check`, hasn't
@@ -6970,7 +7012,8 @@ project's chats, `board chat end <id>` ends one, `board chat rename <id>
 "<title>"` renames one and `board chat delete <id>` deletes one (ending it
 first, §9.3). `board chat reply
 "<text>"` (or `--file`) is the chat agent's answer, with its run token, for
-the chat `BOARD_CHAT` names.
+the chat `BOARD_CHAT` names. A chat refused for the node's open chats
+(§9.3) prints the `board chat end` of each.
 
 **Every action in the views (D102).** Each `board` command that acts on the
 board has a counterpart in both the web board (§3.4) and the mods (§3.1):

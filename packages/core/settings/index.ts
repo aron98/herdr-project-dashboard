@@ -94,6 +94,7 @@ export const SETTINGS: readonly SettingInfo[] = [
   entry("default_node", "both", "node", CONFIG_DEFAULTS.default_node, "now"),
   entry("max_agents", "both", "integer", CONFIG_DEFAULTS.max_agents, "now"),
   entry("max_reviewers", "both", "integer", CONFIG_DEFAULTS.max_reviewers, "now"),
+  entry("chat.max_open", "global", "integer", CONFIG_DEFAULTS.chat.max_open, "now"),
   entry("chat.idle_timeout", "global", "duration", CONFIG_DEFAULTS.chat.idle_timeout, "now"),
   entry("chat.keep", "global", "duration", CONFIG_DEFAULTS.chat.keep, "now"),
   entry("commit_interval", "global", "duration", CONFIG_DEFAULTS.commit_interval, "now"),

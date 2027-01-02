@@ -215,6 +215,16 @@ describe("board chat <project>", () => {
     expect(engine.out.at(-1)).toBe("board: The chat's agent failed.");
   });
 
+  test("a node full of open chats: the refusal says how to end each", async () => {
+    const engine = new StandIn();
+    const chats = [{ id: "c_00000000000b", title: "Plans", project: "other" }];
+    const error = { code: "at_capacity", message: "gpu-box is full", details: { chats } };
+    engine.refuse = Response.json({ error }, { status: 409 });
+    expect(await engine.run(["chat", "dash"], { async *lines() {} })).toBe(1);
+    expect(engine.err.join()).toContain("gpu-box is full");
+    expect(engine.err.join()).toContain("board chat end c_00000000000b   # Plans, in other");
+  });
+
   test("a refused message is said, and the talk goes on", async () => {
     const engine = new StandIn();
     engine.set({});

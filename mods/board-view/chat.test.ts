@@ -122,6 +122,12 @@ async function change(view: View) {
   await cx.settle();
 }
 
+/** The same while a request is under way, which `settle` would wait for. */
+async function changeMeanwhile(view: View) {
+  await view.chat.list.reload();
+  await view.chat.sync(cx);
+}
+
 const text = (view: View) => textOf(draw(view));
 const drawn = (view: View, id: string) => having(draw(view), "id", id).length > 0;
 const press = (view: View, key: string, modifiers = {}) => {
@@ -437,6 +443,105 @@ describe("answers that arrive late", () => {
     expect(text(view)).toContain("What is stuck?");
     expect(drawn(view, `chat-line-${C}`)).toBe(true);
   });
+
+  /**
+   * New chat pressed in the ended B, with A beside it. `listed`: a change that
+   * brings the new chat C; `answer`: the engine's, a refusal when it is one.
+   */
+  async function starting() {
+    engine.chats = [chat(B), chat(A)];
+    const view = await open();
+    let go = () => {};
+    const waits = new Promise<void>((resolve) => (go = resolve));
+    let refused: Error | null = null;
+    engine.onWrite = async () => {
+      await waits;
+      if (refused !== null) throw refused;
+      return { chat: chat(C, { open: true }) };
+    };
+    click(draw(view), "chat-new", cx);
+    return {
+      view,
+      goTo: (id: string) => click(draw(view), `chat-line-${id}`, cx),
+      listed: async () => {
+        engine.chats = [chat(C, { open: true, step: "clone" }), chat(B), chat(A)];
+        await changeMeanwhile(view);
+      },
+      answer: async (error: Error | null = null) => {
+        refused = error;
+        go();
+        await cx.settle();
+      },
+      shown: () => view.chat.place().chat,
+    };
+  }
+
+  test("a chat that starts is gone to once: back at the old one, the person stays there", async () => {
+    const { goTo, listed, answer, shown } = await starting();
+    await listed();
+    expect(shown()).toBe(C);
+    goTo(B);
+    await listed();
+    expect(shown()).toBe(B);
+    await answer();
+    expect(shown()).toBe(B);
+  });
+
+  test("whoever went elsewhere and came back isn't moved, by the list or by the answer", async () => {
+    for (const early of [true, false]) {
+      const { goTo, listed, answer, shown } = await starting();
+      goTo(A);
+      goTo(B);
+      if (early) await listed();
+      expect(shown()).toBe(B);
+      engine.chats = [chat(C, { open: true }), chat(B), chat(A)];
+      await answer();
+      expect(shown()).toBe(B);
+    }
+  });
+
+  test("neither is who went to another project and came back", async () => {
+    const { view, listed, answer, shown } = await starting();
+    view.chat.moveTo("other", cx);
+    view.chat.moveTo("dash", cx, B);
+    await listed();
+    expect(shown()).toBe(B);
+    await answer();
+    expect(shown()).toBe(B);
+  });
+
+  test("nor who did so while the open chat was still being ended for the new one", async () => {
+    engine.chats = [chat(B), chat(A, { open: true })];
+    const view = await open();
+    let go = () => {};
+    const ends = new Promise<void>((resolve) => (go = resolve));
+    engine.onWrite = async (sent) => {
+      if (sent.path.endsWith("/end")) {
+        await ends;
+        return {};
+      }
+      engine.chats = [chat(C, { open: true }), chat(B), chat(A)];
+      return { chat: engine.chats[0] };
+    };
+    click(draw(view), "chat-new", cx);
+    click(draw(view), "chat-confirm", cx);
+    click(draw(view), `chat-line-${B}`, cx);
+    click(draw(view), `chat-line-${A}`, cx);
+    go();
+    await cx.settle();
+    expect(engine.sent).toHaveLength(2);
+    expect(view.chat.place().chat).toBe(A);
+  });
+
+  test("a refused New chat doesn't go to a chat that opens after it", async () => {
+    const { view, listed, answer, shown } = await starting();
+    engine.chats = [chat(C, { open: true }), chat(B), chat(A)];
+    await answer(refusal("chat_open", "open"));
+    expect(shown()).toBe(B);
+    expect(text(view)).toContain("the project has an open chat already");
+    await listed();
+    expect(shown()).toBe(B);
+  });
 });
 
 describe("the person's actions", () => {
@@ -487,6 +592,186 @@ describe("the person's actions", () => {
     click(draw(view), "chat-new", cx);
     await cx.settle();
     expect(text(view)).toContain("Couldn't open a chat: dash has 2 of 2 agents.");
+  });
+
+  test("the first message opens the chat with it; a refusal stands by it and keeps it", async () => {
+    engine.chats = [];
+    const view = await open();
+    expect(() => click(draw(view), "chat-send", cx)).toThrow("nothing to click");
+    typeInto(INPUT, "What is going on?", cx);
+    const chats = [
+      { id: B, title: "Plans", project: "other" },
+      { id: A, title: "Ideas", project: "third" },
+    ];
+    engine.onWrite = (sent) => {
+      if (sent.path.endsWith("/end")) return {};
+      if (engine.sent.length === 1) {
+        throw refusal("at_capacity", "full", { node: "gpu-box", chats });
+      }
+      engine.chats = [chat(C, { open: true })];
+      engine.messages[C] = [message(1, "person", "What is going on?", { queued: true })];
+      return { chat: engine.chats[0] };
+    };
+    click(draw(view), "chat-send", cx);
+    await cx.settle();
+    expect(text(view)).toContain(
+      "Couldn't open a chat: gpu-box has as many open chats as it may: “Plans” in other, “Ideas” in third.",
+    );
+    expect(text(view)).toContain("End “Plans” (other)");
+    expect(textIn(INPUT)).toBe("What is going on?");
+    // Keeping them leaves the reason and the message.
+    press(view, "escape");
+    expect(drawn(view, "chat-confirm")).toBe(false);
+    expect(text(view)).toContain("as many open chats");
+
+    engine.sent = [];
+    click(draw(view), "chat-send", cx);
+    await cx.settle();
+    click(draw(view), "chat-confirm-2", cx);
+    await cx.settle();
+    const first = { method: "POST", path: LIST, body: { message: "What is going on?" } };
+    expect(engine.sent).toEqual([
+      first,
+      { method: "POST", path: `/v1/chats/${A}/end`, body: undefined },
+      first,
+    ]);
+    expect(view.chat.place().chat).toBe(C);
+    expect(textIn(INPUT)).toBe("");
+  });
+
+  test("a chat that starts is shown at once, with what its start waits for", async () => {
+    engine.chats = [chat(B)];
+    const view = await open();
+    let go = () => {};
+    const waits = new Promise<void>((resolve) => (go = resolve));
+    engine.onWrite = async () => {
+      await waits;
+      return { chat: engine.chats[0] };
+    };
+    click(draw(view), "chat-new", cx);
+    const starts = { open: true, agent: "working" } as const;
+    engine.chats = [chat(C, { ...starts, step: "clone" }), chat(B)];
+    await changeMeanwhile(view);
+    expect(view.chat.place().chat).toBe(C);
+    expect(text(view)).toContain("Cloning the project on self…");
+    typeInto(INPUT, "And then?", cx);
+    engine.chats = [chat(C, { ...starts, step: "agent" }), chat(B)];
+    await changeMeanwhile(view);
+    expect(text(view)).toContain("Starting the agent on self…");
+    engine.chats = [chat(C, { ...starts, agent: "blocked", step: "agent" }), chat(B)];
+    await changeMeanwhile(view);
+    expect(text(view)).toContain("The agent asks something in its terminal.");
+    // The start fails: why, and what was typed is still there.
+    const run = { ...chat(C).runs[0], state: "failed", error: "no such repository" };
+    engine.chats = [chat(C, { runs: [run as ChatView["runs"][number]] }), chat(B)];
+    go();
+    await cx.settle();
+    expect(text(view)).toContain("The agent failed: no such repository.");
+    expect(text(view)).toContain("What you typed isn't lost");
+    engine.chats = [chat(C, { open: true }), chat(B)];
+    await change(view);
+    expect(textIn(INPUT)).toBe("And then?");
+  });
+
+  /** Refuses New chat as the node is full of other projects' chats; an end waits for `answer`. */
+  function fullNode() {
+    let answer = () => {};
+    const waits = new Promise<void>((resolve) => (answer = resolve));
+    const chats = [{ id: B, title: "Plans", project: "other" }];
+    engine.onWrite = async (sent) => {
+      if (!sent.path.endsWith("/end")) {
+        throw refusal("at_capacity", "full", { node: "gpu-box", chats });
+      }
+      await waits;
+      throw refusal("node_unavailable", "gpu-box can't be reached");
+    };
+    return answer;
+  }
+
+  test("another project's chat is ended, and can't be: both are said where that was asked", async () => {
+    for (const [chats, button] of [
+      [[], "chat-send"],
+      [[chat(A)], "chat-new"],
+      [[chat(A)], "chat-reopen"],
+    ] as const) {
+      engine.chats = [...chats];
+      const answer = fullNode();
+      const view = await open();
+      if (chats.length === 0) typeInto(INPUT, "What is going on?", cx);
+      click(draw(view), button, cx);
+      await cx.settle();
+      click(draw(view), "chat-confirm", cx);
+      expect(text(view)).toContain("Ending the chat…");
+      answer();
+      await cx.settle();
+      expect(text(view)).toContain("Couldn't end “Plans”: gpu-box can't be reached.");
+      if (chats.length === 0) expect(textIn(INPUT)).toBe("What is going on?");
+    }
+  });
+
+  /** An empty project whose first chat is being started with "Hi"; `answer` lets the engine answer. */
+  async function startFirst(answers: () => unknown) {
+    engine.chats = [];
+    const view = await open();
+    typeInto(INPUT, "Hi", cx);
+    let answer = () => {};
+    const waits = new Promise<void>((resolve) => (answer = resolve));
+    engine.onWrite = async () => {
+      await waits;
+      return answers();
+    };
+    click(draw(view), "chat-send", cx);
+    typeInto(INPUT, "Hi and then?", cx);
+    return { view, answer };
+  }
+
+  test("what is typed after Send goes along to the new chat, shown before the answer or with it", async () => {
+    for (const early of [true, false]) {
+      const opened = [chat(C, { open: true })];
+      const { view, answer } = await startFirst(() => {
+        engine.chats = opened;
+        return { chat: opened[0] };
+      });
+      let typed = " and then?";
+      if (early) {
+        engine.chats = opened;
+        await changeMeanwhile(view);
+        expect(view.chat.place().chat).toBe(C);
+        expect(textIn(INPUT)).toBe(typed);
+        typed += " Now?";
+        typeInto(INPUT, typed, cx);
+      }
+      answer();
+      await cx.settle();
+      expect(view.chat.place().chat).toBe(C);
+      expect(textIn(INPUT)).toBe(typed);
+      // It is that chat's: Send sends it there.
+      engine.sent = [];
+      engine.onWrite = () => ({});
+      click(draw(view), "chat-send", cx);
+      await cx.settle();
+      expect(engine.sent).toEqual([
+        { method: "POST", path: `/v1/chats/${C}/messages`, body: { text: typed } },
+      ]);
+    }
+  });
+
+  test("a first message refused as another chat opened meanwhile is in that one's field", async () => {
+    for (const early of [true, false]) {
+      const { view, answer } = await startFirst(() => {
+        engine.chats = [chat(C, { open: true })];
+        throw refusal("chat_open", "open");
+      });
+      if (early) {
+        engine.chats = [chat(C, { open: true })];
+        await changeMeanwhile(view);
+      }
+      answer();
+      await cx.settle();
+      expect(text(view)).toContain("the project has an open chat already");
+      expect(view.chat.place().chat).toBe(C);
+      expect(textIn(INPUT)).toBe("Hi and then?");
+    }
   });
 
   test("with an open chat, New chat and Reopen offer to go to it or end it first", async () => {

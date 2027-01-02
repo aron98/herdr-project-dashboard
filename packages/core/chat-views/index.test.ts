@@ -7,6 +7,7 @@ import {
   type ChatMessage,
   type ChatTalk,
   type ChatView,
+  carriedOver,
   chatActions,
   chatAgentRun,
   chatDone,
@@ -16,6 +17,7 @@ import {
   chatStatus,
   deleteQuestion,
   endQuestion,
+  fullQuestion,
   goesTo,
   lastSeq,
   leftToSend,
@@ -29,6 +31,7 @@ import {
   sendRequest,
   shownChat,
   showsOutcome,
+  startedChat,
   startQuestion,
   talkPath,
   titleProblem,
@@ -222,6 +225,15 @@ describe("the status line", () => {
       agent: "r_1",
     });
   });
+  test("says what a start waits for, and a question before that", () => {
+    const starts = (step: ChatView["step"]) => chat({ agent: "working", ...(step && { step }) });
+    expect((["clone", "checkout", "agent"] as const).map((s) => text(starts(s)))).toEqual([
+      "Cloning the project on homelab…",
+      "Fetching the project's code on homelab…",
+      "Starting the agent on homelab…",
+    ]);
+    expect(text(chat({ agent: "blocked", step: "agent" }))).toContain("asks something");
+  });
   test("says until when it waits for an account", () => {
     const until = new Date(2026, 11, 1, 15, 0).toISOString();
     const waiting = chat({ agent: null, handoff_wait: { until } });
@@ -334,6 +346,51 @@ describe("the questions", () => {
     expect(fresh && questionStands(fresh, [open, shown], at)).toBe(true);
   });
 
+  test("a node full of open chats: each is offered to be ended, then the start goes on", () => {
+    const chats = [
+      { id: "c_a", title: "Plans", project: "web" },
+      { id: "c_b", title: "x".repeat(60), project: "api" },
+    ];
+    const start = newChatRequest("dash", "What is going on?");
+    const error = refused("at_capacity", "full", { node: "gpu-box", chats });
+    const question = fullQuestion(start, error, at);
+    expect(question && sent(question)).toEqual([
+      "POST /v1/chats/c_a/end",
+      "POST /v1/projects/dash/chats",
+    ]);
+    expect(question?.act).toBe("End “Plans” (web)");
+    expect(question?.others?.map(sent)).toEqual([
+      ["POST /v1/chats/c_b/end", "POST /v1/projects/dash/chats"],
+    ]);
+    expect(question?.others?.[0]?.requests[1]?.body).toEqual({ message: "What is going on?" });
+    expect(question?.others?.[0]?.act).toBe(`End “${"x".repeat(29)}…” (api)`);
+    // The view doesn't know another project's chats: it stands while the place does.
+    expect(question && questionStands(question, [], at)).toBe(true);
+    expect(question && questionStands(question, [], { ...at, chat: "c_2" })).toBe(false);
+    expect(chatFailed(start, error, NOW).text).toBe(
+      `Couldn't open a chat: gpu-box has as many open chats as it may: “Plans” in web, “${"x".repeat(60)}” in api.`,
+    );
+    for (const other of [refused("at_capacity", "full"), refused("accounts_exhausted", "…")]) {
+      expect(fullQuestion(start, other, at)).toBeNull();
+    }
+  });
+
+  test("what is typed after Send goes to the new chat; the message sent stays until it is answered", () => {
+    const moved = carriedOver("Hi and more", "", "Hi");
+    expect(moved).toEqual({ next: "Hi", chat: " and more" });
+    // Again, with more typed there, and once it is answered: nothing is lost or doubled.
+    expect(carriedOver(moved.next, moved.chat, "Hi")).toEqual(moved);
+    expect(carriedOver("", moved.chat, "")).toEqual({ next: "", chat: " and more" });
+    expect(carriedOver("Typed before", "!", "")).toEqual({ next: "", chat: "Typed before!" });
+  });
+
+  test("the chat New chat starts is the open one that wasn't there", () => {
+    const before = new Set(["c_1"]);
+    expect(startedChat([chat()], before)).toBeNull();
+    expect(startedChat([ended({ id: "c_2" }), chat()], before)).toBeNull();
+    expect(startedChat([chat({ id: "c_2" }), ended()], before)).toBe("c_2");
+  });
+
   test("a chat that had ended already doesn't stop the new one", () => {
     const [end, start] = startQuestion(newChatRequest("dash"), [chat()], at)?.requests ?? [];
     if (!end || !start) throw new Error("no requests");
@@ -359,6 +416,33 @@ describe("what came of an action", () => {
     expect(showsOutcome(open, { project: "other", chat: null })).toBe(false);
   });
 
+  test("a chat of another project that can't be ended says so where that was asked", () => {
+    const chats = [{ id: "c_a", title: "Plans", project: "web" }];
+    for (const [start, place] of [
+      [newChatRequest("dash", "Hi"), { ...at, chat: null }],
+      [reopenRequest(ended()), at],
+    ] as const) {
+      const full = refused("at_capacity", "full", { node: "gpu-box", chats });
+      const [end] = fullQuestion(start, full, place)?.requests ?? [];
+      if (!end) throw new Error("no requests");
+      const failed = chatFailed(end, refused("node_unavailable", "gpu-box is off"), NOW, {
+        asked: place,
+      });
+      expect(failed).toEqual({
+        text: "Couldn't end “Plans”: gpu-box is off.",
+        error: true,
+        ...place,
+      });
+      expect(showsOutcome(failed, place)).toBe(true);
+      expect(showsOutcome(failed, { project: "web", chat: "c_a" })).toBe(false);
+    }
+  });
+
+  test("New chat's refusal shows with any chat of the project, wherever it was asked for", () => {
+    const failed = chatFailed(newChatRequest("dash"), refused("chat_open"), NOW, { asked: at });
+    expect(showsOutcome(failed, { ...at, chat: "c_2" })).toBe(true);
+  });
+
   test("a used up pool says until when, in local time", () => {
     const until = new Date(2026, 11, 1, 15, 0).toISOString();
     const error = refused("accounts_exhausted", "…", { until });
@@ -373,7 +457,9 @@ describe("what came of an action", () => {
     const question = startQuestion(newChatRequest("dash"), [chat()], at);
     const [end, start] = question?.requests ?? [];
     if (!end || !start) throw new Error("no requests");
-    const failed = chatFailed(start, refused("at_capacity", "dash is full"), NOW, end);
+    const failed = chatFailed(start, refused("at_capacity", "dash is full"), NOW, {
+      before: end,
+    });
     expect(failed).toMatchObject({
       text: "Ended “Why is it stuck?”. Couldn't open a chat: dash is full.",
       error: true,

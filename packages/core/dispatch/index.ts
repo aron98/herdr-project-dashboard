@@ -213,19 +213,28 @@ export function capabilityList(capabilities: readonly string[]): string {
 // ── Capacity (§7.4) ───────────────────────────────────────────────────────────
 
 export interface CapacityLimits {
-  /** Implementation, planning and chat runs per project (`max_agents`). */
+  /** Implementation and planning runs per project (`max_agents`). */
   maxAgents: number;
   /** Review runs per project (`max_reviewers`). */
   maxReviewers: number;
-  /** Runs of all projects on the node (`[nodes.<name>] max_agents`); none when left out. */
+  /** Runs of all projects on the node, chats aside (`[nodes.<name>] max_agents`); none when left out. */
   nodeMaxAgents?: number | undefined;
 }
 
 /**
+ * Whether a run takes a place of its project's and its node's limits (§7.4):
+ * an unfinished one does, except a chat's, which has a limit of its own (§9.3).
+ */
+export function takesPlace(run: Pick<Run, "kind" | "state">): boolean {
+  return run.kind !== "chat" && isRunInProgress(run);
+}
+
+/**
  * Whether the limits allow another run of `kind` for `project` on `node`
- * (§7.4); otherwise which limit is reached. Counts unfinished runs: those of
- * the project of the same pool (a planning or chat run counts against `max_agents`),
- * and those of every project on the node. Run nodes are compared as given,
+ * (§7.4); otherwise which limit is reached. Counts the runs that take a place
+ * ({@link takesPlace}): those of the project of the same pool (a planning run
+ * counts against `max_agents`), and those of every project on the node. A
+ * chat run needs none. Run nodes are compared as given,
  * so the caller names each node one way. Without `node`, only the project
  * limits are checked.
  */
@@ -236,11 +245,12 @@ export function runCapacity(
   runs: Iterable<Pick<Run, "kind" | "project" | "node" | "state">>,
   limits: CapacityLimits,
 ): true | string {
+  if (kind === "chat") return true;
   const reviews = kind === "review";
   let inProject = 0;
   let onNode = 0;
   for (const run of runs) {
-    if (!isRunInProgress(run)) continue;
+    if (!takesPlace(run)) continue;
     if (run.project === project && (run.kind === "review") === reviews) inProject++;
     if (node !== undefined && run.node === node) onNode++;
   }

@@ -7,7 +7,7 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { clearLine, createInterface, cursorTo } from "node:readline";
-import type { ChatDetail, ChatMessage, ChatView } from "@herdr-board/core";
+import type { ChatDetail, ChatMessage, ChatView, OpenChat } from "@herdr-board/core";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, EngineClient } from "../client.ts";
 import type { ChatInput, CliContext } from "../context.ts";
@@ -139,7 +139,7 @@ async function chosenChat(
     const named = chats.find((c) => c.id === id);
     if (named === undefined) throw new CliError(`${project} has no chat ${id}`);
     if (named.open) return named;
-    return (await client.post<{ chat: ChatView }>(`${path(id)}/reopen`, {}, { slow: true })).chat;
+    return start(client, `${path(id)}/reopen`);
   }
   const open = chats.find((c) => c.open);
   if (open !== undefined && fresh) {
@@ -148,8 +148,23 @@ async function chosenChat(
     );
   }
   if (open !== undefined) return open;
-  // It answers once the chat's agent runs, which may take a clone first.
-  return (await client.post<{ chat: ChatView }>(listPath(project), {}, { slow: true })).chat;
+  return start(client, listPath(project));
+}
+
+/** Opens or reopens a chat; a refusal for the node's open chats says how to end each (§9.3). */
+async function start(client: EngineClient, at: string): Promise<ChatView> {
+  try {
+    // It answers once the chat's agent runs, which may take a clone first.
+    return (await client.post<{ chat: ChatView }>(at, {}, { slow: true })).chat;
+  } catch (error) {
+    if (!(error instanceof CliError) || error.body?.error.code !== "at_capacity") throw error;
+    const chats = error.body.error.details?.chats as OpenChat[] | undefined;
+    if (chats === undefined) throw error;
+    const ends = chats.map(
+      (c) => `  board chat end ${c.id}   # ${plain(c.title)}, in ${c.project}`,
+    );
+    throw new CliError([plain(error.message), ...ends].join("\n"), error.exitCode, error.body);
+  }
 }
 
 interface FeedBatch {

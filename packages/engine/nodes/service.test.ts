@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Run } from "@herdr-board/core";
 import { FakeRuntime } from "../../../test/fake-runtime/runtime.ts";
 import { ENGINE_VERSION } from "../api/health.ts";
 import { FakeTransport, readyTransport } from "../runtime/fixtures.test-helpers.ts";
@@ -45,6 +46,8 @@ describe("check", () => {
       message: null,
       // t1m has no run label, t8d has finished.
       running_agents: 0,
+      chat_agents: 0,
+      finished_agents: 0,
       ssh: null,
       ready: true,
       problems: [],
@@ -60,7 +63,10 @@ describe("check", () => {
       reachable: true,
       state: "connected",
       message: null,
-      running_agents: 1,
+      // A live terminal of a run the engine doesn't have as unfinished.
+      running_agents: 0,
+      chat_agents: 0,
+      finished_agents: 1,
       ssh: { host: "server", target: "dev@server", via: false },
       ready: true,
       problems: [],
@@ -107,15 +113,43 @@ describe("check", () => {
     );
     const { service } = setup(transport);
     const result = await service.check();
-    expect(result.nodes.every((n) => !n.reachable && n.running_agents === null)).toBe(true);
+    expect(result.nodes.every((n) => !n.reachable && n.finished_agents === null)).toBe(true);
     expect(result.running_agents_error).toContain("isn't answering");
     expect(result.nodes[0]?.message).toBe(
       "herdr-core on the control node isn't answering: can't run hc: not found",
     );
   });
 
+  test("running agents are the unfinished runs; ended runs' live terminals and chats stand apart", async () => {
+    const runtime = new FakeRuntime({ topology }).machine("server", "connected");
+    for (const id of ["r_1", "r_2", "r_ended", "r_gone", "r_chat"]) {
+      await runtime.start("server", ["fake-agent"], { labels: { "board.run": id } });
+    }
+    const run = (id: string, state: Run["state"], kind: Run["kind"] = "implement") => ({
+      id,
+      state,
+      kind,
+      node: "server",
+    });
+    const runs = [
+      run("r_1", "blocked"),
+      run("r_2", "working", "review"),
+      // Its terminal isn't there yet.
+      run("r_3", "starting", "plan"),
+      run("r_ended", "submitted"),
+      run("r_chat", "working", "chat"),
+    ];
+    const service = new NodesService(topology, runtime, { now: () => NOW, runs: () => runs });
+    const { nodes } = await service.current();
+    expect(nodes.find((n) => n.node === "server")).toMatchObject({
+      running_agents: 3,
+      chat_agents: 1,
+      finished_agents: 2,
+    });
+  });
+
   // Regression (PR #100 review): a failed listing is "unknown", not "no agents".
-  test("a failed listing leaves reachability intact; running agents are null, with why", async () => {
+  test("a failed listing leaves reachability and the count intact; the ended runs' terminals are null, with why", async () => {
     const errors: unknown[] = [];
     const transport = new FakeTransport().reply("terminal.list", new Error("boom"));
     const runtime = new HcRuntime(topology, { transport });
@@ -123,9 +157,10 @@ describe("check", () => {
     const result = await service.check();
     expect(result.nodes.find((n) => n.node === "server")).toMatchObject({
       reachable: true,
-      running_agents: null,
+      running_agents: 0,
+      finished_agents: null,
     });
-    expect(result.nodes.every((n) => n.running_agents === null)).toBe(true);
+    expect(result.nodes.every((n) => n.finished_agents === null)).toBe(true);
     expect(result.running_agents_error).toBe("couldn't list the terminals: boom");
     expect(errors).toHaveLength(1);
   });

@@ -1248,6 +1248,10 @@ M18-d items.
       chat. End it. **New chat** in the board mod opens one; end that too.
       `board chat scratch` then opens a new one and answers a question.
       `[M18-a]`
+- [ ] With `max_agents` of `gpu-box` at the number of runs unfinished there,
+      **New chat** opens and answers, while a ready ticket waits. Settings and
+      `board doctor` show as many running as the limit, and the terminals of
+      ended runs as "finished and still open". `[M18-a]`
 - [ ] "Plan a small feature for this project" gives a draft: a note with
       **Open draft** in the chat and a `draft` inbox item. Edit a title and
       uncheck one ticket, then **Accept**: the rest are in `todo` as edited.

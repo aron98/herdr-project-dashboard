@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { ScheduleView } from "../model/schedule.ts";
 import type { State } from "../model/workflow.ts";
 import {
+  agentsText,
   cloneField,
   createProblems,
   deleteScheduleQuestion,
@@ -246,4 +247,15 @@ describe("schedules", () => {
     expect(isScheduleConflict(refusal("schedule_conflict"))).toBe(true);
     expect(deleteScheduleQuestion("weekly")).toContain("stay");
   });
+});
+
+test("a node's agents: what the limit counts, apart from chats and ended runs' terminals", () => {
+  const full = { running_agents: 3, max_agents: 3, chat_agents: 0, finished_agents: 4 };
+  expect(agentsText(full)).toBe("3 of 3 running, 4 finished and still open");
+  expect(agentsText({ ...full, chat_agents: 2, finished_agents: null })).toBe(
+    "3 of 3 running, 2 chats",
+  );
+  // An engine from before the last two.
+  expect(agentsText({ running_agents: 1, max_agents: null })).toBe("1 running");
+  expect(agentsText({ running_agents: null })).toBeNull();
 });

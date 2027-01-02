@@ -26,6 +26,8 @@ function node(overrides: Partial<NodeAnswer> = {}): NodeAnswer {
     state: "connected",
     message: null,
     running_agents: 1,
+    chat_agents: 0,
+    finished_agents: 0,
     ssh: null,
     ...overrides,
   };
@@ -136,7 +138,8 @@ describe("nodeRows", () => {
           reachable: false,
           state: "unreachable",
           message: "machine gpu is unreachable: run hc machine add",
-          running_agents: 0,
+          running_agents: 4,
+          finished_agents: 3,
         }),
         node({
           node: "server",
@@ -145,14 +148,14 @@ describe("nodeRows", () => {
           reachable: false,
           state: "connecting",
         }),
-        node({ node: "odd", reachable: false, state: "something_new", running_agents: null }),
+        node({ node: "odd", reachable: false, state: "something_new", finished_agents: null }),
       ],
     });
     expect(rows.map((r) => [r.node, r.tone, r.state, r.agents, r.machine])).toEqual([
       ["self", "ok", "Connected", "1 running", null],
-      ["gpu-box", "bad", "Unreachable", "0 of 4 running", "gpu"],
+      ["gpu-box", "bad", "Unreachable", "4 of 4 running, 3 finished and still open", "gpu"],
       ["server", "warn", "Connecting", "1 running", null],
-      ["odd", "bad", "something_new", "—", null],
+      ["odd", "bad", "something_new", "1 running", null],
     ]);
     expect(rows[0]?.roles).toBe("control, worker");
     expect(rows[1]?.message).toBe("machine gpu is unreachable: run hc machine add");

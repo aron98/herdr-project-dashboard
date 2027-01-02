@@ -540,3 +540,321 @@ test("waits, refusals and an unreadable chat say so", async ({ page, request }) 
   for (const name of ["Delete…", "Rename", "Send"]) await expect(button(page, name)).toBeHidden();
   await expectNoSidewaysScroll(page);
 });
+
+test("a refused first message stays typed, and ending a named chat lets it through", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const other = await createProject(request);
+  const idle = await endedChat(request, other, "Third talk");
+  const busy = await openChat(request, other, "Other talk");
+  const chats = [
+    { id: busy, title: "Other talk", project: other },
+    { id: idle, title: "Third talk", project: other },
+  ];
+  await page.route(`**/v1/projects/${slug}/chats`, async (route) => {
+    const refuse = route.request().method() === "POST" && (await isOpen(request, other, busy));
+    if (!refuse) return route.continue();
+    const error = { code: "at_capacity", message: "full", details: { node: "gpu-box", chats } };
+    await route.fulfill({ status: 409, json: { error } });
+  });
+  await signIn(page);
+  await quietInbox(page);
+  await open(page, chatPath(slug));
+  await expect(button(page, "Send")).toBeDisabled();
+  await input(page).fill("What is going on?");
+  await button(page, "Send").click();
+  const outcome = page.getByTestId("chat-outcome");
+  await expect(outcome).toContainText("gpu-box has as many open chats as it may: “Other talk” in");
+  await expect(input(page)).toHaveValue("What is going on?");
+  await expect(page.getByRole("alertdialog")).toContainText("End one of them and start yours?");
+  await expect(button(page, `End “Third talk” (${other})`)).toBeVisible();
+  await expectNoSidewaysScroll(page);
+  // The refusal stands right above the input.
+  const [above, field] = [await outcome.boundingBox(), await input(page).boundingBox()];
+  expect(above && field && above.y < field.y).toBe(true);
+
+  // Keeping them leaves both.
+  await button(page, "Not now").click();
+  await expect(outcome).toBeVisible();
+  await button(page, "Send").click();
+  await button(page, `End “Other talk” (${other})`).click();
+  await expect(title(page)).toHaveText("What is going on?");
+  await expect(log(page)).toContainText("What is going on?");
+  await expect(input(page)).toHaveValue("");
+  expect(await isOpen(request, other, busy)).toBe(false);
+});
+
+test("a chat that starts shows at once, with each step it waits for", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const old = await endedChat(request, slug, "Old talk");
+  let opened = () => {};
+  const held = new Promise<void>((resolve) => {
+    opened = resolve;
+  });
+  const step = { now: "clone" as string | undefined, failed: false };
+  // The engine has the chat already while its answer is held back.
+  await page.route(`**/v1/projects/${slug}/chats`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await page.route(/\/v1\/chats\/c_[0-9a-f]+(\?.*)?$/, async (route) => {
+    const response = await route.fetch();
+    const json = (await response.json()) as { chat: Record<string, unknown> & { runs: object[] } };
+    if (json.chat.id !== old && json.chat.open) {
+      if (step.now !== undefined) json.chat.step = step.now;
+      if (step.failed) {
+        json.chat.open = false;
+        json.chat.runs = [{ ...json.chat.runs[0], state: "failed", error: "no such repository" }];
+      }
+    }
+    await route.fulfill({ response, json });
+  });
+  await signIn(page);
+  await quietInbox(page);
+  await open(page, chatPath(slug, old));
+  await button(page, "New chat").click();
+  await expect(title(page)).toHaveText("New chat");
+  await expect(status(page)).toHaveText("Cloning the project on self…");
+  await input(page).fill("And then?");
+
+  const { chats } = await read<{ chats: { id: string; open: boolean }[] }>(
+    request,
+    `/v1/projects/${slug}/chats`,
+  );
+  const id = chats.find((c) => c.open)?.id as string;
+  step.now = "agent";
+  await agent(request, id, "work");
+  await expect(status(page)).toHaveText("Starting the agent on self…");
+  await agent(request, id, "ask");
+  await expect(status(page)).toContainText("The agent asks something in its terminal.");
+  // The start fails: why, and what was typed isn't lost.
+  step.failed = true;
+  opened();
+  await expect(status(page)).toHaveText("The agent failed: no such repository.");
+  await expect(page.getByTestId("chat")).toContainText("What you typed isn't lost");
+  step.failed = false;
+  step.now = undefined;
+  await agent(request, id, "work");
+  await expect(input(page)).toHaveValue("And then?");
+});
+
+/** New chat of a project reaches the engine at `reach`, and its answer the page at `answer`. */
+async function heldStart(page: Page, slug: string) {
+  let reach = () => {};
+  const reached = new Promise<void>((resolve) => {
+    reach = resolve;
+  });
+  let give = () => {};
+  const given = new Promise<void>((resolve) => {
+    give = resolve;
+  });
+  await page.route(`**/v1/projects/${slug}/chats`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await reached;
+    const response = await route.fetch();
+    await given;
+    await route.fulfill({ response });
+  });
+  const answer = async () => {
+    give();
+    // New chat can be pressed again once the page is done with the answer.
+    await expect(button(page, "New chat")).toBeEnabled();
+  };
+  return { reach, answer };
+}
+
+test("a chat that starts is gone to once: back at the old one, the person stays there", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const old = await endedChat(request, slug, "Old talk");
+  const start = await heldStart(page, slug);
+  await signIn(page);
+  await quietInbox(page);
+  // Without `?id=` too: the address of the open chat would be the new one's by now.
+  await open(page, chatPath(slug));
+  await expect(title(page)).toHaveText("Old talk");
+  await button(page, "New chat").click();
+  start.reach();
+  await expect(title(page)).toHaveText("New chat");
+
+  const staysAtOld = async () => {
+    await expect(page).toHaveURL(new RegExp(`id=${old}$`));
+    await expect(log(page)).toContainText("Old talk");
+    // A change of the list, which the page has taken in once the title shows.
+    const renamed = `Renamed ${Math.random()}`;
+    const { chats } = await read<{ chats: { id: string; open: boolean }[] }>(
+      request,
+      `/v1/projects/${slug}/chats`,
+    );
+    const id = chats.find((c) => c.open)?.id;
+    await request.patch(`/v1/chats/${id}`, { headers: AUTH, data: { title: renamed } });
+    await expect(inList(page, renamed)).toBeVisible();
+    await expect(title(page)).toHaveText("Old talk");
+  };
+  await page.goBack();
+  await staysAtOld();
+  await page.goForward();
+  await expect(title(page)).not.toHaveText("Old talk");
+  await inList(page, "Old talk").click();
+  await staysAtOld();
+  await start.answer();
+  await staysAtOld();
+});
+
+test("whoever went elsewhere and came back isn't moved, by the list or by the answer", async ({
+  page,
+  request,
+}) => {
+  await signIn(page);
+  await quietInbox(page);
+  for (const early of [true, false]) {
+    const slug = await createProject(request);
+    await endedChat(request, slug, "Older talk");
+    const old = await endedChat(request, slug, "Recent talk");
+    const start = await heldStart(page, slug);
+    await open(page, chatPath(slug));
+    await expect(title(page)).toHaveText("Recent talk");
+    await button(page, "New chat").click();
+    await inList(page, "Older talk").click();
+    await expect(title(page)).toHaveText("Older talk");
+    await page.goBack();
+    await expect(title(page)).toHaveText("Recent talk");
+    start.reach();
+    if (early) await expect(inList(page, "New chat")).toBeVisible();
+    await start.answer();
+    await expect(inList(page, "New chat")).toBeVisible();
+    await expect(title(page)).toHaveText("Recent talk");
+    await expect(page).toHaveURL(new RegExp(`id=${old}$`));
+  }
+});
+
+test("a refused New chat doesn't go to a chat that opens after it", async ({ page, request }) => {
+  const slug = await createProject(request);
+  await endedChat(request, slug, "Old talk");
+  const error = { code: "node_unavailable", message: "gpu-box can't be reached" };
+  await page.route(`**/v1/projects/${slug}/chats`, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill({ status: 409, json: { error } })
+      : route.fallback(),
+  );
+  await signIn(page);
+  await quietInbox(page);
+  await open(page, chatPath(slug));
+  await button(page, "New chat").click();
+  await expect(page.getByTestId("chat-outcome")).toContainText("can't be reached");
+  await openChat(request, slug, "Their talk");
+  await expect(inList(page, "Their talk")).toBeVisible();
+  await expect(title(page)).toHaveText("Old talk");
+});
+
+test("a named chat of another project that can't be ended says so, and the message stays", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const other = await createProject(request);
+  const busy = await openChat(request, other, "Other talk");
+  const chats = [{ id: busy, title: "Other talk", project: other }];
+  const refuse = (code: string, message: string, details = {}) => ({
+    status: 409,
+    json: { error: { code, message, details } },
+  });
+  await page.route(`**/v1/projects/${slug}/chats`, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill(refuse("at_capacity", "full", { node: "gpu-box", chats }))
+      : route.fallback(),
+  );
+  await page.route(`**/v1/chats/${busy}/end`, (route) =>
+    route.fulfill(refuse("node_unavailable", "gpu-box can't be reached")),
+  );
+  await signIn(page);
+  await quietInbox(page);
+  await open(page, chatPath(slug));
+  await input(page).fill("What is going on?");
+  await button(page, "Send").click();
+  await button(page, `End “Other talk” (${other})`).click();
+  await expect(page.getByTestId("chat-outcome")).toHaveText(
+    /^Couldn't end “Other talk”: gpu-box can't be reached\.$/i,
+  );
+  await expect(input(page)).toHaveValue("What is going on?");
+  await expectNoSidewaysScroll(page);
+});
+
+test("what is typed after Send goes along to the first chat, and typing goes on in it", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  let reach = () => {};
+  const reached = new Promise<void>((resolve) => {
+    reach = resolve;
+  });
+  let start = () => {};
+  const starts = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  await page.route(`**/v1/projects/${slug}/chats`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    reach();
+    await starts;
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await signIn(page);
+  await quietInbox(page);
+  await open(page, chatPath(slug));
+  await input(page).fill("Hi");
+  await button(page, "Send").click();
+  await reached;
+  await input(page).focus();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" and");
+  await expect(input(page)).toHaveValue("Hi and");
+  // The chat shows while the answer is still out.
+  start();
+  await expect(title(page)).toHaveText("Hi");
+  await expect(input(page)).toHaveValue(" and");
+  await expect(input(page)).toBeFocused();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" then?");
+  const answered = page.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url().endsWith(`/projects/${slug}/chats`),
+  );
+  answer();
+  await answered;
+  await expect(button(page, "New chat")).toBeEnabled();
+  await expect(input(page)).toHaveValue(" and then?");
+  await button(page, "Send").click();
+  await expect(log(page)).toContainText("and then?");
+  await expect(input(page)).toHaveValue("");
+});
+
+test("a first message refused as another chat opened meanwhile is in that one's input", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  await page.route(`**/v1/projects/${slug}/chats`, async (route) => {
+    if (route.request().method() === "POST") await openChat(request, slug, "Their talk");
+    return route.fallback();
+  });
+  await signIn(page);
+  await quietInbox(page);
+  await open(page, chatPath(slug));
+  await input(page).fill("What is going on?");
+  await button(page, "Send").click();
+  await expect(title(page)).toHaveText("Their talk");
+  await expect(page.getByTestId("chat-outcome")).toContainText("has an open chat already");
+  await expect(input(page)).toHaveValue("What is going on?");
+});

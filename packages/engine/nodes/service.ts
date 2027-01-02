@@ -15,9 +15,12 @@
 import {
   contractSkew,
   describeContractRange,
+  isRunInProgress,
   type NodeRole,
   parseUtcOffset,
   parseVersionLine,
+  type Run,
+  takesPlace,
   versionOfOutput,
 } from "@herdr-board/core";
 import { ENGINE_CONTRACT, type EngineContract } from "../api/contract.ts";
@@ -86,8 +89,15 @@ export interface NodeView extends NodeReachability, NodeReadiness {
   /** The machine in `hc machine ls` on the control node; `null` for the control node. */
   runtime: string | null;
   max_agents: number | null;
-  /** Live run terminals (with a `board.run` label) on the node; `null` when they couldn't be listed. */
-  running_agents: number | null;
+  /** The unfinished runs that count against `max_agents` (§7.4). */
+  running_agents: number;
+  /** The unfinished chat runs, which have a limit of their own (§9.3). */
+  chat_agents: number;
+  /**
+   * Live run terminals (with a `board.run` label) of no unfinished run, left
+   * open for reading; `null` when they couldn't be listed.
+   */
+  finished_agents: number | null;
   /** `null` for the control node, and for a worker the control node doesn't know. */
   ssh: SshEntry | null;
   /**
@@ -100,12 +110,17 @@ export interface NodeView extends NodeReachability, NodeReadiness {
 export interface NodesResponse {
   /** When reachability was last checked, ISO 8601. */
   checked_at: string;
-  /** Why `running_agents` is `null`: listing the terminals failed. */
+  /** Why `finished_agents` is `null`: listing the terminals failed. */
   running_agents_error: string | null;
   nodes: NodeView[];
 }
 
 export interface NodesServiceOptions {
+  /**
+   * The runs the limits look at, with their nodes as configured
+   * (`followedRuns`); none by default.
+   */
+  runs?: () => readonly Pick<Run, "id" | "kind" | "node" | "state">[];
   /** Clock, for tests. */
   now?: () => Date;
   /** How long a ready node's readiness is trusted before it is checked again, in ms (default 5 min). */
@@ -181,6 +196,8 @@ export class NodesService {
   private readonly omac: (spec: NodeSpec) => boolean;
   private readonly accountPaths: () => readonly AccountPath[];
 
+  private readonly runs: NonNullable<NodesServiceOptions["runs"]>;
+
   constructor(
     readonly topology: Topology,
     private readonly runtime: NodeRuntime,
@@ -192,6 +209,7 @@ export class NodesService {
     this.agentCheck = options.agentCheck;
     this.onChecking = options.onChecking ?? (() => {});
     this.onChecked = options.onChecked ?? (() => {});
+    this.runs = options.runs ?? (() => []);
     this.omac = options.omac ?? (() => false);
     this.accountPaths = options.accountPaths ?? (() => []);
   }
@@ -337,7 +355,9 @@ export class NodesService {
     };
     const checkedAt = this.now().toISOString();
     let machines: Awaited<ReturnType<NodeRuntime["machines"]>>;
-    let terminals: TerminalInfo[] = [];
+    let terminals: TerminalInfo[] | null = null;
+    // Counted once the terminals were asked for: a run may start or end meanwhile.
+    const agents = (node: string) => countAgents(node, this.runs(), terminals);
     try {
       machines = await this.runtime.machines();
     } catch (error) {
@@ -350,7 +370,7 @@ export class NodesService {
             spec,
             { node: spec.name, reachable: false, state: "unreachable", message },
             NOT_CHECKED,
-            null,
+            agents(spec.name),
             null,
           ),
         ),
@@ -365,14 +385,9 @@ export class NodesService {
       this.onError(error);
     }
     const byMachine = new Map(machines.map((m) => [m.name, m]));
-    const running = new Map<string, number>();
-    for (const t of terminals) {
-      if (t.state !== "live" || t.node === undefined || !(RUN_LABEL in t.labels)) continue;
-      running.set(t.node, (running.get(t.node) ?? 0) + 1);
-    }
     const nodes = await Promise.all(
       this.topology.nodes.map(async (spec): Promise<NodeView> => {
-        const count = agentsError === null ? (running.get(spec.name) ?? 0) : null;
+        const count = agents(spec.name);
         if (spec.machine === undefined) {
           const reachability = {
             node: spec.name,
@@ -720,11 +735,35 @@ function notReady(problems: string[]): NodeReadiness {
   return { ready: false, problems, warnings: [], board_version: null };
 }
 
+type NodeAgents = Pick<NodeView, "running_agents" | "chat_agents" | "finished_agents">;
+
+/** A node's agents: those of unfinished runs, as the limits count them, apart from the terminals left open. */
+function countAgents(
+  node: string,
+  runs: ReturnType<NonNullable<NodesServiceOptions["runs"]>>,
+  terminals: readonly TerminalInfo[] | null,
+): NodeAgents {
+  const unfinished = runs.filter((r) => r.node === node && isRunInProgress(r));
+  const ids = new Set(unfinished.map((r) => r.id));
+  const left = terminals?.filter(
+    (t) =>
+      t.state === "live" &&
+      t.node === node &&
+      t.labels[RUN_LABEL] !== undefined &&
+      !ids.has(t.labels[RUN_LABEL]),
+  );
+  return {
+    running_agents: unfinished.filter(takesPlace).length,
+    chat_agents: unfinished.filter((r) => r.kind === "chat").length,
+    finished_agents: left?.length ?? null,
+  };
+}
+
 function view(
   spec: NodeSpec,
   reachability: NodeReachability,
   readiness: NodeReadiness,
-  runningAgents: number | null,
+  agents: NodeAgents,
   ssh: SshEntry | null,
 ): NodeView {
   const message =
@@ -737,7 +776,7 @@ function view(
     roles: spec.roles,
     runtime: spec.machine ?? null,
     max_agents: spec.maxAgents ?? null,
-    running_agents: runningAgents,
+    ...agents,
     ssh,
     check_pending: false,
   };

@@ -22,6 +22,7 @@ import {
   healthContract,
   type RestartPending,
 } from "@herdr-board/core";
+import { agentsText } from "@herdr-board/core/view-actions";
 
 import {
   canTakeRuns,
@@ -230,6 +231,7 @@ async function doctor(
     if (node.ready === false && node.problems.length === 0) {
       add("problem", `${node.node} (${roles}): not ready for runs`);
     }
+    const agents = agentsText(node);
     if (node.ready === false || node.problems.length > 0) continue;
     if (node.ready === null && node.roles.includes("worker")) {
       add(
@@ -239,7 +241,7 @@ async function doctor(
     } else {
       add(
         "ok",
-        `${node.node} (${roles}): ${node.roles.includes("worker") ? "ready for runs" : "reachable"}`,
+        `${node.node} (${roles}): ${node.roles.includes("worker") ? `ready for runs${agents === null ? "" : `, ${agents}`}` : "reachable"}`,
       );
     }
   }

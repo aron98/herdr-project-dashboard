@@ -31,6 +31,7 @@ import { ChatService } from "./dispatch/chats.ts";
 import { Dispatcher } from "./dispatch/dispatcher.ts";
 import { agentEngineUrl } from "./dispatch/engine-url.ts";
 import { checkLimit } from "./dispatch/handoff.ts";
+import { followedRuns } from "./dispatch/placement.ts";
 import { RunTracker, type RunTrackerOptions } from "./dispatch/tracker.ts";
 import { GitHubAppService, type GitHubAppServiceOptions } from "./forge/github/credentials.ts";
 import { PullRequestFollower } from "./forge/pull-requests.ts";
@@ -295,6 +296,7 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     const runtime = options.runtime?.(topology) ?? new HcRuntime(topology);
     nodes = new NodesService(topology, runtime, {
       now,
+      runs: () => followedRuns(store, topology),
       omac: (spec) => omacCanRunOn(store, spec),
       // Account env folders missing on a worker are warnings (§7.11).
       accountPaths: () => accountEnvPaths(store.global),

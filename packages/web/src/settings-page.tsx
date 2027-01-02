@@ -291,7 +291,9 @@ function Nodes({
           <p class="muted">
             Checked {when(data.checked_at, now)}.{" "}
             {data.running_agents_error && (
-              <span>Running agents couldn't be counted: {data.running_agents_error}</span>
+              <span>
+                Finished agents still open couldn't be counted: {data.running_agents_error}
+              </span>
             )}
           </p>
           <ul class="nodes">

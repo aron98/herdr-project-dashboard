@@ -101,7 +101,30 @@ function withWait(message: ChatMessage, waits: boolean): ChatMessage {
   return waits ? { ...rest, queued: true } : rest;
 }
 
+/**
+ * Under what a view keeps the text typed for a chat that isn't open yet: the
+ * first message of the project's next one.
+ */
+export function newChatKey(project: string): string {
+  return `new:${project}`;
+}
+
 /** What is left of what was typed once `sent` went out: anything typed meanwhile stays. */
 export function leftToSend(typed: string, sent: string): string {
   return typed.startsWith(sent) ? typed.slice(sent.length) : typed;
+}
+
+/**
+ * What is typed for a project's next chat (`next`) and in the chat a view
+ * shows (`chat`), once it shows one: the text goes along, as the field for
+ * the next one is gone from view. Of a New chat under way, the message
+ * `sent` stays behind until the engine has answered, as it may still be
+ * refused; it is `""` otherwise.
+ */
+export function carriedOver(
+  next: string,
+  chat: string,
+  sent: string,
+): { next: string; chat: string } {
+  return { next: sent, chat: leftToSend(next, sent) + chat };
 }

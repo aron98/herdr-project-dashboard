@@ -6,7 +6,7 @@
  * and nothing else, whatever the view shows by then.
  */
 import { resetText } from "../accounts/views.ts";
-import type { ChatView } from "../model/chat.ts";
+import type { ChatView, OpenChat } from "../model/chat.ts";
 import { CHAT_MESSAGE_MAX, CHAT_TITLE_MAX } from "../model/chat-limits.ts";
 import { codeOf, detailsOf, messageOf } from "../view-actions/refusal.ts";
 import { sentence } from "./show.ts";
@@ -51,10 +51,11 @@ export interface ChatRequest {
   readonly body?: Readonly<Record<string, unknown>>;
 }
 
-/** Opens a chat; it starts without a message. */
-export function newChatRequest(project: string): ChatRequest {
+/** Opens a chat, with its first message when one is typed. */
+export function newChatRequest(project: string, message = ""): ChatRequest {
   const path = chatsPath(project);
-  return { action: "new", project, chat: null, title: "", method: "POST", path, body: {} };
+  const body = message.trim() === "" ? {} : { message };
+  return { action: "new", project, chat: null, title: "", method: "POST", path, body };
 }
 
 export function sendRequest(chat: ChatSubject, text: string): ChatRequest {
@@ -117,12 +118,17 @@ export interface ChatQuestion {
   readonly keep: string;
   readonly act: string;
   readonly requests: readonly ChatRequest[];
+  /** More answers that act, each with its own requests. */
+  readonly others?: readonly { readonly act: string; readonly requests: readonly ChatRequest[] }[];
   /** When another chat is in the way: the chat to go on in instead, and that answer's label. */
   readonly go?: { readonly chat: string; readonly label: string };
   /** What the view showed when it asked. */
   readonly at: ChatPlace;
-  /** The chat that is ended or deleted, and whether it was open. */
-  readonly about: { readonly chat: string; readonly open: boolean };
+  /**
+   * The chat that is ended or deleted, and whether it was open; `null` when
+   * it is one of several, maybe of other projects, which the view doesn't follow.
+   */
+  readonly about: { readonly chat: string; readonly open: boolean } | null;
 }
 
 /** End chat's question. */
@@ -173,6 +179,47 @@ export function startQuestion(
   };
 }
 
+/** The open chats a refusal for a node's `[chat] max_open` names (§9.3); none for any other. */
+function chatsInTheWay(error: unknown): OpenChat[] {
+  const { chats } = detailsOf(error);
+  if (codeOf(error) !== "at_capacity" || !Array.isArray(chats)) return [];
+  return chats.filter(
+    (c): c is OpenChat =>
+      typeof c?.id === "string" && typeof c.title === "string" && typeof c.project === "string",
+  );
+}
+
+/**
+ * What a refused New chat or Reopen offers when its node has as many open
+ * chats as it may (§9.3): to end one of them, and then go on with `refused`.
+ * `null` for any other refusal. {@link chatFailed} says why.
+ */
+export function fullQuestion(
+  refused: ChatRequest,
+  error: unknown,
+  at: ChatPlace,
+): ChatQuestion | null {
+  const [first, ...others] = chatsInTheWay(error).map((chat) => ({
+    act: `End “${shortTitle(chat.title)}” (${chat.project})`,
+    requests: [request("end", chat, "POST", "/end"), refused],
+  }));
+  if (first === undefined) return null;
+  const then = refused.action === "reopen" ? "reopen this one" : "start yours";
+  return {
+    text: `End ${others.length === 0 ? "it" : "one of them"} and ${then}? Its agent is ended, and its messages stay.`,
+    keep: "Not now",
+    ...first,
+    ...(others.length > 0 ? { others } : {}),
+    at,
+    about: null,
+  };
+}
+
+function shortTitle(title: string): string {
+  const characters = [...title];
+  return characters.length <= 30 ? title : `${characters.slice(0, 29).join("").trimEnd()}…`;
+}
+
 /**
  * Whether a question still stands: the view shows what it showed, and the
  * chat is as the question says. One that doesn't is taken back, not answered.
@@ -182,8 +229,10 @@ export function questionStands(
   chats: readonly Pick<ChatView, "id" | "open">[],
   at: ChatPlace,
 ): boolean {
+  if (!samePlace(question.at, at)) return false;
+  if (question.about === null) return true;
   const { chat, open } = question.about;
-  return samePlace(question.at, at) && chats.some((c) => c.id === chat && c.open === open);
+  return chats.some((c) => c.id === chat && c.open === open);
 }
 
 // ── What came of it ───────────────────────────────────────────────────────────
@@ -192,8 +241,9 @@ export function questionStands(
 export interface ChatOutcome {
   text: string;
   error: boolean;
+  /** The project and the chat in which it is shown. */
   project: string;
-  /** The chat it is about; `null` for one about the project's chats. */
+  /** `null` for one about the project's chats, shown with any of them. */
   chat: string | null;
 }
 
@@ -221,16 +271,19 @@ export function chatDone(done: ChatRequest): ChatOutcome | null {
 /**
  * What a refused or failed request says, with the engine's reason.
  *
- * @param before The request of the same {@link ChatQuestion} that had worked
- *   by then: what it did stands, so the line says that first.
+ * @param more.asked What the view showed when the person asked: the line
+ *   belongs there, also when the request was about another chat, maybe of
+ *   another project, that stood in the way.
+ * @param more.before The request of the same {@link ChatQuestion} that had
+ *   worked by then: what it did stands, so the line says that first.
  */
 export function chatFailed(
   failed: ChatRequest,
   error: unknown,
   now: Date,
-  before?: ChatRequest,
+  { asked, before }: { asked?: ChatPlace; before?: ChatRequest | undefined } = {},
 ): ChatOutcome {
-  const { action, project, chat, title } = failed;
+  const { action, title } = failed;
   const what: Readonly<Record<ChatAction, string>> = {
     new: "Couldn't open a chat",
     send: "Not sent",
@@ -241,12 +294,19 @@ export function chatFailed(
   };
   const done = before === undefined ? null : chatDone(before);
   const first = done === null ? "" : `${done.text} `;
+  const { project } = asked ?? failed;
+  const chat = failed.chat === null ? null : (asked ?? failed).chat;
   return { text: `${first}${what[action]}: ${refusal(error, now)}`, error: true, project, chat };
 }
 
 function refusal(error: unknown, now: Date): string {
-  const { until } = detailsOf(error);
+  const { until, node } = detailsOf(error);
   switch (codeOf(error)) {
+    case "at_capacity": {
+      const chats = chatsInTheWay(error).map((c) => `“${c.title}” in ${c.project}`);
+      if (chats.length === 0 || typeof node !== "string") return sentence(messageOf(error));
+      return `${node} has as many open chats as it may: ${chats.join(", ")}.`;
+    }
     case "accounts_exhausted":
       return typeof until === "string"
         ? `no account of the pool is free until ${resetText(until, now)}.`
@@ -263,6 +323,24 @@ function refusal(error: unknown, now: Date): string {
   }
 }
 
+/**
+ * The chat a New chat under way has opened, once the project's chats have it:
+ * a view goes there at once, so it shows what the start waits for. It does so
+ * once, and not after it showed anything else since New chat.
+ *
+ * @param before The project's chats when New chat was sent, by id.
+ */
+export function startedChat(
+  chats: readonly Pick<ChatView, "id" | "open">[],
+  before: ReadonlySet<string>,
+): string | null {
+  return chats.find((chat) => chat.open && !before.has(chat.id))?.id ?? null;
+}
+
+/** What an ended chat says of text typed in it and not sent, which its input no longer shows. */
+export const CHAT_KEPT =
+  "What you typed isn't lost: it is in the input again once the chat is reopened.";
+
 /** Whether a refused first request of a {@link ChatQuestion} needn't stop the next: the chat had ended already. */
 export function alreadyEnded(failed: ChatRequest, error: unknown): boolean {
   return (
@@ -274,7 +352,9 @@ export function alreadyEnded(failed: ChatRequest, error: unknown): boolean {
 /**
  * Where a view goes once a request worked: to the chat it opened, or, from a
  * chat that was deleted, to the project's own (`null`). `undefined`: it stays,
- * as it also does when the person went somewhere else since they asked.
+ * as it also does when the person is somewhere else than where they asked. A
+ * New chat's view that went elsewhere and came back stays too, without asking
+ * here (`startedChat`).
  *
  * @param asked What the view showed when the request was sent.
  * @param at What it shows now.

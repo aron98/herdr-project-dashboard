@@ -88,11 +88,18 @@ const PROJECT_RUNS = {
   chat: { on: "can't chat on", start: "can't start the chat" },
 } as const;
 
+/** Why a node has no room for a run: what the refusal says, and its details. */
+export interface Full {
+  message: string;
+  details?: Record<string, unknown>;
+}
+
 /**
  * Where a run without a ticket goes (§7.3): as a ticket without labels, the
  * project's `default_node`, else the global one, or, when that node lacks
  * what the run needs ({@link planRequirements}), the first worker that has
- * it. The project's and the node's `max_agents` hold for it (§7.4). Throws a
+ * it. The project's and the node's `max_agents` hold for a planning run
+ * (§7.4), and the node's `[chat] max_open` for a chat (`roomFor`). Throws a
  * {@link PlanError}: `node_unavailable` unless the node is a reachable, ready
  * worker, `at_capacity` when it or the project is full.
  */
@@ -101,11 +108,15 @@ export function placeProjectRun(
   project: Project,
   kind: "plan" | "chat",
   profile: string,
+  roomFor: (node: string) => true | Full = (node) => {
+    const room = capacityFor(options.store, options.topology, project, kind, node);
+    return room === true || { message: room };
+  },
 ): { node: NodeSpec; chosen: string } {
   const { store, topology } = options;
   const placement = placeTicket(topology, store, project, { labels: [] }, options.reachability, {
     requires: planRequirements(store, project, profile),
-    hasRoom: (n) => capacityFor(store, topology, project, kind, n) === true,
+    hasRoom: (n) => roomFor(n) === true,
   });
   const words = PROJECT_RUNS[kind];
   if (!placement.ok) {
@@ -114,9 +125,10 @@ export function placeProjectRun(
     });
   }
   const { node } = placement;
-  const capacity = capacityFor(store, topology, project, kind, node.name);
-  if (capacity !== true) {
-    throw new PlanError("at_capacity", `${words.start}: ${capacity}`, {
+  const room = roomFor(node.name);
+  if (room !== true) {
+    throw new PlanError("at_capacity", `${words.start}: ${room.message}`, {
+      ...room.details,
       project: project.slug,
       node: node.name,
     });

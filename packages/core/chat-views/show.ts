@@ -1,6 +1,6 @@
 /** How a chat reads in the views (§3.1, Chat): its entries, its status line and its line in the list. */
 import { resetText } from "../accounts/views.ts";
-import type { ChatAuthor, ChatMessage, ChatRunView, ChatView } from "../model/chat.ts";
+import type { ChatAuthor, ChatMessage, ChatRunView, ChatStep, ChatView } from "../model/chat.ts";
 
 /** Who an entry is from, as the views name them. */
 export const CHAT_NAMES: Readonly<Record<ChatAuthor, string>> = Object.freeze({
@@ -77,6 +77,13 @@ export interface ChatStatus {
   agent: string | null;
 }
 
+/** What a chat that starts waits for. */
+const STEPS: Readonly<Record<ChatStep, string>> = {
+  clone: "Cloning the project",
+  checkout: "Fetching the project's code",
+  agent: "Starting the agent",
+};
+
 export function chatStatus(chat: ChatView, now: Date): ChatStatus {
   const say = (tone: ChatTone, text: string, agent: string | null = null) => ({
     text,
@@ -104,10 +111,13 @@ export function chatStatus(chat: ChatView, now: Date): ChatStatus {
         : `Waiting for an account until ${resetText(until, now)}.`,
     );
   }
-  if (run?.state === "starting") return say("working", "Starting the agent…");
   if (chat.agent === "blocked") {
     return say("blocked", "The agent asks something in its terminal.", chatAgentRun(chat));
   }
+  if (chat.step !== undefined && run !== undefined) {
+    return say("working", `${STEPS[chat.step]} on ${run.node}…`);
+  }
+  if (run?.state === "starting") return say("working", "Starting the agent…");
   if (chat.agent === "resting") return say("waiting", "The agent waits for you.");
   return say("working", "The agent is working…");
 }

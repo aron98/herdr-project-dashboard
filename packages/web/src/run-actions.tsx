@@ -117,7 +117,8 @@ export function RunActions({
 
 /**
  * The question before an action. The answer that changes nothing has the
- * focus, so Enter picks it, and so does Esc. `other` is a third answer.
+ * focus, so Enter picks it, and so does Esc. `other` is a third answer, and
+ * `more` are others that act.
  */
 export function Confirm({
   label,
@@ -125,12 +126,14 @@ export function Confirm({
   keep,
   act,
   other,
+  more = [],
 }: {
   label: string;
   question: { text: string; keep: string; act: string };
   keep: () => void;
   act: () => void;
   other?: { label: string; choose: () => void } | undefined;
+  more?: readonly { label: string; choose: () => void }[] | undefined;
 }) {
   const keepButton = useRef<HTMLButtonElement>(null);
   useEffect(() => keepButton.current?.focus(), []);
@@ -154,6 +157,11 @@ export function Confirm({
       <button type="button" class="danger" onClick={act}>
         {question.act}
       </button>
+      {more.map(({ label, choose }) => (
+        <button key={label} type="button" class="danger" onClick={choose}>
+          {label}
+        </button>
+      ))}
     </span>
   );
 }

@@ -137,7 +137,7 @@ function firstEntry(): number {
 }
 
 /** Follows the address bar: links within the board change the page without a reload. */
-function useRoute(): [Route, (href: string) => void] {
+function useRoute(): [Route, (href: string, options?: { replace?: boolean }) => void] {
   const read = () => parseRoute(window.location.pathname, window.location.search);
   const [route, setRoute] = useState<Route>(read);
   // Where the page shown sits in the history (`entryIndex`).
@@ -149,7 +149,7 @@ function useRoute(): [Route, (href: string) => void] {
   // chose to leave. Entries are told apart by their index, not by the order
   // of the `popstate`s, so a quick second Back can't put them out of step.
   const following = useRef<number | null>(null);
-  const navigate = useCallback((href: string) => {
+  const navigate = useCallback((href: string, { replace = false } = {}) => {
     const url = new URL(href, window.location.href);
     if (url.origin !== window.location.origin) {
       window.location.assign(url.href);
@@ -158,15 +158,15 @@ function useRoute(): [Route, (href: string) => void] {
     // A page with unsaved edits asks first (`leave.tsx`).
     leaveTo(url, () => {
       if (url.pathname + url.search !== window.location.pathname + window.location.search) {
-        shown.current += 1;
-        window.history.pushState(
-          { boardEntry: shown.current },
-          "",
-          url.pathname + url.search + url.hash,
-        );
+        const to = url.pathname + url.search + url.hash;
+        if (replace) window.history.replaceState(window.history.state, "", to);
+        else {
+          shown.current += 1;
+          window.history.pushState({ boardEntry: shown.current }, "", to);
+        }
       }
       setRoute(parseRoute(url.pathname, url.search));
-      window.scrollTo(0, 0);
+      if (!replace) window.scrollTo(0, 0);
     });
   }, []);
   useEffect(() => {
