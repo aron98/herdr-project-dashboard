@@ -874,7 +874,7 @@ so use small, real ones.
       across a migration. `[M13-a]`
 - [ ] Publish N+1. Shortly before the next check (`checked_at` plus 1 h),
       start a run on `gpu-box` that lasts at least 15 minutes (for example, a
-      ticket that asks for a `sleep 900` first), and do nothing else. Within
+      ticket that asks for `sleep 300` three times, one after the other), and do nothing else. Within
       a few minutes of the check the engine runs N+1 and raises
       `update_done`; `~/.local/bin/board-engine.previous` is N. The run, still
       working across the restart, kept its terminal, and its later `board
@@ -883,32 +883,37 @@ so use small, real ones.
 - [ ] Set `channel = "off"`, then publish N+2. The engine raises one
       `update_available` item and is still on N+1 after more than an hour.
       `[M13-d]`
-- [ ] While a run works on `gpu-box`, put a `board` built with
-      `BOARD_CONTRACT = 3` there (`board nodes setup --on gpu-box --bin
-      <it>`), wait for the next node check (up to 5 minutes) and run `board
-      engine update`. The engine doesn't switch: `update_available` says it
-      waits, and `board engine update --check --json` says
-      `contract_blocked` and names `gpu-box`. The `board-bridge` half is
-      covered by `packages/engine/update/service.test.ts` in CI (link the
-      run). The next item releases it. `[M13-c]`
-- [ ] `board nodes setup --on gpu-box --bin <N+2's board>`: after the next
-      node check, `board engine update` starts the switch. Only once `GET /v1/health` shows `version`
-      N+2 and `update.state` `switching`, and within 60 s, run `hc kill
-      board-engine` on `homelab`. N+1 comes back by itself, the data folder is
-      as before, and `update_failed` names N+2. (If N+1 was killed before the
-      switch, start it with `~/.local/bin/board-engine-start` and repeat.)
-      `[M13-b]` `[M13-c]`
-- [ ] With `channel = "stable"` again, the next check doesn't try N+2: `board
-      engine update --check` says it is marked failed. `board engine update`
-      then installs it on request, and the mark is gone. `[M13-b]`
-- [ ] On a scratch engine (setup S, with its own data folder and config, not
-      `homelab`), built from a checkout with `BOARD_CONTRACT` and
-      `BOARD_MIN_CONTRACT` both set to 3 and started with `board engine start
-      --bin <it>`: N's `board ticket list scratch` is refused, naming both
-      versions and how to update `board`, while `board engine status` still
-      answers. With N's mods installed and `client.toml` pointed at that
-      engine, the pulse's Inbox row says the mods are too old and to run
-      `board mods install`. Put `client.toml` back afterwards. `[M13-e]`
+- [ ] Start a run on `gpu-box` that lasts through this item and the next (at
+      least 20 minutes), and put a `board` built with `BOARD_CONTRACT = 3`
+      there (`board nodes setup --on gpu-box --bin <it>`). Wait until `board
+      engine status` lists `gpu-box` as not ready for its contract (up to 5
+      minutes), and only then set `channel = "stable"`. `board engine update
+      --check --json` says `contract_blocked` and names `gpu-box`, a second
+      `update_available` item says what N+2 waits for, and the engine stays
+      on N+1. The `board-bridge` half is covered by
+      `packages/engine/update/service.test.ts` in CI (link the run).
+      `[M13-c]`
+- [ ] Watch `GET /v1/health`, and run `board nodes setup --on gpu-box --bin
+      <N+2's board>`. After the next node check (about 30 s for a worker that
+      isn't ready) the engine switches by itself. Only once `version` is N+2
+      and `update.state` is `switching`, and within 60 s, run `hc kill
+      board-engine` on `homelab`. N+1 comes back by itself, the data folder
+      is as before, and `update_failed` names N+2. (If N+1 was killed before
+      the switch, start it with `~/.local/bin/board-engine-start` and
+      repeat.) `[M13-b]` `[M13-c]`
+- [ ] The next check doesn't try N+2: `board engine update --check` says it
+      is marked failed. `board engine update` then installs it on request,
+      and the mark is gone. `[M13-b]`
+- [ ] On a machine or user account with no engine and no `client.toml` (not
+      `homelab`, nor the laptop's own account), with a fresh data folder:
+      build the engine from a checkout with `BOARD_CONTRACT` and
+      `BOARD_MIN_CONTRACT` both set to 3 and start it with `board engine
+      start --bin <it>`. There, N's `board ticket list scratch` is refused,
+      naming both versions and how to update `board`, while `board engine
+      status` still answers. On the laptop, with N's mods installed, point
+      `client.toml` at that engine, with a copy of its token as
+      `token_file`: the pulse's Inbox row says the mods are too old and to
+      run `board mods install`. Put `client.toml` back afterwards. `[M13-e]`
 
 ## M15: GitHub issue sync
 
