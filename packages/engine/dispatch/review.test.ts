@@ -15,8 +15,9 @@ import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxItems } from "../views/inbox.ts";
 import { Dispatcher } from "./dispatcher.ts";
 import { integrateOptions } from "./integrate.ts";
-import { planReview, reviewNode, reviewSince, submitReview } from "./review.ts";
+import { planReview, reviewNode, submitReview } from "./review.ts";
 import { planRework } from "./rework.ts";
+import { reviewSince } from "./standing.ts";
 import { submitRun } from "./submit.ts";
 
 const NOW = new Date("2026-12-01T12:00:00Z");

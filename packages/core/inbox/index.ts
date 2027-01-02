@@ -92,7 +92,10 @@ export interface InboxTicketSync {
 /** The run fields the inbox reads; a full `Run` fits. */
 export type InboxRun = Pick<Run, "id" | "kind" | "ticket" | "state" | "started_at" | "ended_at"> &
   Partial<
-    Pick<Run, "error" | "dropped" | "limit" | "chat" | "handoff_refused" | "elevation_requested">
+    Pick<
+      Run,
+      "error" | "dropped" | "limit" | "chat" | "handoff_refused" | "elevation_requested" | "rested"
+    >
   >;
 
 /** A ticket whose next run waits for the person's sign-off (§7.12). */
@@ -489,6 +492,7 @@ function projectCandidates(
           ticket: run.ticket,
           run: run.id,
           run_kind: run.kind,
+          ...(run.state === "stopped" && run.rested ? { rested: true as const } : {}),
           ...(ticket ? { state_category: category(ticket) ?? null } : {}),
           reason:
             run.state === "failed"
@@ -499,7 +503,9 @@ function projectCandidates(
                 ? `its hand-off can't start: ${run.handoff_refused}`
                 : limited
                   ? "the run stopped at a usage limit, and its ticket is set to agent: never"
-                  : "the run stopped without submitting",
+                  : run.rested
+                    ? "the agent stopped without submitting; it may have asked something"
+                    : "the run stopped without submitting",
         },
         run.ended_at ?? run.started_at,
       );

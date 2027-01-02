@@ -390,6 +390,11 @@ scratch project has a clone on both workers (`[nodes.self]` and
       engine: the run becomes `failed`, the ticket stays in `in_progress`,
       and an `agent_stopped` inbox item offers **restart**, which starts a
       new run (spec §7.8). `[M5-d]`
+- [ ] Let an agent end its turn with a question in plain text and wait for
+      the stop grace: its `agent_stopped` item says it may have asked
+      something and has **Go to agent**. Answer it there: the run is
+      `working` again, the item goes, and its `board submit` is accepted.
+      `[M5-d]`
 
 ## M6: Review loop
 
@@ -414,6 +419,9 @@ passes". Settings per part, in `project.toml`:
 - [ ] A ticket implemented by the scripted implementer is submitted with
       the seeded fault; a review run starts in a separate worktree at the
       submitted commit. `[M6-a]`
+- [ ] End a reviewer's terminal during a review (`hc kill`): its
+      `agent_stopped` item offers **Restart**, also with `board run restart
+      <KEY>`, and the new run's review moves the ticket on. `[M6-a]`
 - [ ] The reviewer rejects with findings (or passes with the criterion
       unmet, which the engine turns into `reject`, spec §8.2);
       `round-1.json` is stored; the ticket goes back to `in_progress` and a

@@ -132,6 +132,12 @@ export const RunSchema = z
      * no agent worked, so it isn't a round's rework run (§8.3).
      */
     dropped: z.literal(true).optional(),
+    /**
+     * Set on a `stopped` run that only the stop grace ended (§7.8): its agent
+     * rested without submitting, and may have asked something. While nothing
+     * came after it, the run goes on when its agent works again.
+     */
+    rested: z.literal(true).optional(),
     /** Why the run failed before or while starting (§7.5, §7.6), for the person. */
     error: z.string().optional(),
     started_at: DateTimeSchema,
@@ -197,7 +203,7 @@ export type Run = z.infer<typeof RunSchema>;
 /**
  * A run as `GET /v1/tickets/:key/runs` lists it (§13.3): with
  * `handoff_wait` while it stopped at a usage limit and its hand-off waits
- * (§7.11).
+ * (§7.11), and `restartable` on a review run the person can restart (§7.8).
  */
 export type ListedRun = Run & {
   /**
@@ -206,4 +212,10 @@ export type ListedRun = Run & {
    * next pass, or something else holds it back, such as its node).
    */
   handoff_wait?: { until: string | null } | undefined;
+  /**
+   * Set on a review run the person can restart (§7.8): it ended without
+   * submitting, it is its ticket's latest run, and the ticket is still in
+   * the review it was started for.
+   */
+  restartable?: true | undefined;
 };

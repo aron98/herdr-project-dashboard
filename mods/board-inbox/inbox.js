@@ -28,6 +28,7 @@ import { elevationActions, inboxRunActions } from "./lib/run-actions.js";
  *   elevation?: ElevationView;
  *   restart_sets?: string[];
  *   awaits_acceptance?: true;
+ *   restartable?: true;
  * }} InboxEntry
  */
 
@@ -105,13 +106,15 @@ export function isDismissible(kind) {
 
 /**
  * Whether an item offers "Go to agent" (§3.1 Level 1, §7.10): an
- * `agent_blocked` item that names its run. A blocked planning or chat run's item
+ * `agent_blocked` item that names its run, or the `agent_stopped` item of an
+ * agent that rests and may have asked something (`rested`, §7.8). A planning or chat run's item
  * has no ticket; it gets there only natively (below).
  *
- * @param {{ kind: InboxKind; ticket?: string | null; run?: string | null | undefined }} item
+ * @param {{ kind: InboxKind; ticket?: string | null; run?: string | null | undefined; rested?: true | undefined }} item
  */
 export function canGoToAgent(item) {
-  return item.kind === "agent_blocked" && typeof item.run === "string";
+  const asks = item.kind === "agent_blocked" || (item.kind === "agent_stopped" && item.rested);
+  return Boolean(asks) && typeof item.run === "string";
 }
 
 /**
@@ -453,7 +456,7 @@ export function elevationKey(/** @type {ElevationAction} */ action) {
  * The run action a key asks for on an item, if the item offers it
  * (`inboxRunActions`), else null.
  *
- * @param {{ kind: InboxKind; ticket: string | null; run?: string | null | undefined; run_kind?: "implement" | "review" | "plan" | "chat" | null | undefined; state_category?: StateCategory | null | undefined; awaits_acceptance?: boolean | undefined }} item
+ * @param {{ kind: InboxKind; ticket: string | null; run?: string | null | undefined; run_kind?: "implement" | "review" | "plan" | "chat" | null | undefined; state_category?: StateCategory | null | undefined; awaits_acceptance?: boolean | undefined; restartable?: boolean | undefined }} item
  * @param {string} key
  * @returns {RunAction | null}
  */

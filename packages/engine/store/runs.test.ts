@@ -75,6 +75,41 @@ test("a run that ends loses its token, in memory and in the file", async () => {
   expect(store.runOfToken(TOKEN)).toBeUndefined();
 });
 
+test("a run only the stop grace ended keeps its token's hash, refused until it goes on (§7.8)", async () => {
+  const file = join(dir, "runtime/runs.jsonl");
+  const last = async () =>
+    JSON.parse((await readFile(file, "utf8")).trim().split("\n").at(-1) as string);
+  await store.writeRun({ ...RUN, terminal: "t1", state: "working" }, { token: TOKEN });
+  const ended_at = "2026-12-01T12:01:00.000Z";
+  await store.updateRun("r_1", (r) => ({ ...r, state: "stopped", ended_at, rested: true }));
+  expect(store.runOfToken(TOKEN)).toBeUndefined();
+  await store.close();
+  store = await Store.open({ dataDir: dir, watch: false });
+  expect(store.runOfToken(TOKEN)).toBeUndefined();
+  await store.updateRun("r_1", ({ rested: _, ...r }) => ({
+    ...r,
+    state: "working",
+    ended_at: null,
+  }));
+  expect(store.runOfToken(TOKEN)?.id).toBe("r_1");
+
+  // Cancelled after it stopped, it loses the token for good.
+  await store.updateRun("r_1", (r) => ({ ...r, state: "stopped", ended_at, rested: true }));
+  await store.updateRun("r_1", ({ rested: _, ...r }) => ({ ...r, state: "cancelled" }));
+  expect(await last()).not.toHaveProperty("token_sha256");
+  await store.updateRun("r_1", (r) => ({ ...r, state: "working", ended_at: null }));
+  expect(store.runOfToken(TOKEN)).toBeUndefined();
+});
+
+test("a planning run's inbox item comes and goes in the change feed", async () => {
+  const plan: Run = { ...RUN, kind: "plan", ticket: null, terminal: "t1", state: "working" };
+  await store.writeRun(plan);
+  const before = store.changes.cursor();
+  const ended_at = "2026-12-01T12:01:00.000Z";
+  await store.updateRun("r_1", (r) => ({ ...r, state: "stopped", ended_at, rested: true }));
+  expect(store.changes.since(before).changes).toMatchObject([{ kind: "inbox" }]);
+});
+
 test("a run change names its ticket in the change feed", async () => {
   const before = store.changes.cursor();
   await store.writeRun(RUN, { token: TOKEN });

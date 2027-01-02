@@ -58,6 +58,15 @@ test("a ticket's key stands for its latest implementation run", async () => {
   expect(t.out).toEqual(["Restarted DASH-4: a new run r_next started on gpu-box."]);
 });
 
+test("a ticket's key stands for its review run while that can be restarted (§7.8)", async () => {
+  const runs = RUNS.map((r) => (r.kind === "review" ? { ...r, restartable: true } : r));
+  const t = cli((method, path) =>
+    method === "GET" ? Response.json({ runs }) : engine(method, path),
+  );
+  expect(await main(["run", "restart", "DASH-4"], t.options)).toBe(0);
+  expect(t.calls.at(-1)).toBe("POST /v1/runs/r_rev/restart");
+});
+
 test("restart prints the permission sets it approved again (§7.12)", async () => {
   const t = cli((method, path) =>
     method === "GET"

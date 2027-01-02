@@ -1891,7 +1891,8 @@ export default class BoardTicket extends View {
 
   /**
    * Restart, Take over and Cancel run on the latest implementation run
-   * (§7.8), Cancel run on a review run whose hand-off waits (§7.11), or the
+   * (§7.8), Restart and Cancel run on a review run that can be restarted,
+   * Cancel run on one whose hand-off waits (§7.11), or the
    * question before one that asks first.
    *
    * @param {any} t

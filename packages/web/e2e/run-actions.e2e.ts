@@ -97,7 +97,25 @@ test.describe("the inbox", () => {
     await expect(item.getByRole("link", { name: "Go to agent" })).toBeVisible();
   });
 
-  test("a review run's item offers only Cancel run", async ({ page, request }) => {
+  test("a stopped review run offers Restart and Cancel run", async ({ page, request }) => {
+    await signIn(page);
+    const { slug, key, run } = await ticketWithRun(request, "stopped", {
+      kind: "review",
+      status: "agent_review",
+    });
+    await openInbox(page, slug);
+    const item = inboxItem(page, key);
+    await expect(item.locator(".run-actions button")).toHaveText(["Restart", "Cancel run"]);
+    await page.route(`**/v1/runs/${run}/restart`, (route) =>
+      route.fulfill({ json: { run: { id: "r_next", node: "self" }, previous: { id: run } } }),
+    );
+    await item.getByRole("button", { name: "Restart" }).click();
+    await expect(page.getByTestId("run-action-message")).toHaveText(
+      `Restarted ${key}: a new run r_next started on self.`,
+    );
+  });
+
+  test("a blocked review run's item offers only Cancel run", async ({ page, request }) => {
     await signIn(page);
     const { slug, key } = await ticketWithRun(request, "blocked", {
       kind: "review",
@@ -260,6 +278,23 @@ test.describe("the Runs tab", () => {
     await expect(runs.nth(1).locator(".run-actions")).toHaveCount(0);
     expect(latest.id).not.toBe("");
     await expectNoSidewaysScroll(page);
+  });
+
+  test("a review run that ended without a review offers Restart, also once cancelled", async ({
+    page,
+    request,
+  }) => {
+    await signIn(page);
+    const { key } = await ticketWithRun(request, "failed", {
+      kind: "review",
+      status: "agent_review",
+    });
+    await openQuiet(page, `/tickets/${key}?tab=runs`);
+    const run = page.getByTestId("runs").locator("li").first();
+    await expect(run.locator(".run-actions button")).toHaveText(["Restart", "Cancel run"]);
+    await run.getByRole("button", { name: "Cancel run" }).click();
+    await run.getByRole("alertdialog").getByRole("button", { name: "Cancel run" }).click();
+    await expect(run.locator(".run-actions button")).toHaveText(["Restart"]);
   });
 
   test("Take over from the Runs tab moves the ticket", async ({ page, request }) => {

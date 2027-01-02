@@ -555,6 +555,7 @@
  * @property {TicketKey | null} ticket
  * @property {string | null} [run]
  * @property {RunKind | null} [run_kind]
+ * @property {true} [rested]
  * @property {string | null} [chat]
  * @property {StateCategory | null} [state_category]
  * @property {string | null} [draft]
@@ -936,6 +937,7 @@
  * @property {true} [diverged]
  * @property {number} [bridge_contract]
  * @property {true} [dropped]
+ * @property {true} [rested]
  * @property {string} [error]
  * @property {DateTime} started_at
  * @property {DateTime | null} ended_at

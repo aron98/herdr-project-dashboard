@@ -403,3 +403,41 @@ test("the tracker tells when the runs left from before are reconciled", async ()
   await never.stop();
   await never.reconciled();
 });
+
+test("a stopped run goes on only in its own live terminal, and not one handed off at a usage limit", async () => {
+  const runtime = new FakeRuntime({ topology });
+  const t = await startTracker(runtime);
+  /** A stopped run, its agent resting in a live terminal; the agent then works again. */
+  const answered = async (id: string, fields: Partial<Run>, recorded?: string) => {
+    const token = `token-${id}`;
+    const fresh = await store.writeRun(run(id), { token });
+    const { address } = await runtime.start("gpu-box", ["agent"], { labels: runLabels(fresh) });
+    await store.updateRun(id, (r) => ({
+      ...r,
+      terminal: recorded ?? address,
+      state: "stopped",
+      ended_at: NOW.toISOString(),
+      ...fields,
+    }));
+    runtime.terminal(address).status("working");
+    await runtime.settle();
+    await t.idle();
+    const outcome = { state: store.run(id)?.state, token: store.runOfToken(token)?.id };
+    await store.updateRun(id, ({ rested: _, ...r }) => ({
+      ...r,
+      state: "cancelled",
+      ended_at: NOW.toISOString(),
+      dropped: true,
+    }));
+    return outcome;
+  };
+  const ended = { state: "stopped", token: undefined } as const;
+  const limit = { account: "company", reason: "session", until: "2026-12-01T15:00:00Z" } as const;
+  expect(await answered("r_limit", { limit })).toEqual(ended);
+  // Another terminal than the one the run recorded.
+  expect(await answered("r_moved", { rested: true }, "gpu-box/t99")).toEqual(ended);
+  expect(await answered("r_rested", { rested: true })).toEqual({
+    state: "working",
+    token: "r_rested",
+  });
+});

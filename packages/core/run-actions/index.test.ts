@@ -9,6 +9,7 @@ import {
   runActionFailed,
   runActionPath,
   runActionQuestion,
+  runOfKey,
   runTabActions,
   runTabOffer,
 } from "./index.ts";
@@ -80,6 +81,15 @@ describe("inboxRunActions", () => {
     expect(inboxRunActions({ kind: "agent_blocked", ticket: null, run: "r_1" })).toEqual([
       "cancel",
     ]);
+  });
+  test("a stopped review or planning run the engine can restart offers that too (§7.8)", () => {
+    const review = { ...impl, run_kind: "review", state_category: "review" } as const;
+    const plan = { ticket: null, run: "r_1", run_kind: "plan" } as const;
+    for (const run of [review, plan]) {
+      const item = { ...run, restartable: true };
+      expect(inboxRunActions({ kind: "agent_stopped", ...item })).toEqual(["restart", "cancel"]);
+      expect(inboxRunActions({ kind: "agent_blocked", ...item })).toEqual(["cancel"]);
+    }
   });
   test("an item that doesn't say its run's kind offers cancel only", () => {
     expect(inboxRunActions({ kind: "agent_stopped", ticket: "DASH-4", run: "r_1" })).toEqual([
@@ -292,5 +302,33 @@ describe("runTabOffer: a review run whose hand-off waits (§7.11)", () => {
   test("a stopped review run that doesn't wait offers nothing", () => {
     const { handoff_wait: _, ...over } = waiting;
     expect(runTabOffer(over, latest, true).actions).toEqual([]);
+  });
+});
+
+describe("a review run that can be restarted (§7.8)", () => {
+  const review = {
+    id: "r_2",
+    kind: "review",
+    state: "stopped",
+    terminal: "t2",
+    started_at: "2026-12-01T13:00:00Z",
+    restartable: true,
+  } as const;
+  const impl = { id: "r_1", kind: "implement", started_at: "2026-12-01T12:00:00Z" } as const;
+
+  test("the Runs tab offers Restart, and Cancel run unless it is cancelled already", () => {
+    for (const active of [true, false, null]) {
+      expect(runTabOffer(review, impl, active).actions).toEqual(["restart", "cancel"]);
+      const cancelled = { ...review, state: "cancelled" } as const;
+      expect(runTabOffer(cancelled, impl, active).actions).toEqual(["restart"]);
+    }
+  });
+
+  test("its ticket's key stands for it, but not for take over", () => {
+    expect(runOfKey([impl, review], "restart")?.id).toBe("r_2");
+    expect(runOfKey([impl, review], "cancel")?.id).toBe("r_2");
+    expect(runOfKey([impl, review], "take-over")?.id).toBe("r_1");
+    const { restartable: _, ...over } = review;
+    expect(runOfKey([impl, over], "restart")?.id).toBe("r_1");
   });
 });

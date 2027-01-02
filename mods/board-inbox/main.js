@@ -7,7 +7,8 @@
  *   the draft view (§9.1, also `board-ticket`); a dismissible line (`auto_done`, `schedule_skipped`, `state_removed`) has
  *   a × (or Delete) that dismisses it. With an engine that has no dismiss
  *   endpoint yet, the buttons are hidden and the view says why.
- * - An `agent_blocked` line has "Go to agent" (or `g`): the agent's
+ * - An `agent_blocked` line, and an `agent_stopped` one whose agent rests,
+ *   has "Go to agent" (or `g`): the agent's
  *   terminal, natively or attached through the engine (§7.10).
  * - The selected `agent_stopped` or `agent_blocked` line offers the run
  *   actions (§7.8) under it: Restart (`r`), Take over (`t`) and Cancel run

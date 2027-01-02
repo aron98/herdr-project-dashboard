@@ -1,16 +1,17 @@
 /**
  * `board run restart | cancel | take-over <run id or KEY>` (§7.8, §13.4):
  * the person's actions on a run, for scripts and for when no view is at
- * hand. A ticket's key stands for its latest implementation run.
+ * hand. A ticket's key stands for its latest implementation run, or for a
+ * review run of it that can be restarted (`runOfKey`).
  */
 import { type RunKind, TICKET_KEY_PATTERN } from "@herdr-board/core";
 import {
-  latestImplementationRun,
   RUN_ACTIONS,
   type RunAction,
   runActionDone,
   runActionFailed,
   runActionPath,
+  runOfKey,
 } from "@herdr-board/core/run-actions";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, EngineClient } from "../client.ts";
@@ -21,18 +22,22 @@ export const RUN_USAGE = `Usage: board run restart | cancel | take-over <run id 
   restart     End the run if it is under way, and start a new one for its
               ticket on the same node, in the same worktree. It approves
               the permission sets you had approved for the run again, and
-              prints them
+              prints them. A review or planning run is restarted once it
+              has stopped, failed or been cancelled: the same submission is
+              reviewed, or the same request planned, again
   take-over   End the run; the ticket goes back to where agents pick it up,
               set to agent: never
   cancel      End the run, or mark a stopped one cancelled; the ticket stays
 
-A ticket's key (DASH-4) stands for its latest implementation run.`;
+A ticket's key (DASH-4) stands for its latest implementation run, or for
+restart and cancel its review run when that ended without a review.`;
 
 interface RunLike {
   id: string;
   kind: RunKind;
   ticket: string | null;
   started_at: string;
+  restartable?: true;
 }
 
 export async function runCommand(argv: readonly string[], context: CliContext): Promise<number> {
@@ -42,7 +47,7 @@ export async function runCommand(argv: readonly string[], context: CliContext): 
   const args = parseArgs(rest, {});
   const [target] = positionals(args, ["the run's id or the ticket's key"], RUN_USAGE);
   const client = await EngineClient.connect(context);
-  const { id, subject } = await resolveRun(client, target as string);
+  const { id, subject } = await resolveRun(client, target as string, action);
   let answer: unknown;
   try {
     answer = await client.post(runActionPath(id, action));
@@ -61,18 +66,19 @@ export async function runCommand(argv: readonly string[], context: CliContext): 
 }
 
 /**
- * The run a target names: a ticket's key stands for its latest
- * implementation run; anything else is a run's id.
+ * The run a target names: a ticket's key stands for the run `runOfKey`
+ * says; anything else is a run's id.
  */
 async function resolveRun(
   client: EngineClient,
   target: string,
+  action: RunAction,
 ): Promise<{ id: string; subject: string }> {
   if (!TICKET_KEY_PATTERN.test(target)) return { id: target, subject: `run ${target}` };
   const { runs } = await client.get<{ runs: RunLike[] }>(
     `/v1/tickets/${encodeURIComponent(target)}/runs`,
   );
-  const latest = latestImplementationRun(runs ?? []);
+  const latest = runOfKey(runs ?? [], action);
   if (!latest) throw new CliError(`${target} has no implementation run`);
   return { id: latest.id, subject: target };
 }
