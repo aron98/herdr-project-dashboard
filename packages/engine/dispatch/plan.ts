@@ -129,9 +129,8 @@ export function placeProjectRun(
   const { store, topology } = options;
   const placement = placeTicket(topology, store, project, { labels: [] }, options.reachability, {
     requires: planRequirements(store, project, profile),
-    hasRoom: (n) =>
-      capacityFor(store, topology, project, kind, n) === true &&
-      projectRunSignedOut(options, project, kind, profile, n) === undefined,
+    hasRoom: (n) => capacityFor(store, topology, project, kind, n) === true,
+    signedOut: (n) => projectRunSignedOut(options, project, kind, profile, n) !== undefined,
   });
   const words = PROJECT_RUNS[kind];
   if (!placement.ok) {

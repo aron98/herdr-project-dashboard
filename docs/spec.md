@@ -172,7 +172,7 @@ line: glyph, ticket key, title, why it is here, and age.
 |---|---|---|
 | `human_review` | `◐` | A ticket entered the human review state |
 | `agent_blocked` | `⛔` | An agent run reports `blocked` (it is asking something, or is signed out on its worker, §7.8) |
-| `agent_stopped` | `✕` | A run ended without submitting, or failed |
+| `agent_stopped` | `✕` | A run ended without submitting, or failed; or its hand-off waits while its agent is signed out on its worker (§7.8) |
 | `state_removed` | `⇄` | A workflow change removed the ticket's state, so it moved to the first `todo` state or the one chosen in the workflow editor (§6.4; informational) |
 | `integration_failed` | `⚠` | The ticket's branch didn't integrate cleanly, or its pull request couldn't be approved or set to merge, so it stays in `human_review` (§8.5) |
 | `pr_closed` | `⊗` | The ticket's pull request was closed without merging, or deleted; an approved ticket goes back to human review (§8.5) |
@@ -2365,7 +2365,8 @@ and one whose terminal alone went as its ticket closed records when that was
 `account`, `model`, `effort` and `tier`; one that hit a usage limit records
 the `limit` (account, reason, reset time), and a hand-off links the two runs
 with `handed_off_to` and `handed_off_from`; one whose hand-off was refused
-records why (`handoff_refused`, §7.12). A run whose agent stands, or ended,
+records why (`handoff_refused`, §7.12), and one whose hand-off waits for its
+agent's login why while it does (`handoff_held`, §7.8). A run whose agent stands, or ended,
 at its sign-in screen records `sign_in`: the agent, which login it is and
 since when (§7.8).
 Every run records its `permissions` (§7.12): the granted `sets` (`default`
@@ -2807,7 +2808,8 @@ The node:
 3. Otherwise the first worker, in the order of the global config, that has
    every required capability, is reachable and ready (§4.3), has room
    (§7.4) and where the run's agent isn't known to be signed out (§7.8);
-   when there is none of these, the ticket waits. Planning runs and chats
+   when there is none of these, the ticket waits: for the login, which the
+   person is told of, when one of them has room, else for room. Planning runs and chats
    choose the same way.
 
 Review and rework runs go to the node of the ticket's latest
@@ -3089,10 +3091,19 @@ Profiles can point to their own template (§12.3).
     expired. The person's answer (the agent goes on, or the run is
     cancelled, restarted or taken over) closes the item;
   - **the node check** (§4.7), when its last result is that the login has
-    expired. Unless such a run's item says so, each waiting ticket has a
-    notice of its own (§7.3). A check from before such a run's stop isn't
+    expired. A check from before such a run's stop isn't
     reused (§4.3). A login that is only not found is a guess and
     holds nothing by itself.
+
+  **Nothing waits for a login without a word to the person**, and the word
+  goes once it no longer holds:
+
+  | What waits | How the person knows | Until |
+  |---|---|---|
+  | A ready ticket (also one a schedule made), a review, a rework or fix run, a run that continues one that asked for more sets (§7.12) | The signed-out run's own item, else a notice on the ticket, "agent signed out: claude on gpu-box" (§7.3) | The login works, or no run of the ticket would use it: it goes to another worker or agent, left its state, is `agent: never` |
+  | The hand-off (§7.11) of an implementation, review, planning or chat run | The `agent_stopped` item of the stopped run, "its hand-off waits: claude on gpu-box is signed out: …", whatever else the inbox says, and the Runs tab or the chat. The run records it (`handoff_held`) | It starts, is dropped (cancel, take over, End chat), or waits for something else |
+  | A planning run, a chat opened or reopened | The refusal (`node_unavailable`), which names the worker and the fix | They ask again |
+  | The person's restart of a run | The refusal (`agent_signed_out`) | They ask again |
 
   The person's **restart** is an answer too: it starts whatever a run saw,
   and is refused (`agent_signed_out`) only when a new check still finds the
@@ -3737,7 +3748,7 @@ notices when an agent says its account is out.
 once, without the stop grace:
 1. Its agent is killed and the run ends as `stopped`, recording the `limit`
    (account, reason, reset time). It raises no `agent_stopped` item, unless
-   its ticket is `agent: never` (below).
+   its ticket is `agent: never` or the hand-off waits for a login (below).
 2. A new run of the same kind starts for the ticket, on the same node, with
    the same profile, routed again (the marked account is now skipped): an
    implementation run in the same worktree and branch, a review run in the
@@ -3782,6 +3793,10 @@ once, without the stop grace:
    - a chat run (§9.3): **End chat**, in the `accounts_exhausted` item's
      list and in the chat, which drops the waiting hand-off and ends the
      chat.
+
+   A hand-off whose agent is signed out on its node waits too, and the
+   stopped run then has an `agent_stopped` item that says so, whatever its
+   kind (§7.8).
 
    A hand-off that can't start for another reason (its node can't take runs
    or is no longer in the config, the limits, no account that could ever
@@ -5307,7 +5322,7 @@ also after an engine restart:
   the engine ends its run (`ended: deleted`) within seconds, or at once when
   a chat of the project is opened or reopened.
 
-The ended run's token is revoked, as for any run. A chat run raises no `agent_stopped` item, since resting is its
+The ended run's token is revoked, as for any run. A chat run raises no `agent_stopped` item (but for a hand-off that waits for a login, §7.8), since resting is its
 normal state: a resting chat run stays `working`, no stop grace applies
 and a draft doesn't make it `submitted` (§7.8). A chat run whose terminal exits
 by itself, or that can't start, is `failed` with its `error`, shown in the
@@ -5369,7 +5384,8 @@ off).
   `open`, the `seq` of its last message (`last_seq`), the `seq`s of the
   messages that wait (`queued`), so a view that reads only new messages
   knows when an older one was delivered, and, while its hand-off waits,
-  `handoff_wait: { until }` (`null` when no account is what it waits for).
+  `handoff_wait: { until, reason? }` (`until` is `null` when no account is
+  what it waits for; `reason` says that its agent is signed out, §7.8).
 
 **Messages.** A person's message holds at most 8,000 characters and a reply
 at most 32,000; longer ones are refused (400 `message_too_long`). A message
@@ -5499,7 +5515,7 @@ cause is resolved:
 | `review_exhausted` | The same, when the latest review rejected and no rounds are left | The ticket stays in that state |
 | `triage` | A ticket in any other state whose `on_enter` has `notify` (D32), or that waits for the person to accept an outsider's text (`from_outside`, §14.7), in any state that isn't `done` or `cancelled` | The ticket stays in that state, or waits |
 | `agent_blocked` | A run in state `blocked`, also a planning run, or one whose agent rests at its sign-in screen (§7.8) | The run is blocked, or its agent stands there |
-| `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it, until that hand-off is refused (`handoff_refused`, §7.12) or, for an implementation run, while the ticket is `agent: never`; never a chat run, whose chat shows how it ended (§9.3) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
+| `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it, until that hand-off is refused (`handoff_refused`, §7.12) or, for an implementation run, while the ticket is `agent: never`; never a chat run, whose chat shows how it ended (§9.3). Also any run, a chat's too, whose hand-off waits while its agent is signed out on its node (`handoff_held`, §7.8) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it. For a hand-off that waits for a login: it still waits for it |
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |
 | `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a project or ticket (`project: null`), giving the earliest reset (`until`) and what waits (`waiting`: each one's project, ticket and title, run kind, whether it waits for a hand-off and of which run, its reset and since when) | Something waits for an account |
@@ -6567,9 +6583,10 @@ with the author `human`:
   starts from the time of the write (§10).
 - `GET /v1/tickets/:key/runs` answers `{ runs }`, the ticket's runs in the
   order they started; an unknown ticket is a 404. A run that stopped at a
-  usage limit and whose hand-off waits (§7.11) has `handoff_wait: { until }`:
+  usage limit and whose hand-off waits (§7.11) has `handoff_wait: { until, reason? }`:
   the time an account that fits is available again, as the dispatcher last
-  found it, or `null` when the hand-off isn't waiting for an account.
+  found it, or `null` when the hand-off isn't waiting for an account;
+  `reason` says that its agent is signed out on its node (§7.8).
 - The run actions (§7.8), human token only, take no body. `restart` answers
   `{ run, previous }`: the new run, which may already have `failed` (with
   `error`, as from the dispatcher), and the replaced one. `cancel` answers

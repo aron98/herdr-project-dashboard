@@ -129,6 +129,11 @@ export const RunSchema = z
      */
     handoff_refused: z.string().min(1).optional(),
     /**
+     * Why its hand-off waits while its agent is signed out on the node
+     * (§7.8), for its `agent_stopped` item; removed once it doesn't.
+     */
+    handoff_held: z.string().min(1).optional(),
+    /**
      * An implementation run's expected head (§7.5, §8.5): the head of
      * `board/<KEY>` on the remote that its preparation fetched and took in,
      * which its push may replace and nothing else; `""` when the remote had
@@ -219,10 +224,17 @@ export type Run = z.infer<typeof RunSchema>;
  * (§7.11).
  */
 export type ListedRun = Run & {
-  /**
-   * `until`: when an account that fits is available again; `null` when the
-   * hand-off isn't waiting for an account (it starts with the dispatcher's
-   * next pass, or something else holds it back, such as its node).
-   */
-  handoff_wait?: { until: string | null } | undefined;
+  handoff_wait?: HandoffWait | undefined;
 };
+
+/** What a hand-off waits for (§7.11). */
+export interface HandoffWait {
+  /**
+   * When an account that fits is available again; `null` when the hand-off
+   * isn't waiting for an account (it starts with the dispatcher's next
+   * pass, or something else holds it back, such as its node).
+   */
+  until: string | null;
+  /** Why it waits while its agent is signed out on its node (§7.8). */
+  reason?: string;
+}

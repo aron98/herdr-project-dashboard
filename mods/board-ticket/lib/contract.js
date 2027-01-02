@@ -933,6 +933,7 @@
  * @property {string} [handed_off_from]
  * @property {string} [handed_off_to]
  * @property {string} [handoff_refused]
+ * @property {string} [handoff_held]
  * @property {"" | string} [expected_head]
  * @property {true} [diverged]
  * @property {number} [bridge_contract]

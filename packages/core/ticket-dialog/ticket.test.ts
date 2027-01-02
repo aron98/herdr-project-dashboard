@@ -385,6 +385,10 @@ describe("runs tab", () => {
       "waiting for an account until 2026-12-01 15:00",
     ]);
     expect(waiting(null)).toEqual(["waiting for its hand-off to start"]);
+    const signedOut = { until: null, reason: "claude on self is signed out" };
+    expect(runText({ ...run, handoff_wait: signedOut }).handoffs).toEqual([
+      "waiting for its hand-off to start: claude on self is signed out",
+    ]);
     // One refused for its permission sets doesn't wait any more (§7.12).
     expect(runText({ ...old, handed_off_to: undefined, handoff_refused: "no sandbox" })).toEqual(
       expect.objectContaining({ handoffs: ["its hand-off was refused: no sandbox"] }),

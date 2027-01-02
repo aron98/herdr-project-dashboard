@@ -20,7 +20,7 @@ import { restartRun } from "./actions.ts";
 import { type ChatStart, startChatRun } from "./chat.ts";
 import { CleanupRetries, cleanupClosedTerminals, cleanupWorktrees } from "./cleanup.ts";
 import { dropRefusedGrants, SignOffError } from "./elevation.ts";
-import { pendingHandoffs, startHandoff } from "./handoff.ts";
+import { pendingHandoffs, recordHeldHandoffs, startHandoff } from "./handoff.ts";
 import { integrateOptions } from "./integrate.ts";
 import { findNode, planDispatch, raiseNodeUnreachable } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
@@ -410,7 +410,8 @@ export class Dispatcher {
 
   /**
    * Starts the project's waiting hand-offs (§7.11), the longest-waiting
-   * first. One for which no account fits waits, noted in `waits`; one that
+   * first. One for which no account fits waits, noted in `waits`; one whose
+   * agent is signed out waits with its run's item saying so (§7.8); one that
    * can't start for another reason (its node, the limits, no account that
    * could ever take it) is reported and tried again by the next pass.
    */
@@ -420,6 +421,7 @@ export class Dispatcher {
     waits: PendingWait[],
     results: StartRunResult[],
   ): Promise<void> {
+    const held = new Map<string, string>();
     for (const run of pendingHandoffs(this.options.store, project)) {
       if (this.stopped) return;
       const current = this.options.store.project(project.slug) ?? project;
@@ -428,6 +430,10 @@ export class Dispatcher {
         outcome = await startHandoff({ ...this.startOptions(), reachability }, current, run);
       } catch (error) {
         this.onError(error);
+        continue;
+      }
+      if ("signedOut" in outcome) {
+        held.set(run.id, outcome.signedOut);
         continue;
       }
       // Cancelled, taken over or moved on while another hand-off started.
@@ -463,6 +469,7 @@ export class Dispatcher {
         );
       }
     }
+    await recordHeldHandoffs(this.options.store, project, held);
   }
 
   /**

@@ -96,11 +96,11 @@ export function chatStatus(chat: ChatView, now: Date): ChatStatus {
   }
   if (!chat.open) return endedStatus(run);
   if (chat.handoff_wait !== undefined) {
-    const { until } = chat.handoff_wait;
+    const { until, reason } = chat.handoff_wait;
     return say(
       "waiting",
       until === null
-        ? "The agent's account reached its usage limit. Waiting to go on in a new run."
+        ? `The agent's account reached its usage limit. Waiting to go on in a new run${reason === undefined ? "." : `: ${sentence(reason)}`}`
         : `Waiting for an account until ${resetText(until, now)}.`,
     );
   }

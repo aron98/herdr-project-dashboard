@@ -715,10 +715,10 @@ function handoffTexts(run: ListedRun, runs: readonly Run[]): string[] {
   }
   if (run.handed_off_to !== undefined) lines.push(`handed off to ${other(run.handed_off_to)}`);
   if (run.handoff_wait !== undefined) {
-    const { until } = run.handoff_wait;
+    const { until, reason } = run.handoff_wait;
     lines.push(
       until === null
-        ? "waiting for its hand-off to start"
+        ? `waiting for its hand-off to start${reason === undefined ? "" : `: ${reason}`}`
         : `waiting for an account until ${shortTime(until)}`,
     );
   }

@@ -10,6 +10,7 @@ import {
   combineRequirements,
   DEFAULT_PERMISSION_SET,
   deriveInbox,
+  isRunInProgress,
   latestImplementationRun,
   latestReview,
   missingCapabilities,
@@ -24,6 +25,7 @@ import {
   readiness,
   readyTickets,
   resolveProfile,
+  reviewProfile,
   runCapacity,
   type Ticket,
   ticketNeeds,
@@ -105,6 +107,13 @@ export interface PlaceOptions {
    * without it.
    */
   hasRoom?: ((node: string) => boolean) | undefined;
+  /**
+   * Whether the run's agent is signed out on a node (§7.8): such a worker
+   * comes after one that could take the run now, but before a full one, so
+   * the run waits for the login, which the person is told of, and not
+   * silently for room. Nowhere without it.
+   */
+  signedOut?: ((node: string) => boolean) | undefined;
 }
 
 /**
@@ -186,8 +195,8 @@ function candidates(
  * - Otherwise the default node (the project's, else the global one), when it
  *   has every required capability (without requirements, it always does).
  * - Otherwise the first worker, in config order, that has them all, is
- *   reachable and ready, and has room (`hasRoom`); one without room when
- *   none has any.
+ *   reachable and ready, has room (`hasRoom`) and where its agent isn't
+ *   signed out (`signedOut`); else one with room, else the first.
  *
  * The node must be in the config, have the `worker` role and have been
  * reachable and ready at the last check (`reachability`). Before a check has
@@ -247,6 +256,7 @@ export function placeTicket(
   // The default node lacks a capability: the workers that have them all.
   const capable: NodeChoice = { node: choice.node, source: "capability" };
   let full: NodeSpec | undefined;
+  let out: NodeSpec | undefined;
   const down: { node: NodeSpec; reachable: boolean }[] = [];
   let unseen = false;
   for (const node of nodes) {
@@ -260,11 +270,15 @@ export function placeTicket(
       continue;
     }
     if (options.hasRoom === undefined || options.hasRoom(node.name)) {
-      return { ok: true, node, choice: { ...capable, node: node.name } };
+      if (options.signedOut?.(node.name) !== true) {
+        return { ok: true, node, choice: { ...capable, node: node.name } };
+      }
+      out ??= node;
     }
     full ??= node;
   }
-  if (full) return { ok: true, node: full, choice: { ...capable, node: full.name } };
+  const waits = out ?? full;
+  if (waits) return { ok: true, node: waits, choice: { ...capable, node: waits.name } };
   // A capable worker no check has seen yet may still take the run: wait
   // without a notice rather than name only the ones that are down.
   if (unseen) {
@@ -449,7 +463,7 @@ export async function planDispatch(
   const { topology, reachability, now } = options;
   const skipped: DispatchSkip[] = [];
   try {
-    await resolveNodeNotices(store, topology, reachability, project.slug);
+    await resolveNodeNotices(store, topology, reachability, project.slug, options);
   } catch {
     // An invalid runtime/inbox.json; raising a notice below reports it.
   }
@@ -486,11 +500,9 @@ export async function planDispatch(
         now,
         marks: options.accountMarks,
       });
-    // Among several capable workers, one whose agent is signed out comes last.
-    const hasRoom = (node: string) =>
-      capacityFor(store, topology, project, "implement", node) === true && out(node) === undefined;
     const placement = placeTicket(topology, store, project, candidate.ticket, reachability, {
-      hasRoom,
+      hasRoom: (node) => capacityFor(store, topology, project, "implement", node) === true,
+      signedOut: (node) => out(node) !== undefined,
     });
     if (!placement.ok && placement.unchecked) {
       skipped.push({ ticket: candidate.ticket.key, reason: placement.message });
@@ -600,6 +612,7 @@ export async function resolveNodeNotices(
   topology: Topology,
   reachability: NodesResponse | undefined,
   project?: string,
+  options: SignInOptions = {},
 ): Promise<number> {
   if (reachability === undefined) return 0;
   const inbox = store.inbox();
@@ -611,16 +624,11 @@ export async function resolveNodeNotices(
     const ticket = p && n.ticket !== null ? store.ticket(n.project, n.ticket) : undefined;
     if (!p || !ticket) return true;
     if (isSignedOutReason(n.reason)) {
-      // A run of its started since, on a worker where its agent is signed in: it no longer waits.
-      const started = store
-        .runs()
-        .some(
-          (r) =>
-            r.project === n.project &&
-            r.ticket === n.ticket &&
-            Date.parse(r.started_at) > Date.parse(n.since),
-        );
-      return !started && stillSignedOut(n.reason as string, topology, reachability);
+      const reason = n.reason as string;
+      return (
+        stillSignedOut(reason, topology, reachability) &&
+        waitsSignedOut(store, topology, p, ticket, reachability, reason, options)
+      );
     }
     const now = waitReason(store, topology, p, ticket, reachability);
     // A notice whose reason no longer holds goes; the next pass raises the right one.
@@ -636,6 +644,77 @@ export async function resolveNodeNotices(
     dismissed: (inbox.dismissed ?? []).filter((d) => ids.has(d.id)),
   });
   return dropped;
+}
+
+/** The time and the accounts' marks a run would be routed with (§7.11); now and none by default. */
+type SignInOptions = Partial<Pick<PlanOptions, "now" | "accountMarks">>;
+
+/**
+ * Whether the ticket's next run would still wait for the login that `reason`
+ * names (§7.8): not once it goes to another node or uses another login, nor
+ * while no run of it is due (one is under way, agents may not take it).
+ */
+function waitsSignedOut(
+  store: Store,
+  topology: Topology,
+  project: Project,
+  ticket: Ticket,
+  reachability: NodesResponse,
+  reason: string,
+  options: SignInOptions,
+): boolean {
+  const now = options.now ?? new Date();
+  const { workflow, slug } = project;
+  const runs = store.runs().filter((r) => r.project === slug && r.ticket === ticket.key);
+  const category = workflow.states.find((s) => s.id === ticket.status)?.category;
+  const reviewer = reviewProfile(workflow, ticket.status);
+  const kind = reviewer === undefined ? "implement" : "review";
+  if (runs.some((r) => r.kind === kind && isRunInProgress(r) && r.submitted_at === undefined)) {
+    return false;
+  }
+  let profile = reviewer;
+  if (profile === undefined) {
+    if (ticket.agent === "never") return false;
+    if (category === "active") {
+      profile = latestImplementationRun(runs)?.profile ?? dispatchProfile(workflow, ticket.status);
+    } else {
+      const settings = effectiveSettings(store, project);
+      const ready = readiness(ticket, store.tickets(slug), runs, {
+        workflow,
+        now,
+        maxRounds: settings.maxRounds,
+        humanReview: settings.humanReview,
+        permissionWait: (t) => signOffWait(store, project, t),
+        reviewOf: (key) => latestReview(store.reviews(slug), key) ?? null,
+      });
+      if (!ready.ready) return false;
+      profile = dispatchProfile(workflow, ready.to);
+    }
+  }
+  const out = (node: string) =>
+    signedOutFor({ store, topology, reachability }, project, {
+      kind,
+      ticket,
+      profile,
+      node,
+      now,
+      marks: options.accountMarks,
+    });
+  let node =
+    category === "active" || category === "review"
+      ? worktreeNode(store, topology, project, ticket)
+      : undefined;
+  if (node === undefined) {
+    const placement = placeTicket(topology, store, project, ticket, reachability, {
+      hasRoom: (n) => capacityFor(store, topology, project, kind, n) === true,
+      signedOut: (n) => out(n) !== undefined,
+    });
+    if (!placement.ok) return placement.unchecked;
+    node = placement.node;
+  }
+  // Its node is being checked: the notice stays until the check has answered.
+  if (!reachability.nodes.some((n) => n.node === node.name)) return true;
+  return out(node.name)?.reason === reason;
 }
 
 /**

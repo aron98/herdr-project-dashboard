@@ -100,7 +100,9 @@ export type InboxRun = Pick<Run, "id" | "kind" | "ticket" | "state" | "started_a
       | "dropped"
       | "limit"
       | "chat"
+      | "ended"
       | "handoff_refused"
+      | "handoff_held"
       | "elevation_requested"
       | "node"
       | "sign_in"
@@ -478,6 +480,27 @@ function projectCandidates(
           ...(signedOut !== undefined ? { reason: signedOut } : {}),
         },
         run.started_at,
+      );
+    } else if (
+      run.state === "stopped" &&
+      run.handoff_held !== undefined &&
+      run.ended === undefined &&
+      !(run.kind === "implement" && ticket?.agent === "never")
+    ) {
+      // Its hand-off waits for the person to sign its agent in (§7.8); the
+      // engine keeps the field only while it does, whatever the kind of run.
+      add(
+        {
+          id: itemId("agent_stopped", project.slug, run.id),
+          kind: "agent_stopped",
+          ticket: run.ticket,
+          run: run.id,
+          run_kind: run.kind,
+          ...(run.chat !== undefined ? { chat: run.chat } : {}),
+          ...(ticket ? { state_category: category(ticket) ?? null } : {}),
+          reason: `its hand-off waits: ${run.handoff_held}`,
+        },
+        run.ended_at ?? run.started_at,
       );
     } else if (run.kind !== "chat" && (run.state === "stopped" || run.state === "failed")) {
       // Its hand-off, or the accounts_exhausted item while that waits, stands for it (§7.11).

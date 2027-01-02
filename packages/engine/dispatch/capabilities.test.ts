@@ -283,18 +283,22 @@ describe("placing by capability (§7.3)", () => {
     }
   });
 
-  test("a signed-out notice goes once a run of its ticket started on another worker (§7.8)", async () => {
-    await open({ tickets: { "DASH-1": ["labels: ['needs:company-vpn']"] } });
+  test("a signed-out notice stays while its run would go there, and goes once it can go elsewhere (§7.8)", async () => {
+    await open({
+      tickets: { "DASH-1": ["labels: ['needs:company-vpn']"] },
+    });
     const options = await nodes();
-    for (const node of options.reachability?.nodes ?? []) {
-      if (node.node === "gpu-box") node.logins = [{ agent: "claude", state: "expired" }];
-    }
+    const logins = (node: string, state: "expired" | "valid") => {
+      const view = options.reachability?.nodes.find((n) => n.node === node);
+      if (view) view.logins = [{ agent: "claude", state }];
+    };
+    logins("gpu-box", "expired");
+    logins("laptop", "expired");
     const reason = "agent signed out: claude on gpu-box";
     await raiseNodeUnreachable(store, project(), ticket("DASH-1"), NOW, reason);
     await resolveNodeNotices(store, topology, options.reachability);
     expect(stopped()).toEqual([["DASH-1", reason]]);
-    const started_at = new Date(NOW.getTime() + 1000).toISOString();
-    await store.writeRun(run("a", { ticket: "DASH-1", node: "laptop", started_at }));
+    logins("laptop", "valid");
     await resolveNodeNotices(store, topology, options.reachability);
     expect(stopped()).toEqual([]);
   });

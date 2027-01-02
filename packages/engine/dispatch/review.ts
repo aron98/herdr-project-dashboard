@@ -215,9 +215,9 @@ export function runNode(
     node = worktree;
   } else {
     const placement = placeTicket(topology, store, project, ticket, reachability, {
-      hasRoom: (n) =>
-        capacityFor(store, topology, project, kind, n, replaced) === true &&
-        ticketRunSignedOut(store, project, ticket, kind, profile, n, options) === undefined,
+      hasRoom: (n) => capacityFor(store, topology, project, kind, n, replaced) === true,
+      signedOut: (n) =>
+        ticketRunSignedOut(store, project, ticket, kind, profile, n, options) !== undefined,
     });
     if (!placement.ok) {
       if (!placement.unchecked && isCapabilityReason(placement.reason)) {
