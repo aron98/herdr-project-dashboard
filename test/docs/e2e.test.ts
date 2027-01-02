@@ -9,8 +9,8 @@ const checklistFile = "docs/e2e.md";
 const checklist = read(checklistFile);
 const plan = read("docs/implementation-plan.md");
 
-/** Milestones the checklist must cover: M2 to M12 (M0 and M1 have no manual checks). */
-const milestones = Array.from({ length: 11 }, (_, i) => i + 2);
+/** Milestones the checklist must cover: M0, M1 and M14 have no manual checks. */
+const milestones = Array.from({ length: 17 }, (_, i) => i + 2).filter((n) => n !== 14);
 
 /** Milestone titles from plan §3 headings (`### M5: Agent dispatch`). */
 function planTitles(): Map<number, string> {
@@ -52,7 +52,7 @@ const slug = (heading: string) =>
     .replace(/ /g, "-");
 
 describe("docs/e2e.md", () => {
-  test("has a section for every milestone M2 to M12, titled as in plan §3", () => {
+  test("has a section for every milestone from M2 with manual checks, titled as in plan §3", () => {
     const titles = planTitles();
     for (const n of milestones) {
       const title = titles.get(n);

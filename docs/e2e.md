@@ -843,6 +843,79 @@ it to ask the person a question before starting (status `blocked`,
       request never reaches the engine. Approved, the engine refuses it as
       unauthenticated, because the sandbox has no token (M12-c). `[M12-d]`
 
+## M13: Self-update
+
+> **Done when:** (a) an engine installed with `board engine install` on a
+> remote node, on the `stable` channel, picks up a newly tagged release by
+> itself: it verifies the signature, replaces its binary, restarts without
+> ending any agent run and migrates the data folder if the release needs it;
+> (b) it rolls back by itself when the new binary fails its health check;
+> (c) a release whose contract range leaves out a worker's `board` or
+> `board-bridge` waits, names the worker, and installs once it is updated;
+> (d) an engine with the channel `off` never updates by itself; (e) a CLI or
+> mod older than the engine's contract says so and how to update.
+
+**Setup:** R, with real releases. `homelab` runs release N, installed with
+`board engine install --on homelab --bin <its board-engine> --update
+stable`; its `[update] interval` is `1h`, and `checked_at` in
+`GET /v1/engine/update` says when it last checked. Releases N+1 and N+2 are
+tagged during the run. Every release is public and its tag can't be moved,
+so use small, real ones.
+
+- [ ] The release workflow passes for N, and with every asset, `SHA256SUMS`
+      and `SHA256SUMS.minisig` downloaded into a folder, `bun run
+      verify-release <folder> --tag v<N> --all` passes. `board engine status`
+      shows version N, and `GET /v1/health` has `update.channel` `stable` and
+      `can_switch` `true`. `[M13-a]`
+- [ ] Installed over an engine of an older data format, N leaves a commit
+      before and after each step in the data folder's `git log`, and every
+      project and ticket is as before. Otherwise link the CI run of
+      `test/fake-runtime/update.e2e.test.ts`, which migrates and rolls back
+      across a migration. `[M13-a]`
+- [ ] Publish N+1. Shortly before the next check (`checked_at` plus 1 h),
+      start a run on `gpu-box` that lasts at least 15 minutes (for example, a
+      ticket that asks for `sleep 300` three times, one after the other),
+      and do nothing else. Within a few minutes of the check the engine runs
+      N+1 and raises
+      `update_done`; `~/.local/bin/board-engine.previous` is N. The run, still
+      working across the restart, kept its terminal, and its later `board
+      submit` is accepted. `board engine update --check` finds nothing newer.
+      `[M13-a]`
+- [ ] Set `channel = "off"`, then publish N+2. The engine raises one
+      `update_available` item and is still on N+1 after more than an hour.
+      `[M13-d]`
+- [ ] Start a run on `gpu-box` that lasts through this item and the next (at
+      least 20 minutes), and put a `board` built with `BOARD_CONTRACT = 3`
+      there (`board nodes setup --on gpu-box --bin <it>`). Wait until `board
+      engine status` lists `gpu-box` as not ready for its contract (up to 5
+      minutes), and only then set `channel = "stable"`. `board engine update
+      --check --json` says `contract_blocked` and names `gpu-box`, a second
+      `update_available` item says what N+2 waits for, and the engine stays
+      on N+1. The `board-bridge` half is covered by
+      `packages/engine/update/service.test.ts` in CI (link the run).
+      `[M13-c]`
+- [ ] Watch `GET /v1/health`, and run `board nodes setup --on gpu-box --bin
+      <N+2's board>`. After the next node check (about 30 s for a worker that
+      isn't ready) the engine switches by itself. Only once `version` is N+2
+      and `update.state` is `switching`, and within 60 s, run `hc kill
+      board-engine` on `homelab`. N+1 comes back by itself, the data folder
+      is as before, and `update_failed` names N+2. (If N+1 was killed before
+      the switch, start it with `~/.local/bin/board-engine-start` and
+      repeat.) `[M13-b]` `[M13-c]`
+- [ ] The next check doesn't try N+2: `board engine update --check` says it
+      is marked failed. `board engine update` then installs it on request,
+      and the mark is gone. `[M13-b]`
+- [ ] On a machine or user account with no engine and no `client.toml` (not
+      `homelab`, nor the laptop's own account), with a fresh data folder:
+      build the engine from a checkout with `BOARD_CONTRACT` and
+      `BOARD_MIN_CONTRACT` both set to 3 and start it with `board engine
+      start --bin <it>`. There, N's `board ticket list scratch` is refused,
+      naming both versions and how to update `board`, while `board engine
+      status` still answers. On the laptop, with N's mods installed, point
+      `client.toml` at that engine, with a copy of its token as
+      `token_file`: the pulse's Inbox row says the mods are too old and to
+      run `board mods install`. Put `client.toml` back afterwards. `[M13-e]`
+
 ## M15: GitHub issue sync
 
 > **Done when:** (a) a project linked to a GitHub repository with existing
@@ -1129,6 +1202,59 @@ providers (spec §7.11, §12.1).
       the web board's ticket page show each run's account, model and tier,
       and the hand-off between two runs. Screenshots attached. `[M17-d]`
 
+## M18: Project chat
+
+> **Done when:** (a) from the web board, the mods and `board chat`, the
+> person opens a chat for a project and asks about its tickets, statuses,
+> runs and reviews, getting answers grounded in the engine's current data;
+> (b) asking for work produces a draft the person accepts or edits; (c) the
+> chat runs on a worker with a token that reads its project, replies in its
+> chat and submits drafts, and nothing more; (d) it ends when idle, keeps
+> its history outside the data folder's git, and can be named and reopened.
+
+**Setup:** W, with a `chat` profile (a real agent). The scratch project has
+tickets in several states: one blocked by an open dependency, one in
+`human_review` with a rejected round before, and one whose run failed. A
+second project has one ticket. `[chat] idle_timeout` is set to `2m` for the
+M18-d items.
+
+- [ ] On the web board's Chat page, **New chat** and "Why is <the blocked
+      ticket> not started?" gives an answer naming the dependency and its
+      state, as `board ticket show <KEY> --json` has them (`dependencies`).
+      `[M18-a]`
+- [ ] In the board mod's Chat tab, the same chat is open with its messages.
+      "What did the last review find?" and "Which run failed, and why?" are
+      answered as the Review and Runs tabs have it. `[M18-a]`
+- [ ] `board chat scratch` in a terminal goes on in the same chat. Move a
+      ticket, then ask for its status: the answer is the new one. Each
+      message shows in the other two views without reloading. `[M18-a]`
+- [ ] With that chat open, **New chat** asks first: go to it, or end it and
+      start a new one; `board chat scratch --new` is refused, naming the open
+      chat. End it. **New chat** in the board mod opens one; end that too.
+      `board chat scratch` then opens a new one and answers a question.
+      `[M18-a]`
+- [ ] "Plan a small feature for this project" gives a draft: a note with
+      **Open draft** in the chat and a `draft` inbox item. Edit a title and
+      uncheck one ticket, then **Accept**: the rest are in `todo` as edited.
+      `[M18-b]`
+- [ ] Asked to move a ticket, the chat says what it would do and moves
+      nothing. `[M18-c]`
+- [ ] The chat's run is on `gpu-box`. Through **Go to agent**, run these in
+      the agent's own shell mode (`!` in Claude Code), so they use the run's
+      token: `board ticket move <KEY of a todo ticket> refined`, `board ticket
+      list <the second project>` and `board chat list scratch` are each
+      refused with `run_token_refused`, and the ticket hasn't moved.
+      `[M18-c]`
+- [ ] Left alone for over two minutes, the chat ends by itself, its agent's
+      terminal and worktree are gone, and there is no `agent_stopped` item.
+      `[M18-d]`
+- [ ] **Rename** and **Reopen** the ended chat: a question about what was
+      said before is answered from its history. `git log --all -- runtime`
+      and `git status --ignored` in the data folder show that the chat's
+      files under `runtime/chats/` were never committed. `[M18-d]`
+- [ ] **Delete** removes the chat; the tickets from its draft stay.
+      `[M18-d]`
+
 ---
 
 ## Coverage
@@ -1175,6 +1301,11 @@ Every **Done when** clause and the items that check it.
 | M12-b | Model chosen per profile | M12 |
 | M12-c | Run token never in the sandbox | M12 |
 | M12-d | Only the five allowed operations | M12 |
+| M13-a | A new release installs itself, runs kept, data migrated | M13 |
+| M13-b | Rolls back when the new binary isn't healthy | M13 |
+| M13-c | Waits for a worker whose contract it would leave out | M13 |
+| M13-d | Channel `off` never updates by itself | M13 |
+| M13-e | Too old CLI or mods say so and how to update | M13 |
 | M15-a | Link imports issues into triage and exports tickets, mapped as spec §14.3 | M15 |
 | M15-b | Changes and comments reach the other side; an agent's moves show on the issue | M15 |
 | M15-c | Conflicts wait and are settled in the views; others' changes put back | M15 |
@@ -1188,3 +1319,7 @@ Every **Done when** clause and the items that check it.
 | M17-b | Limit hit: hand-off in the same worktree, account avoided until reset | M17 |
 | M17-c | `model_family = "different"`: review on another family | M17 |
 | M17-d | Views show each run's account and marked accounts' resets | M17 |
+| M18-a | Chat answers from the engine's current data, in all three views | M18 |
+| M18-b | Asking for work gives a draft to accept or edit | M18 |
+| M18-c | Chat reads its project, replies and drafts, nothing more | M18 |
+| M18-d | Ends when idle, history outside git, named and reopened | M18 |
