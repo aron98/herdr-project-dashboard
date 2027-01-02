@@ -22,6 +22,7 @@ import {
   type ChatEnd,
   type ChatMessage,
   type ChatRunView,
+  type ChatStep,
   type ChatView,
   chatIdleSince,
   chatIdleTimeoutMs,
@@ -55,6 +56,7 @@ import {
   openChatRun,
   openChatRuns,
   requeued,
+  startStep,
   unknownChat,
   withMessage,
   withNote,
@@ -103,6 +105,8 @@ export class ChatService {
   private readonly turns = new Map<string, Promise<unknown>>();
   /** Runs whose task is being delivered. */
   private readonly delivering = new Set<string>();
+  /** Runs this engine started whose agent hasn't reported anything yet. */
+  private readonly booting = new Set<string>();
   /** Chats being ended: they take no more messages. */
   private readonly ending = new Map<string, number>();
   /** Chats with a tick queued. */
@@ -317,6 +321,7 @@ export class ChatService {
       const { awaiting: _, ...answered } = record;
       return { record: answered, messages };
     });
+    this.booted(run);
     return this.known(chat, id);
   }
 
@@ -331,10 +336,13 @@ export class ChatService {
   started(run: Run, delivered: Promise<void>): void {
     const id = run.chat as string;
     this.delivering.add(run.id);
+    this.booting.add(run.id);
     void delivered
       .catch(() => {})
       .then(() => {
         this.delivering.delete(run.id);
+        // An agent that reported before it had its task no longer starts.
+        if (!this.booting.has(run.id)) this.changed(run);
         this.background(id, async () => {
           const { store } = this.options;
           const current = store.run(run.id);
@@ -400,6 +408,7 @@ export class ChatService {
     const runs = chatRuns(store, record.id);
     const current = openChatRun(store, record.id);
     const waits = current !== undefined && chatWaits(store, current);
+    const step = current === undefined || waits ? undefined : this.stepOf(current);
     const wait = store.accounts?.waiting().find((w) => w.handoff && w.run === current?.id);
     return {
       id: record.id,
@@ -409,11 +418,24 @@ export class ChatService {
       updated: record.updated,
       open: current !== undefined,
       agent: current === undefined || waits ? null : this.agentOf(current),
+      ...(step !== undefined ? { step } : {}),
       runs: runs.map(runView),
       last_seq: messages.at(-1)?.seq ?? 0,
       queued: messages.filter((m) => m.queued).map((m) => m.seq),
       ...(waits ? { handoff_wait: { until: wait?.until ?? null } } : {}),
     };
+  }
+
+  /** What an unfinished run's start waits for (§9.3), until its agent reported and has its task. */
+  private stepOf(run: Run): ChatStep | undefined {
+    const step = startStep(this.options.store, run.id);
+    if (step !== undefined) return step;
+    return this.booting.has(run.id) || this.delivering.has(run.id) ? "agent" : undefined;
+  }
+
+  /** The agent reported or answered: it has started. */
+  private booted(run: Run): void {
+    if (this.booting.delete(run.id)) this.changed(run);
   }
 
   private agentOf(run: Run): ChatAgent {
@@ -430,6 +452,7 @@ export class ChatService {
     const { state } = observation;
     const live = this.liveOf(run);
     live.last = state;
+    this.booted(run);
     if (state === "working") {
       live.worked = true;
       live.sentAt = undefined;
@@ -559,6 +582,7 @@ export class ChatService {
     const run = currentChatRun(store, id);
     if (run === undefined || isRunInProgress(run)) return;
     this.live.delete(run.id);
+    this.booting.delete(run.id);
     if (chat === undefined) return;
     if (chatWaits(store, run)) {
       if (chat.record.awaiting !== undefined) await store.chats.update(id, requeued);
@@ -718,6 +742,10 @@ export class ChatService {
   private setAgent(run: Run, live: Live, agent: Live["agent"]): void {
     if (live.agent === agent) return;
     live.agent = agent;
+    this.changed(run);
+  }
+
+  private changed(run: Run): void {
     this.options.store.changes.record({
       kind: "chat",
       project: run.project,

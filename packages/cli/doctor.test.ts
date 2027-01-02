@@ -58,6 +58,8 @@ function node(name: string, extra: Partial<NodeView> = {}): NodeView {
     runtime: name,
     max_agents: null,
     running_agents: 0,
+    chat_agents: 0,
+    finished_agents: 0,
     ssh: null,
     reachable: true,
     state: "connected",
@@ -155,14 +157,26 @@ async function doctor(
 describe("board doctor", () => {
   test("everything ready: one ✓ line each, exit 0", async () => {
     const t = await doctor(
-      { nodes: [node("self", { roles: ["control", "worker"], runtime: null }), node("gpu-box")] },
+      {
+        nodes: [
+          node("self", {
+            roles: ["control", "worker"],
+            runtime: null,
+            max_agents: 3,
+            running_agents: 3,
+            chat_agents: 1,
+            finished_agents: 4,
+          }),
+          node("gpu-box"),
+        ],
+      },
       service("board-tunnel-engine", ACTIVE),
     );
     expect(t.out).toEqual([
       "✓ tunnel board-tunnel-engine is up",
       `✓ the engine ${ENGINE_VERSION} answers at http://127.0.0.1:7317`,
-      "✓ self (control, worker): ready for runs",
-      "✓ gpu-box (worker): ready for runs",
+      "✓ self (control, worker): ready for runs, 3 of 3 running, 1 chat, 4 finished and still open",
+      "✓ gpu-box (worker): ready for runs, 0 running",
       "0 node(s) with problems, 0 warning(s).",
     ]);
     expect(t.code).toBe(0);
@@ -218,7 +232,7 @@ describe("board doctor", () => {
       "✗ laptop: git on laptop has no identity (user.name and user.email)",
       "! laptop: the clock on laptop is 400 s behind the control node's",
       "! build-vm: claude doesn't trust /home/dev/.herdr-board/worktrees yet",
-      "✓ build-vm (worker): ready for runs",
+      "✓ build-vm (worker): ready for runs, 0 running",
       "! server (worker): reachable, not checked for runs yet; run board doctor again",
       "2 node(s) with problems, 2 warning(s).",
     ]);
@@ -515,7 +529,7 @@ describe("board doctor", () => {
       ],
     });
     expect(t.out.slice(1, -1)).toEqual([
-      "✓ gpu-box (worker): ready for runs",
+      "✓ gpu-box (worker): ready for runs, 0 running",
       "✓ the board's GitHub App board-app (ID 1): its private key reads",
       "✗ example/dash (dash): the board's GitHub App lacks Pull requests (read and write)",
       "! example/dash (dash): the App has no Actions (read)",

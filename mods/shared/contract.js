@@ -188,6 +188,7 @@
 
 /**
  * @typedef {object} ChatConfig
+ * @property {number} [max_open]
  * @property {Duration} [idle_timeout]
  * @property {Duration} [keep]
  */
@@ -1443,6 +1444,7 @@ export const CONFIG_DEFAULTS = deepFreeze({
     "interval": "6h"
   },
   "chat": {
+    "max_open": 2,
     "idle_timeout": "30m",
     "keep": "30d"
   }
@@ -2189,6 +2191,15 @@ export const SETTINGS = deepFreeze([
   {
     "setting": "max_reviewers",
     "file": "both",
+    "type": "integer",
+    "default": 2,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "chat.max_open",
+    "file": "global",
     "type": "integer",
     "default": 2,
     "takes_effect": "now",

@@ -538,8 +538,9 @@ describe("nodes", () => {
       text: "down",
       tone: "blocked",
     });
-    expect(nodeStatus({ node: "a", reachable: true, ready: true, running_agents: 2 })).toEqual({
-      text: "ready, 2 running",
+    const agents = { running_agents: 3, max_agents: 3, chat_agents: 0, finished_agents: 4 };
+    expect(nodeStatus({ node: "a", reachable: true, ready: true, ...agents })).toEqual({
+      text: "ready, 3 of 3 running, 4 finished and still open",
       tone: "done",
     });
   });

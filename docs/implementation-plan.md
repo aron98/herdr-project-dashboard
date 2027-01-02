@@ -778,6 +778,10 @@ the `readonly` set and the run's `$TMPDIR` that a chat run gets, the
   at a time, through the change feed (spec §9.3: not as they are typed).
 - End to end on real agents: a chat on a worker answers from the project
   and proposes a draft that is accepted (M18.5).
+- A busy worker: a chat needs no free place of `max_agents`, chats have a
+  limit per node of their own (`[chat] max_open`), the agents shown are
+  those the limit counts, and a chat's start and refusals say what they wait
+  for where the person types (M18.6).
 
 **Done when:** from the web board, the mods and `board chat`, the person
 opens a chat for a project and asks about its tickets, statuses, runs and

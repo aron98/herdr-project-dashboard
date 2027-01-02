@@ -344,12 +344,19 @@ export async function prepareDetached(
   request: Pick<PlanCheckoutRequest, "node" | "aliases" | "project"> & {
     worktree: string;
     file: { path: string; text: string };
+    /** Told what the preparation does next: a clone, if one is missing, then the rest. */
+    onStep?: (step: "clone" | "checkout") => void;
   },
 ): Promise<PlanCheckout> {
   const { node, project } = request;
   const commands = nodeCommands(runtime, node);
   const configuredWorktree = request.worktree;
-  const { clone, home, cloned } = await readyClone(commands, request, configuredWorktree);
+  const { clone, home, cloned } = await readyClone(
+    commands,
+    request,
+    configuredWorktree,
+    request.onStep,
+  );
   const worktree = expandHome(configuredWorktree, home);
   const base = baseRef(project);
   await commands.must("worktree", [
@@ -419,6 +426,7 @@ async function readyClone(
   { exec, must }: { exec: Exec; must: Exec },
   request: Pick<CheckoutRequest, "node" | "aliases" | "project">,
   configuredWorktree: string,
+  onStep?: (step: "clone" | "checkout") => void,
 ): Promise<{ clone: string; home: string | undefined; cloned: boolean }> {
   const { node, project } = request;
   const configuredClone = clonePath(project, node, request.aliases);
@@ -428,12 +436,14 @@ async function readyClone(
   // 1. The clone.
   const exists = (await exec("clone", ["test", "-e", `${clone}/.git`])).code === 0;
   if (!exists) {
+    onStep?.("clone");
     await must("clone", ["git", "clone", "--", project.repo, clone], {
       timeoutSeconds: NETWORK_TIMEOUT,
     });
   }
 
   // 2. Fetch, and forget worktrees whose folder is gone.
+  onStep?.("checkout");
   await fetchOrigin({ exec, must }, node, clone, project);
   await must("worktree", ["git", "-C", clone, "worktree", "prune"]);
   return { clone, home, cloned: !exists };

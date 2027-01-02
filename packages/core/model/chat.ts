@@ -106,6 +106,16 @@ export type ChatRecord = z.infer<typeof ChatRecordSchema>;
 /** What a chat's agent does (§7.8); `null` once the chat has ended. */
 export type ChatAgent = "working" | "resting" | "blocked" | null;
 
+/**
+ * What a chat that starts waits for (§9.3): its project's clone, made on the
+ * node if missing; the fetch and its worktree; its agent, until that reports
+ * something and has its task.
+ */
+export type ChatStep = "clone" | "checkout" | "agent";
+
+/** A chat in the refusal of another for `[chat] max_open` (§9.3): `details.chats` of its `at_capacity`. */
+export type OpenChat = Pick<ChatView, "id" | "title" | "project">;
+
 /** One of a chat's runs, as the API shows it with the chat. */
 export type ChatRunView = Pick<
   Run,
@@ -123,6 +133,8 @@ export interface ChatView {
   /** Whether it is open: its run is unfinished, or its hand-off waits. */
   open: boolean;
   agent: ChatAgent;
+  /** While it starts: what it waits for. */
+  step?: ChatStep;
   /** Its runs, oldest first; the last is the current one. */
   runs: ChatRunView[];
   /** The `seq` of its last message; 0 without one. */

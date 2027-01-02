@@ -16,6 +16,7 @@ import {
   chatStatus,
   deleteQuestion,
   endQuestion,
+  fullQuestion,
   goesTo,
   lastSeq,
   leftToSend,
@@ -29,6 +30,7 @@ import {
   sendRequest,
   shownChat,
   showsOutcome,
+  startedChat,
   startQuestion,
   talkPath,
   titleProblem,
@@ -222,6 +224,15 @@ describe("the status line", () => {
       agent: "r_1",
     });
   });
+  test("says what a start waits for, and a question before that", () => {
+    const starts = (step: ChatView["step"]) => chat({ agent: "working", ...(step && { step }) });
+    expect((["clone", "checkout", "agent"] as const).map((s) => text(starts(s)))).toEqual([
+      "Cloning the project on homelab…",
+      "Fetching the project's code on homelab…",
+      "Starting the agent on homelab…",
+    ]);
+    expect(text(chat({ agent: "blocked", step: "agent" }))).toContain("asks something");
+  });
   test("says until when it waits for an account", () => {
     const until = new Date(2026, 11, 1, 15, 0).toISOString();
     const waiting = chat({ agent: null, handoff_wait: { until } });
@@ -332,6 +343,42 @@ describe("the questions", () => {
     const next = chat({ id: "c_next" });
     expect(fresh && questionStands(fresh, [next, ended({ id: "c_open" }), shown], at)).toBe(false);
     expect(fresh && questionStands(fresh, [open, shown], at)).toBe(true);
+  });
+
+  test("a node full of open chats: each is offered to be ended, then the start goes on", () => {
+    const chats = [
+      { id: "c_a", title: "Plans", project: "web" },
+      { id: "c_b", title: "x".repeat(60), project: "api" },
+    ];
+    const start = newChatRequest("dash", "What is going on?");
+    const error = refused("at_capacity", "full", { node: "gpu-box", chats });
+    const question = fullQuestion(start, error, at);
+    expect(question && sent(question)).toEqual([
+      "POST /v1/chats/c_a/end",
+      "POST /v1/projects/dash/chats",
+    ]);
+    expect(question?.act).toBe("End “Plans” (web)");
+    expect(question?.others?.map(sent)).toEqual([
+      ["POST /v1/chats/c_b/end", "POST /v1/projects/dash/chats"],
+    ]);
+    expect(question?.others?.[0]?.requests[1]?.body).toEqual({ message: "What is going on?" });
+    expect(question?.others?.[0]?.act).toBe(`End “${"x".repeat(29)}…” (api)`);
+    // The view doesn't know another project's chats: it stands while the place does.
+    expect(question && questionStands(question, [], at)).toBe(true);
+    expect(question && questionStands(question, [], { ...at, chat: "c_2" })).toBe(false);
+    expect(chatFailed(start, error, NOW).text).toBe(
+      `Couldn't open a chat: gpu-box has as many open chats as it may: “Plans” in web, “${"x".repeat(60)}” in api.`,
+    );
+    for (const other of [refused("at_capacity", "full"), refused("accounts_exhausted", "…")]) {
+      expect(fullQuestion(start, other, at)).toBeNull();
+    }
+  });
+
+  test("the chat New chat starts is the open one that wasn't there", () => {
+    const before = new Set(["c_1"]);
+    expect(startedChat([chat()], before)).toBeNull();
+    expect(startedChat([ended({ id: "c_2" }), chat()], before)).toBeNull();
+    expect(startedChat([chat({ id: "c_2" }), ended()], before)).toBe("c_2");
   });
 
   test("a chat that had ended already doesn't stop the new one", () => {

@@ -345,6 +345,18 @@ function canonicalNode(topology: Topology, name: string): string {
 }
 
 /**
+ * The runs the limits look at (§7.4), with their nodes by their configured
+ * names. A removed project's are no longer followed and nothing ends them
+ * (§7.8): they don't take anyone's place.
+ */
+export function followedRuns(store: Store, topology: Topology): Run[] {
+  return store
+    .runs()
+    .filter((r) => store.project(r.project) !== undefined)
+    .map((r): Run => ({ ...r, node: canonicalNode(topology, r.node) }));
+}
+
+/**
  * Whether the limits allow another run of `kind` for the project on `node`
  * (§7.4): the project's `max_agents` or `max_reviewers`, and the node's
  * `max_agents` over every project. Without `node`, only the project limits.
@@ -361,12 +373,7 @@ export function capacityFor(
   const settings = effectiveSettings(store, project);
   const spec = node === undefined ? undefined : findNode(topology, node);
   const skip = typeof except === "string" ? new Set([except]) : (except ?? new Set<string>());
-  // A removed project's runs are no longer followed and nothing ends them
-  // (§7.8): they don't take anyone's place.
-  const runs = store
-    .runs()
-    .filter((r) => !skip.has(r.id) && store.project(r.project) !== undefined)
-    .map((r): Run => ({ ...r, node: canonicalNode(topology, r.node) }));
+  const runs = followedRuns(store, topology).filter((r) => !skip.has(r.id));
   return runCapacity(kind, project.slug, spec?.name ?? node, runs, {
     maxAgents: settings.maxAgents,
     maxReviewers: settings.maxReviewers,

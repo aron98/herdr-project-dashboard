@@ -101,6 +101,14 @@ function withWait(message: ChatMessage, waits: boolean): ChatMessage {
   return waits ? { ...rest, queued: true } : rest;
 }
 
+/**
+ * Under what a view keeps the text typed for a chat that isn't open yet: the
+ * first message of the project's next one.
+ */
+export function newChatKey(project: string): string {
+  return `new:${project}`;
+}
+
 /** What is left of what was typed once `sent` went out: anything typed meanwhile stays. */
 export function leftToSend(typed: string, sent: string): string {
   return typed.startsWith(sent) ? typed.slice(sent.length) : typed;

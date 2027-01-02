@@ -11,22 +11,27 @@ import {
   type ChatMessage,
   type ChatNote,
   type ChatRecord,
+  type ChatStep,
   chatFile,
+  chatMaxOpen,
   chatNoteText,
   grantedPermissions,
+  INVALID_CHAT_TITLE,
   isRunInProgress,
+  type OpenChat,
   type Project,
   type Run,
   resolveProfile,
   setsEnforced,
 } from "@herdr-board/core";
-import type { NodeSpec } from "../nodes/topology.ts";
+import type { NodeSpec, Topology } from "../nodes/topology.ts";
 import { runCommand } from "../sandbox/omac.ts";
 import type { ChatProblem, StoredChat } from "../store/chats.ts";
 import type { Store } from "../store/store.ts";
 import { type AccountRouting, handoffOf, linkHandoff, routingRecord } from "./accounts.ts";
 import { chatWorktreePath, prepareDetached } from "./checkout.ts";
-import { placeProjectRun, routeProjectRun, type StartPlanOptions } from "./plan.ts";
+import { followedRuns } from "./placement.ts";
+import { type Full, placeProjectRun, routeProjectRun, type StartPlanOptions } from "./plan.ts";
 import { renderTask } from "./prompts.ts";
 import {
   checkSandbox,
@@ -130,8 +135,38 @@ function openRunOf(store: Store, project: string): Run | undefined {
   return openChatRuns(store, project)[0];
 }
 
-/** The chat runs whose start is under way, per store: one may still get an agent once it has ended. */
-const starting = new WeakMap<Store, Set<string>>();
+/**
+ * Whether a node may have another open chat (§9.3, `[chat] max_open`);
+ * otherwise why not, with the chats open there. One whose hand-off waits
+ * counts, so its next run always has its place.
+ */
+function chatRoom(store: Store, topology: Topology, node: string): true | Full {
+  const limit = chatMaxOpen(store.global);
+  const chats = followedRuns(store, topology)
+    .filter((r) => r.kind === "chat" && r.node === node && keepsChatOpen(store, r))
+    .map((r): OpenChat => {
+      const id = r.chat as string;
+      const title = store.chats.get(id)?.record.title ?? INVALID_CHAT_TITLE;
+      return { id, title, project: r.project };
+    });
+  if (chats.length < limit) return true;
+  const named = chats.map((c) => `“${c.title}” (${c.id}) in ${c.project}`).join(", ");
+  return {
+    message: `node ${node}'s limit of ${limit} open chat${limit === 1 ? "" : "s"} is reached: ${named}; end one first`,
+    details: { chats },
+  };
+}
+
+/**
+ * The chat runs whose start is under way, per store, and what each waits for:
+ * one may still get an agent once it has ended.
+ */
+const starting = new WeakMap<Store, Map<string, ChatStep>>();
+
+/** What the start of a chat run waits for; `undefined` when none is under way. */
+export function startStep(store: Store, run: string): ChatStep | undefined {
+  return starting.get(store)?.get(run);
+}
 
 /** Whether the start of a chat run is under way, also when the run was ended meanwhile. */
 export function isStarting(store: Store, run: string): boolean {
@@ -197,9 +232,9 @@ export type ChatStart =
   | { reopen: string };
 
 /**
- * Starts a chat run (§9.3), as a planning run starts (§9.1): placed and held
- * to the limits, routed to an account at the tier `standard`, in a worktree
- * of its own with `.board/chat.md`. It must run in the dispatcher's turn.
+ * Starts a chat run (§9.3), as a planning run starts (§9.1): placed, held to
+ * its node's `[chat] max_open`, routed to an account at the tier `standard`,
+ * in a worktree of its own with `.board/chat.md`. It must run in the dispatcher's turn.
  *
  * Throws a {@link ChatError} `chat_open` when the project has an open chat
  * (checked first), or a `PlanError` when it can't start; nothing is recorded
@@ -221,7 +256,9 @@ export async function startChatRun(
   if ("reopen" in start && store.chats.get(start.reopen) === undefined) {
     throw unknownChat(start.reopen);
   }
-  const placed = placeProjectRun(options, project, "chat", CHAT_PROFILE);
+  const placed = placeProjectRun(options, project, "chat", CHAT_PROFILE, (node) =>
+    chatRoom(store, options.topology, node),
+  );
   const resolved = resolveProfile(CHAT_PROFILE, store.global, project);
   const routing = routeProjectRun(options, project, "chat", resolved);
   if ("create" in start) await store.chats.create(start.create, start.messages);
@@ -235,7 +272,7 @@ export async function startChatRun(
 
 /**
  * Hands a chat off after a usage limit (§7.11): a new run on the same node
- * goes on in the chat, which gets a note. The caller checked the limits.
+ * goes on in the chat, which gets a note. It keeps the chat's place.
  */
 export function handOffChatRun(
   options: StartRunOptions,
@@ -322,8 +359,12 @@ async function run(
       store.run(started.id)?.ended !== undefined ? "the chat was ended" : base.dropped?.(started),
   };
   const due = <T>(step: Promise<T>) => whileDue(options, run, step);
-  const under = starting.get(store) ?? new Set();
-  starting.set(store, under.add(run.id));
+  const under = starting.get(store) ?? new Map<string, ChatStep>();
+  starting.set(store, under.set(run.id, "checkout"));
+  const waitsFor = (step: ChatStep) => {
+    under.set(run.id, step);
+    store.changes.record({ kind: "chat", project: project.slug, id: start.chat });
+  };
   try {
     const engineUrl =
       typeof options.engineUrl === "function" ? options.engineUrl(node) : options.engineUrl;
@@ -351,7 +392,10 @@ async function run(
       project,
       worktree: chatWorktreePath(store.global?.worktree_root, project.slug, run.id),
       file: { path: CHAT_FILE, text: chatFile(chat.record.title, project, chat.messages) },
+      onStep: waitsFor,
     });
+    // The change of the run tells of it.
+    under.set(run.id, "agent");
     run = await store.updateRun(run.id, (current) => ({
       ...current,
       worktree: checkout.worktree,

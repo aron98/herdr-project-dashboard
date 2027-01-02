@@ -4,6 +4,7 @@
  * Pure, so it is tested without a browser.
  */
 import type { Health } from "@herdr-board/core";
+import { agentsText } from "@herdr-board/core/view-actions";
 
 /** A node as `GET /v1/nodes` answers it (§13.3). */
 export interface NodeAnswer {
@@ -15,7 +16,10 @@ export interface NodeAnswer {
   /** herdr-core's `connected`, `connecting`, `needs_login`, `unreachable`, or `unknown`. */
   state: string;
   message: string | null;
-  running_agents: number | null;
+  /** The runs that count against the limit, chats' agents, and ended runs' open terminals (§13.3). */
+  running_agents: number;
+  chat_agents: number;
+  finished_agents: number | null;
   ssh: { host: string; target: string; via: boolean } | null;
   /** Whether a reachable worker can take runs; `null` when not checked (§4.3). */
   ready?: boolean | null;
@@ -149,7 +153,7 @@ export function nodeRows(answer: NodesAnswer): NodeRow[] {
       ? "checking…"
       : `${NODE_STATES[node.state] ?? node.state}${node.ready === false ? ", not ready" : ""}`,
     roles: node.roles.join(", "),
-    agents: agentsText(node),
+    agents: agentsText(node) ?? "—",
     message: node.message,
     machine: node.runtime !== null && node.runtime !== node.node ? node.runtime : null,
     problems: [...(node.problems ?? []), ...(node.warnings ?? [])],
@@ -158,14 +162,6 @@ export function nodeRows(answer: NodesAnswer): NodeRow[] {
         ? `Run hc machine add ${node.runtime ?? node.node} on the control node to add it to herdr-core.`
         : null,
   }));
-}
-
-function agentsText(node: NodeAnswer): string {
-  if (node.running_agents === null) return "—";
-  const running = node.running_agents;
-  return node.max_agents === null
-    ? `${running} running`
-    : `${running} of ${node.max_agents} running`;
 }
 
 /** A time as "08:00 today", "08:00 yesterday" or "1 Dec 08:00", in the browser's time zone. */

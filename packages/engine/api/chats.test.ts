@@ -283,8 +283,9 @@ describe("opening a chat", () => {
     expect(store.chats.list("dash")).toHaveLength(1);
   });
 
-  test("is refused when the project is full, and leaves no chat", async () => {
-    await open({}, "max_agents = 1\n");
+  test("opens and answers on a full worker of a full project, where planning is refused", async () => {
+    const nodes = { self: { roles: ["control", "worker"], max_agents: 1 } } satisfies object;
+    await open({ nodes } as GlobalConfig, "max_agents = 1\n");
     await store.writeRun({
       id: "r_other",
       kind: "plan",
@@ -295,13 +296,75 @@ describe("opening a chat", () => {
       terminal: "t99",
       worktree: null,
       branch: null,
-      state: "working",
+      state: "blocked",
       started_at: START.toISOString(),
       ended_at: null,
     });
-    const refused = await request("POST", "/v1/projects/dash/chats", { message: "Hi" });
+    const c = await openChat("What is going on?");
+    await turn(c.agent);
+    expect(c.agent.sent).toEqual(["Message 1 from the person:\nWhat is going on?"]);
+    await turn(c.agent, () => reply(c, "A plan waits for you."));
+    expect(await said(c.id)).toContain("agent: A plan waits for you.");
+    const plan = await request("POST", "/v1/projects/dash/plan", { prompt: "Plan" });
+    expect(plan.code).toBe("at_capacity");
+    // The chat takes none of the places either.
+    await store.updateRun("r_other", (run) => ({
+      ...run,
+      state: "stopped",
+      ended_at: run.started_at,
+    }));
+    expect((await request("POST", "/v1/projects/dash/plan", { prompt: "Plan" })).status).toBe(201);
+  });
+
+  test("a node with its open chats refuses another, naming them, and leaves none", async () => {
+    await open({ chat: { max_open: 1 } });
+    const c = await openChat("Plans");
+    const refused = await request("POST", "/v1/projects/other/chats", { message: "Hi" });
     expect([refused.status, refused.code]).toEqual([409, "at_capacity"]);
-    expect(store.chats.all()).toEqual([]);
+    expect(refused.json.error?.message).toContain(
+      `node self's limit of 1 open chat is reached: “Plans” (${c.id}) in dash; end one first`,
+    );
+    expect(refused.json.error?.details).toMatchObject({
+      project: "other",
+      node: "self",
+      chats: [{ id: c.id, title: "Plans", project: "dash" }],
+    });
+    expect(store.chats.list("other")).toEqual([]);
+
+    await ok("POST", `/v1/chats/${c.id}/end`);
+    await ok("POST", "/v1/projects/other/chats", { message: "Hi" });
+    expect((await request("POST", `/v1/chats/${c.id}/reopen`)).code).toBe("at_capacity");
+  });
+
+  test("a start says each step it waits for, until its agent reports", async () => {
+    await open();
+    const gates = new Map<string, () => void>();
+    const reached = async (gate: string) => {
+      while (!gates.has(gate)) await Bun.sleep(1);
+      const [chat] = (await ok<{ chats: ChatView[] }>("GET", "/v1/projects/dash/chats")).chats;
+      gates.get(gate)?.();
+      return chat?.step;
+    };
+    const held = async (gate: string) => {
+      await new Promise<void>((resolve) => gates.set(gate, resolve));
+      return {};
+    };
+    runtime.onExec((_node, argv) => {
+      if (argv.length === 3 && argv[2]?.includes("$HOME")) return { stdout: "/home/dev" };
+      if (argv[0] === "test") return { code: 1 };
+      if (argv[1] === "clone") return held("clone");
+      if (argv.includes("fetch")) return held("fetch");
+      return {};
+    });
+    const opening = openChat();
+    expect(await reached("clone")).toBe("clone");
+    expect(await reached("fetch")).toBe("checkout");
+    const c = await opening;
+    expect((await detail(c.id)).chat.step).toBe("agent");
+    c.agent.status("blocked");
+    await settle();
+    const { chat } = await detail(c.id);
+    expect([chat.agent, chat.step]).toEqual(["blocked", undefined]);
   });
 
   test("is refused without a worker that has what the chat profile requires", async () => {
@@ -1364,6 +1427,17 @@ describe("a usage limit (§7.11)", () => {
     await settle();
     expect((await said(c.id)).filter((m) => m.startsWith("("))).toEqual(["(ended)"]);
     expect((await detail(c.id)).chat.open).toBe(false);
+  });
+
+  test("its next run needs no place, also once fewer chats may be open; while it waits it keeps its own", async () => {
+    await open({ ...POOL, chat: { max_open: 1 } });
+    const c = await openChat("Hi");
+    c.agent.status("idle");
+    await settle();
+    await limited(c.agent);
+    expect((await request("POST", "/v1/projects/other/chats")).code).toBe("at_capacity");
+    await dispatcher.pass();
+    expect(current(c.id).run).toMatchObject({ handed_off_from: c.run.id, state: "working" });
   });
 
   test("while no account fits it waits, takes messages, and End chat drops it", async () => {

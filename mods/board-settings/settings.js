@@ -16,6 +16,7 @@
 import { poolOrderWith, poolOrderWithout } from "./lib/account-views.js";
 import { BUILTIN_AGENT_PROFILES, BUILTIN_PROFILES, TIERS } from "./lib/contract.js";
 import { approvedConfirmation, setConfirmation } from "./lib/run-actions.js";
+import { agentsText } from "./lib/view-actions.js";
 
 export { ACCOUNTS_PATH, accountRows, clearAccountPath } from "./lib/account-views.js";
 
@@ -1524,11 +1525,9 @@ export function nodeStatus(node) {
   }
   if (node.reachable === false) return { text: node.message ?? "unreachable", tone: "blocked" };
   if (node.ready === false) return { text: node.message ?? "not ready", tone: "blocked" };
-  const agents =
-    node.running_agents === null || node.running_agents === undefined
-      ? ""
-      : `, ${node.running_agents} running`;
-  return { text: `${node.ready === true ? "ready" : "reachable"}${agents}`, tone: "done" };
+  const agents = agentsText(node);
+  const state = node.ready === true ? "ready" : "reachable";
+  return { text: agents === null ? state : `${state}, ${agents}`, tone: "done" };
 }
 
 // ── Closing ───────────────────────────────────────────────────────────────────

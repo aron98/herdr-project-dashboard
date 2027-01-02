@@ -219,7 +219,7 @@ export const CONFIG_DEFAULTS = {
   /** Self-update (§4.6): `off` without `[update]`; checks every 6 h. */
   update: { channel: "off", interval: "6h" },
   /** Project chat (§9.3). */
-  chat: { idle_timeout: "30m", keep: "30d" },
+  chat: { max_open: 2, idle_timeout: "30m", keep: "30d" },
 } as const;
 
 /** Settings the global config sets and each project may override (§12). */
@@ -315,6 +315,8 @@ export type UpdateConfig = z.infer<typeof UpdateConfigSchema>;
 // ── Project chat (§9.3, §12.1) ───────────────────────────────────────────────
 
 export const ChatConfigSchema = z.strictObject({
+  /** The most chats open on one node, of all projects. */
+  max_open: z.int().positive().optional(),
   /** An open chat without a message for this long ends. */
   idle_timeout: DurationSchema.optional(),
   /** An ended chat is deleted this long after its last message. */
