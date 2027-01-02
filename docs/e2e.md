@@ -874,8 +874,9 @@ so use small, real ones.
       across a migration. `[M13-a]`
 - [ ] Publish N+1. Shortly before the next check (`checked_at` plus 1 h),
       start a run on `gpu-box` that lasts at least 15 minutes (for example, a
-      ticket that asks for `sleep 300` three times, one after the other), and do nothing else. Within
-      a few minutes of the check the engine runs N+1 and raises
+      ticket that asks for `sleep 300` three times, one after the other),
+      and do nothing else. Within a few minutes of the check the engine runs
+      N+1 and raises
       `update_done`; `~/.local/bin/board-engine.previous` is N. The run, still
       working across the restart, kept its terminal, and its later `board
       submit` is accepted. `board engine update --check` finds nothing newer.
