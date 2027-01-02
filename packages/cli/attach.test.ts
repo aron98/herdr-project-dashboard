@@ -194,6 +194,30 @@ test("board attach --run picks a run; a run without a live terminal is refused",
   expect(t.err.join("\n")).toContain("DASH-1 has no run r_nope");
 });
 
+test("board attach finds a run whose agent rests behind a later one that ended (§7.8)", async () => {
+  await store.updateRun("r_1", (r) => ({
+    ...r,
+    state: "stopped",
+    rested: true,
+    ended_at: "2026-12-01T12:30:00Z",
+  }));
+  const over = store.run("r_old");
+  if (!over) throw new Error("no r_old");
+  await store.writeRun({
+    ...over,
+    id: "r_later",
+    started_at: "2026-12-01T13:00:00Z",
+    ended_at: "2026-12-01T13:30:00Z",
+  });
+  const tty = fakeTerminal();
+  const t = cli(TOKEN, tty.terminal);
+  const exit = main(["attach", "DASH-1"], t.options);
+  await until(tty.started);
+  expect(t.err[0]).toContain("run r_1");
+  tty.type([0x1c]);
+  expect(await exit).toBe(0);
+});
+
 test("attachUrl uses ws:// for http and wss:// for https", () => {
   expect(attachUrl("http://127.0.0.1:7317", "r_1")).toBe("ws://127.0.0.1:7317/v1/runs/r_1/attach");
   expect(attachUrl("https://homelab.example:7317", "r_1")).toBe(

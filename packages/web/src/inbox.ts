@@ -6,6 +6,7 @@
  */
 import type { ElevationView, InboxItem, InboxKind } from "@herdr-board/core";
 import { exhaustedReason } from "@herdr-board/core/account-views";
+import { offersAgent } from "@herdr-board/core/run-actions";
 import {
   ACCOUNTS_SECTION_PATH,
   agentPath,
@@ -27,6 +28,8 @@ export type InboxEntry = InboxItem & {
   restart_sets?: string[];
   /** When its ticket waits for the person's Accept (§14.7). */
   awaits_acceptance?: true;
+  /** For an `agent_stopped` item of a review or planning run: it can be restarted (§7.8). */
+  restartable?: true;
 };
 
 /** The glyph of each kind (§3.1). */
@@ -208,9 +211,13 @@ export function openPath(item: InboxItem): string {
   return homePath(item.project);
 }
 
-/** Where **Go to agent** goes, for an `agent_blocked` item that names its run (§7.10). */
+/**
+ * Where **Go to agent** goes (§7.10), for an item that names its run: an
+ * `agent_blocked` one, or the `agent_stopped` one of an agent that rests and
+ * may have asked something (`rested`, §7.8).
+ */
 export function agentLink(item: InboxItem): string | null {
-  return item.kind === "agent_blocked" && item.run != null ? agentPath(item.run) : null;
+  return offersAgent(item) ? agentPath(item.run as string) : null;
 }
 
 export function dismissPath(id: string): string {

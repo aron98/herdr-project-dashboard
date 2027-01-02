@@ -218,7 +218,10 @@ Actions per item:
   waiting chat (§9.3) with its title, opening the chat, and End chat; the web
   board's Open goes to the Settings page's Accounts section.
 - **Go to agent**: opens the agent's terminal, natively or attached through
-  the engine (§7.10), for `agent_blocked`.
+  the engine (§7.10), for `agent_blocked`, and for the `agent_stopped` item
+  of a run that only the stop grace ended (§7.8; the item's `rested`): its
+  agent rests in its terminal and may have asked something, as the item's
+  reason says. An answer there lets the run go on.
 - **Approve** and **Refuse**, for `elevation` (§7.12): the item lists each
   set that needs sign-off with its description and what it adds (hosts,
   folders, skills, secrets, push), who asked and their reason. Approve
@@ -236,12 +239,13 @@ Actions per item:
   item itself went, the first `a` only names the ticket it would accept.
 - **Restart**, **Take over** and **Cancel run** act on the item's run
   (§7.8): all three for an implementation run's `agent_stopped`, Take over
-  and Cancel run for its `agent_blocked`, and only Cancel run for the item
-  of any other run, a review run or a planning run (the engine restarts and
-  takes over only implementation runs; the item's `run_kind` says which it
-  is). A chat run's item offers none of the three: a chat is ended from the
-  chat (End chat, §9.3). Restart and Take over need the ticket in an `active` state, so an
-  implementation run's item whose ticket is in another state, such as
+  and Cancel run for its `agent_blocked`. The item of a review run or a
+  planning run (the item's `run_kind` says which it is) offers Cancel run,
+  and its `agent_stopped` also Restart while the engine can restart the run
+  (§7.8; the item's `restartable` says so); only an implementation run is
+  taken over. A chat run's item offers none of the three: a chat is ended from the
+  chat (End chat, §9.3). An implementation run's Restart and Take over need
+  the ticket in an `active` state, so an implementation run's item whose ticket is in another state, such as
   `review`, offers only Cancel run too (the item's `state_category` says
   which). While the ticket waits for the person to accept an outsider's text
   (§14.7) no run of it can start, so Restart isn't offered. Take over and
@@ -391,7 +395,9 @@ Tabs:
    while the ticket is in an `active` state, and only Cancel run otherwise,
    as the inbox does, unless it is `submitted` or `cancelled`, or still
    starting (no terminal yet): one that failed or stopped before it got a
-   terminal offers them too. A review run whose hand-off waits for an
+   terminal offers them too. A review run that can be restarted (§7.8; the
+   run's `restartable`, §13.3) offers Restart, and Cancel run unless it is
+   `cancelled` already. A review run whose hand-off waits for an
    account (§7.11) offers Cancel run as well, whatever the ticket's state,
    since no inbox item stands for it. Take over and Cancel run ask first, and the
    engine's refusals are shown with their reason. Until the project's
@@ -3060,7 +3066,25 @@ Profiles can point to their own template (§12.3).
   that goes from `blocked` to `idle` (its question was dismissed) counts as
   `working` and starts the stop grace too. A submission made while the agent
   already rests makes the run `submitted` at once. Events of a finished run
-  change nothing: a stopped run whose agent works again stays stopped.
+  change nothing, but for a stopped run whose agent works again (next).
+- **A stopped run whose agent works again goes on:** an agent that ended its
+  turn with a question in plain text rests like one that is through, and the
+  person may answer after the stop grace. When only the stop grace ended the
+  run (recorded as `rested`), its agent reports `working` again in the same,
+  still live terminal, no later run of its ticket has started (for a planning
+  run: no later planning run of its project; a dropped one doesn't count,
+  §7.6), and its ticket hasn't moved since the run stopped and doesn't wait
+  for the person's acceptance (§14.7), the run is
+  `working` again: its `agent_stopped` item goes, its token is valid again
+  (§13.2), and it counts against the limits (§7.4), also when that exceeds
+  them. Reconciliation finds such an agent too, `working` or `blocked`. A
+  run the person restarted, cancelled or took over, one that was handed off
+  (§7.11) or ended to ask for permission sets (§7.12), and one whose ticket
+  moved on, also if it came back, stay ended. Once the terminal ends, seen
+  as it happens or at reconciliation, the run is no longer `rested`: nobody
+  can answer there, so Go to agent isn't offered. Going on takes turns with the
+  person's actions on the ticket's runs (below), so an answer during a
+  restart brings no second agent into the worktree.
 - A stopped or failed run leaves the ticket in `in_progress`. From the inbox,
   the person can act on the ticket's latest implementation run (runs of
   other kinds don't count; on a tie in start time, the one with the greater
@@ -3082,6 +3106,23 @@ Profiles can point to their own template (§12.3).
     be in an `active` state.
   - **cancel**: a run still under way is ended; a stopped or failed run
     becomes `cancelled`. The ticket stays where it is.
+
+  A review run or a planning run can be **cancelled** too, and
+  **restarted** once it ended without submitting (`stopped`, `failed` or
+  `cancelled`); one still under way is refused, so the person
+  cancels it first, and none is taken over:
+  - a **review run**, while it is its ticket's latest run of any kind and the
+    ticket is still in the state that started it (it hasn't left it since,
+    §8.2): a new review run of the same submitted commit, and so of the same
+    round, starts on the same node, with the profile of the state's `review`
+    effect. An agent of the ticket's ended review runs that still rests is
+    killed before the folder is replaced. The limits apply, `max_reviewers`
+    with them, and a ticket that waits for acceptance (§14.7) has none
+    restarted.
+  - a **planning run**, while no later planning run of its project has
+    started: a new one with the same request starts, placed and limited as
+    any planning run (§9.1), since each has a folder of its own. The old
+    one's agent is killed.
 
   A run the person ended or cancelled is `cancelled` without an `error`,
   even when the tracker saw its terminal end first.
@@ -3373,25 +3414,34 @@ flowchart LR
 - The web board shows it in a terminal view in the browser, so an agent can be
   answered from a phone.
 - `board attach <KEY>` does the same in any terminal (detach with `ctrl+\`).
+  It attaches to the ticket's latest run under way, else to the latest whose
+  agent rests (`rested`, §7.8), else to the latest with a terminal; `--run
+  <id>` names one.
 
 **Which path "Go to agent" takes:**
 
 | Client | Herdr app knows the worker's machine? | "Go to agent" does |
 |---|---|---|
 | Herdr app | Yes | `agent.focus` on the terminal: the native path |
-| Herdr app | No | Opens a pane running `board attach <KEY>`, and suggests `board nodes connect` |
+| Herdr app | No | Opens a pane running `board attach <KEY> --run <id>`, and suggests `board nodes connect` |
 | Web board | n/a | Opens the attach view |
 
 The board mods find the run's terminal among the app's terminals
 (`terminals()`) by its `board.run` label, else by the run's address: the
 app may name the control node's machines differently (`homelab/t7` for the
 engine's `t7`). If that terminal is among the app's agents (`agents()`),
-they use the native path (D66). "Go to agent" is offered on the inbox's
-`agent_blocked` items, on a double-click of a card with a run in progress,
-and on the ticket dialog's Runs tab, which also peeks at a terminal the app
-shows (`terminal.peek`). A planning or chat run has no ticket, so `board
-attach <KEY>` can't reach it: for one the app doesn't show, the mods say so
-and name `board nodes connect` and the web board instead (D151).
+they use the native path (D66). The engine can attach to a run that has a
+terminal and is under way, or that only the stop grace ended (`rested`,
+§7.8), and every client asks this one rule. "Go to agent" is offered on the
+inbox's `agent_blocked` items and the `agent_stopped` ones of a `rested` run
+(§3.1), on a double-click of a card with a run in progress (the web board:
+in the card's menu), and on the Runs tab of the ticket dialog and the web
+board's Ticket page, for each run the engine can attach to. The ticket
+dialog offers it too on any other run whose terminal the app shows, and
+peeks at such a terminal (`terminal.peek`). A planning or chat run has no
+ticket, so `board attach <KEY>` can't reach it: for one the app doesn't
+show, the mods say so and name `board nodes connect` and the web board
+instead (D151).
 
 **Security:**
 - Attaching is a **human-only** action: run tokens can never attach, because
@@ -4298,7 +4348,10 @@ and `board permissions` list the sets (§13.3, §13.4).
    due, since that round ends it. A ticket gets one review run each time it
    enters the state (when the engine has no record of the entry, §11, since
    its latest submission); one that fails or stops shows as `agent_stopped`
-   and isn't started again by itself (D65). A review run that hasn't
+   and isn't started again by itself (D65): the person restarts it (§7.8).
+   The reviewer is told not to ask and wait, as nobody may be there: it
+   judges what it can see, and says in the review what it couldn't check and
+   why. A review run that hasn't
    submitted when its ticket leaves the state (the person moved it) is ended
    as `cancelled`, freeing its slot (D73); one still starting then never
    launches its agent (§7.6).
@@ -5433,7 +5486,7 @@ cause is resolved:
 | `review_exhausted` | The same, when the latest review rejected and no rounds are left | The ticket stays in that state |
 | `triage` | A ticket in any other state whose `on_enter` has `notify` (D32), or that waits for the person to accept an outsider's text (`from_outside`, §14.7), in any state that isn't `done` or `cancelled` | The ticket stays in that state, or waits |
 | `agent_blocked` | A run in state `blocked`, also a planning run | The run is blocked |
-| `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it, until that hand-off is refused (`handoff_refused`, §7.12) or, for an implementation run, while the ticket is `agent: never`; never a chat run, whose chat shows how it ended (§9.3) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
+| `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it, until that hand-off is refused (`handoff_refused`, §7.12) or, for an implementation run, while the ticket is `agent: never`; never a chat run, whose chat shows how it ended (§9.3) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it. It goes too when the run goes on (§7.8) |
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |
 | `accounts_exhausted` | A run, a hand-off or a ready ticket that waits because no account of the pool fits (§7.11); one item for the pool, without a project or ticket (`project: null`), giving the earliest reset (`until`) and what waits (`waiting`: each one's project, ticket and title, run kind, whether it waits for a hand-off and of which run, its reset and since when) | Something waits for an account |
@@ -5511,7 +5564,9 @@ Items are sorted by:
 An item about a run (`agent_blocked`, and `agent_stopped` raised by a run)
 names it in `run`, its kind (`implement`, `review`, `plan` or `chat`) in
 `run_kind`, for a chat run its `chat`, and, for a ticket's run, the category of the ticket's state in
-`state_category`, so the views offer only the actions the engine allows
+`state_category`. An `agent_stopped` item also has `rested` when only the
+stop grace ended its run, and `restartable` when its review or planning run
+can be restarted (§7.8), so the views offer only the actions the engine allows
 (§3.1).
 
 The weights are configurable (`[inbox.weights]`). An item's `rank` is its
@@ -6114,7 +6169,7 @@ them as the person would (§14).
 | Token | Who | Can |
 |---|---|---|
 | **Human token** | The person: mods, CLI, web board | Everything |
-| **Run token** | One agent run | Read its ticket and project; for implementation runs: `submit`, create discovered tickets, comment on its ticket; for review runs: submit a review; for planning runs: submit a draft; for chat runs: read its project as listed below (no chat, not even its own) and submit drafts for it, and reply in its own chat. Valid until the run ends (for a chat run, when its chat ends or hands off, not when it submits a draft, §7.8). |
+| **Run token** | One agent run | Read its ticket and project; for implementation runs: `submit`, create discovered tickets, comment on its ticket; for review runs: submit a review; for planning runs: submit a draft; for chat runs: read its project as listed below (no chat, not even its own) and submit drafts for it, and reply in its own chat. Valid until the run ends, and again if it goes on (§7.8) (for a chat run, when its chat ends or hands off, not when it submits a draft, §7.8). |
 
 - The human token is generated at first start and written to
   `~/.config/herdr-board/token` with mode `0600`.
@@ -6147,8 +6202,10 @@ them as the person would (§14).
   environment (`BOARD_TOKEN`, §7.6); the engine keeps just its SHA-256, in
   memory and as `token_sha256` on the run's line in `runtime/runs.jsonl`
   (with restrictive permissions), and checks a presented token against it.
-  Tokens are revoked when the run ends: the run's record keeps the hash only
-  while the run is unfinished. A run token may use only
+  Tokens are refused once the run ends: the run's record keeps the hash only
+  while the run is unfinished, or `stopped` by the stop grace alone, as such
+  a run may go on with its token (§7.8); until it does, the token is refused
+  as any ended run's. A run token may use only
   the endpoints listed for it, and only for its own ticket (`:key`) and
   project (`:slug`); anything else is a 403 `run_token_refused`. A chat
   run (§9.3) has no ticket: its token reads, with `GET`, its project
@@ -6503,17 +6560,22 @@ with the author `human`:
   order they started; an unknown ticket is a 404. A run that stopped at a
   usage limit and whose hand-off waits (§7.11) has `handoff_wait: { until }`:
   the time an account that fits is available again, as the dispatcher last
-  found it, or `null` when the hand-off isn't waiting for an account.
+  found it, or `null` when the hand-off isn't waiting for an account. A
+  review run the person can restart (§7.8) has `restartable: true`.
 - The run actions (§7.8), human token only, take no body. `restart` answers
   `{ run, previous }`: the new run, which may already have `failed` (with
   `error`, as from the dispatcher), and the replaced one. `cancel` answers
   `{ run }`. `take-over` answers as `GET /v1/tickets/:key` with the `run`.
   An unknown run is a 404; a run still starting a 409 `run_starting`; a run
-  that isn't its ticket's latest implementation run a 409 `not_latest`;
+  that isn't its ticket's latest implementation run a 409 `not_latest`
+  (review and planning runs: below);
   any action on a chat run a 409 `chat_run`, naming its chat (§9.3);
-  restarting a run that isn't an implementation run, or whose ticket isn't
-  in an `active` state, a 409 `not_restartable`, and taking one over a 409
-  `cannot_take_over`; restarting when the limits (§7.4) leave no room for
+  restarting an implementation run whose ticket isn't in an `active` state,
+  or a review or planning run that is under way, has submitted or whose
+  ticket has left its review, a 409 `not_restartable`, and one of those two
+  after which a later run started a 409 `not_latest`; taking over a run that
+  isn't an implementation run, or whose ticket isn't in an `active` state, a
+  409 `cannot_take_over`; restarting when the limits (§7.4) leave no room for
   the new run a 409 `at_capacity`; restarting when no account of the pool
   fits the new run a 409 `accounts_exhausted`, with the earliest reset
   (§7.11); cancelling a `submitted` or `cancelled` run a 409
@@ -6846,7 +6908,9 @@ duplicate as a comment instead. The CLI finds the engine through `BOARD_URL` and
 `BOARD_TOKEN` (set in agent runs, §7.6), else `client.toml` (§12.4).
 `board run restart | cancel | take-over <run id or KEY>` acts on a run
 (§7.8) as the inbox and the Runs tab do, for scripts and for when no view
-is at hand; a ticket's key stands for its latest implementation run. A
+is at hand; a ticket's key stands for its latest implementation run, or for
+`restart` and `cancel` its review run while that can be restarted (`cancel`:
+unless it is `cancelled` already). A planning run is named by its id. A
 refusal is printed with its reason and code, and exits with 1.
 `board accounts` lists the account pool as `GET /v1/accounts` gives it
 (§7.11), and `board accounts clear <name>` clears an account's mark.

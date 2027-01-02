@@ -10,8 +10,8 @@
  * "Go to agent":
  * - When the app shows the run's terminal as one of its agents, it is
  *   focused natively (`agent.focus`).
- * - Otherwise a pane runs `board attach <KEY>`, which reaches the terminal
- *   through the engine, and the person is told that `board nodes connect`
+ * - Otherwise a pane runs `board attach <KEY> --run <id>`, which reaches the
+ *   terminal through the engine, and the person is told that `board nodes connect`
  *   shows the worker's agents in the app.
  *
  * The run's terminal is found by its `board.run` label first: the engine
@@ -79,6 +79,19 @@ export function isRunInProgress(run) {
 }
 
 /**
+ * Whether the engine can attach to the run's agent: it has a terminal, and
+ * is under way or rests there after only the stop grace ended the run
+ * (`rested`, §7.8). The same rule as `agentReachable` in
+ * `packages/core/run-actions`, which not every mod has; a test compares them.
+ *
+ * @param {Pick<Run, "state" | "terminal" | "rested">} run
+ */
+export function agentReachable(run) {
+  if (run.terminal === null) return false;
+  return isRunInProgress(run) || (run.state === "stopped" && run.rested === true);
+}
+
+/**
  * An app command: `run(name, args)`.
  *
  * @typedef {{ name: string; args: Record<string, unknown> }} AppCommand
@@ -87,7 +100,7 @@ export function isRunInProgress(run) {
 /**
  * What "Go to agent" does for a run (§7.10):
  * - `native`: the app shows the terminal; `command` focuses it.
- * - `attach`: a pane running `board attach <KEY>`; `hint` suggests
+ * - `attach`: a pane running `board attach <KEY> --run <id>`; `hint` suggests
  *   `board nodes connect`.
  * - `none`: nothing can reach it; `reason` says why.
  *
@@ -97,7 +110,7 @@ export function isRunInProgress(run) {
  */
 
 /**
- * @param {Pick<Run, "id" | "ticket" | "terminal" | "state">} run
+ * @param {Pick<Run, "id" | "ticket" | "terminal" | "state" | "rested">} run
  * @param {AppView} app
  * @returns {AgentRoute}
  */
@@ -111,7 +124,7 @@ export function goToAgent(run, app) {
     };
   }
   if (run.terminal === null) return { kind: "none", reason: "The run is still starting." };
-  if (!isRunInProgress(run)) {
+  if (!agentReachable(run)) {
     return {
       kind: "none",
       reason: `The run has ${run.state}, and this app doesn't show its terminal.`,
@@ -122,19 +135,22 @@ export function goToAgent(run, app) {
   }
   return {
     kind: "attach",
-    command: attachCommand(run.ticket),
+    command: attachCommand(run.ticket, run.id),
     hint: CONNECT_HINT,
   };
 }
 
 /**
- * A pane, beside the focused one, running `board attach <KEY>`.
+ * A pane, beside the focused one, running `board attach <KEY>` on the run:
+ * the key alone stands for a run `board attach` picks, maybe another one.
  *
  * @param {string} ticket
+ * @param {string} run
  * @returns {AppCommand}
  */
-export function attachCommand(ticket) {
-  return { name: "terminal.open", args: { argv: ["board", "attach", ticket], place: "right" } };
+export function attachCommand(ticket, run) {
+  const argv = ["board", "attach", ticket, "--run", run];
+  return { name: "terminal.open", args: { argv, place: "right" } };
 }
 
 /**

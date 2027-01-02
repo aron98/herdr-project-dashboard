@@ -32,7 +32,7 @@ const BODY = "## Acceptance criteria\n\n- [ ] It works\n";
 async function ticketWithRun(
   request: APIRequestContext,
   state: "starting" | "stopped" | "failed" | "blocked" | "working",
-  over: { kind?: "implement" | "review"; status?: string; terminal?: null } = {},
+  over: { kind?: "implement" | "review"; status?: string; terminal?: null; rested?: true } = {},
 ): Promise<{ slug: string; key: string; run: string }> {
   const project = await createProject(request);
   const key = await createTicket(request, project, { title: "Make it go", body: BODY });
@@ -97,7 +97,25 @@ test.describe("the inbox", () => {
     await expect(item.getByRole("link", { name: "Go to agent" })).toBeVisible();
   });
 
-  test("a review run's item offers only Cancel run", async ({ page, request }) => {
+  test("a stopped review run offers Restart and Cancel run", async ({ page, request }) => {
+    await signIn(page);
+    const { slug, key, run } = await ticketWithRun(request, "stopped", {
+      kind: "review",
+      status: "agent_review",
+    });
+    await openInbox(page, slug);
+    const item = inboxItem(page, key);
+    await expect(item.locator(".run-actions button")).toHaveText(["Restart", "Cancel run"]);
+    await page.route(`**/v1/runs/${run}/restart`, (route) =>
+      route.fulfill({ json: { run: { id: "r_next", node: "self" }, previous: { id: run } } }),
+    );
+    await item.getByRole("button", { name: "Restart" }).click();
+    await expect(page.getByTestId("run-action-message")).toHaveText(
+      `Restarted ${key}: a new run r_next started on self.`,
+    );
+  });
+
+  test("a blocked review run's item offers only Cancel run", async ({ page, request }) => {
     await signIn(page);
     const { slug, key } = await ticketWithRun(request, "blocked", {
       kind: "review",
@@ -213,7 +231,7 @@ test.describe("the inbox", () => {
     ["restart", "Restart", "at_capacity", "there is no room for another agent now"],
     ["restart", "Restart", "not_restartable", "it can't be restarted"],
     ["take-over", "Take over", "cannot_take_over", "it can't be taken over"],
-    ["cancel", "Cancel run", "not_latest", "it is no longer the ticket's latest run"],
+    ["cancel", "Cancel run", "not_latest", "it is no longer the latest run"],
   ] as const) {
     test(`a refused ${action} (${code}) says why`, async ({ page, request }) => {
       await signIn(page);
@@ -260,6 +278,44 @@ test.describe("the Runs tab", () => {
     await expect(runs.nth(1).locator(".run-actions")).toHaveCount(0);
     expect(latest.id).not.toBe("");
     await expectNoSidewaysScroll(page);
+  });
+
+  test("a run whose agent rests has Go to agent, in the inbox and here; one that just stopped doesn't", async ({
+    page,
+    request,
+  }) => {
+    await signIn(page);
+    for (const rested of [true, undefined] as const) {
+      const { slug, key, run } = await ticketWithRun(request, "stopped", rested ? { rested } : {});
+      await openInbox(page, slug);
+      const item = inboxItem(page, key);
+      await expect(item).toBeVisible();
+      await openQuiet(page, `/tickets/${key}?tab=runs`);
+      const row = page.getByTestId("runs").locator("li").first();
+      await expect(row).toBeVisible();
+      const link = row.getByRole("link", { name: "Go to agent" });
+      await expect(link).toHaveCount(rested ? 1 : 0);
+      if (rested) await expect(link).toHaveAttribute("href", new RegExp(run));
+      await openInbox(page, slug);
+      await expect(item.getByRole("link", { name: "Go to agent" })).toHaveCount(rested ? 1 : 0);
+    }
+  });
+
+  test("a review run that ended without a review offers Restart, also once cancelled", async ({
+    page,
+    request,
+  }) => {
+    await signIn(page);
+    const { key } = await ticketWithRun(request, "failed", {
+      kind: "review",
+      status: "agent_review",
+    });
+    await openQuiet(page, `/tickets/${key}?tab=runs`);
+    const run = page.getByTestId("runs").locator("li").first();
+    await expect(run.locator(".run-actions button")).toHaveText(["Restart", "Cancel run"]);
+    await run.getByRole("button", { name: "Cancel run" }).click();
+    await run.getByRole("alertdialog").getByRole("button", { name: "Cancel run" }).click();
+    await expect(run.locator(".run-actions button")).toHaveText(["Restart"]);
   });
 
   test("Take over from the Runs tab moves the ticket", async ({ page, request }) => {

@@ -47,7 +47,8 @@ import { handOffChatRun } from "./chat.ts";
 import { refusalOf } from "./elevation.ts";
 import { capacityFor } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
-import { reviewSince, startReviewRun } from "./review.ts";
+import { startReviewRun } from "./review.ts";
+import { reviewSince } from "./standing.ts";
 import { type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
 export interface LimitCheckOptions {

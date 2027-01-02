@@ -5,6 +5,7 @@
  * can't attach.
  */
 import { AttachReadySchema, BOARD_CONTRACT, inputChunks, type Run } from "@herdr-board/core";
+import { agentReachable } from "@herdr-board/core/run-actions";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, EngineClient, engineToken } from "../client.ts";
 import type { AttachTerminal, CliContext } from "../context.ts";
@@ -36,7 +37,7 @@ export async function attachCommand(argv: readonly string[], context: CliContext
   return attach(open(url), token, terminal, context, run);
 }
 
-/** The run to attach to: the one asked for, else the latest with a terminal, unfinished first. */
+/** The run to attach to: the one asked for, else the latest with a terminal, unfinished first, then one whose agent rests (§7.8). */
 function pickRun(runs: readonly Run[], key: string, id: string | undefined): Run {
   if (id !== undefined) {
     const run = runs.find((r) => r.id === id);
@@ -45,7 +46,9 @@ function pickRun(runs: readonly Run[], key: string, id: string | undefined): Run
   }
   const withTerminal = runs.filter((r) => r.terminal !== null);
   const latest =
-    withTerminal.filter((r) => r.ended_at === null).at(-1) ?? withTerminal.at(-1) ?? undefined;
+    withTerminal.filter((r) => r.ended_at === null).at(-1) ??
+    withTerminal.filter(agentReachable).at(-1) ??
+    withTerminal.at(-1);
   if (!latest) {
     throw new CliError(
       runs.length === 0 ? `${key} has no runs` : `no run of ${key} has a terminal yet`,
