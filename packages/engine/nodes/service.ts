@@ -15,6 +15,8 @@
 import {
   contractSkew,
   describeContractRange,
+  LOGIN_STATES,
+  type LoginState,
   type NodeRole,
   parseUtcOffset,
   parseVersionLine,
@@ -71,6 +73,18 @@ export interface NodeReadiness {
    * zone a usage limit's reset is read in (§7.11); left out when unknown.
    */
   utc_offset?: string;
+  /** What the check could tell of its agents' logins (§4.7); left out when it couldn't look. */
+  logins?: NodeLogin[];
+  /** When readiness was checked, ISO 8601; left out when it wasn't. */
+  readiness_at?: string;
+}
+
+/** An agent's login on a node, as `board nodes check` there sees it: never a credential. */
+export interface NodeLogin {
+  agent: string;
+  state: LoginState;
+  /** When the login was last stored there, when that can be told. */
+  changed_at?: string;
 }
 
 /** The contracts the clients of agent runs on a node speak (§4.6). */
@@ -114,6 +128,11 @@ export interface NodesServiceOptions {
   onError?: (error: unknown) => void;
   /** What the workers' agents need, looked at by `board nodes check` there (§4.7). */
   agentCheck?: AgentCheck;
+  /**
+   * Whether a ready node must be looked at again at the next check, whatever
+   * its age: a run there stands, or ended, at its agent's sign-in screen (§7.8).
+   */
+  lookAgain?: (node: string, last: NodeReadiness) => boolean;
   /**
    * Called when a check after a node's change, or one asked for, starts and
    * when it ends, so the change feed can name it (`nodes`, §13.1).
@@ -179,6 +198,7 @@ export class NodesService {
   /** Nodes being checked after a change or on request, with how many such checks wait. */
   private readonly pending = new Map<string, number>();
   private readonly omac: (spec: NodeSpec) => boolean;
+  private readonly lookAgain: (node: string, last: NodeReadiness) => boolean;
   private readonly accountPaths: () => readonly AccountPath[];
 
   constructor(
@@ -193,6 +213,7 @@ export class NodesService {
     this.onChecking = options.onChecking ?? (() => {});
     this.onChecked = options.onChecked ?? (() => {});
     this.omac = options.omac ?? (() => false);
+    this.lookAgain = options.lookAgain ?? (() => false);
     this.accountPaths = options.accountPaths ?? (() => []);
   }
 
@@ -413,21 +434,29 @@ export class NodesService {
 
   /**
    * Whether a reachable node can take runs: checked on the node unless it
-   * was found ready within the last `readyTtlMs`. A node without the
+   * was found ready within the last `readyTtlMs` with its agents signed in. A node without the
    * `worker` role isn't checked.
    */
   private async ready(spec: NodeSpec): Promise<NodeReadiness> {
     if (!spec.roles.includes("worker")) return NOT_CHECKED;
     const now = this.now().getTime();
     const cached = this.readiness.get(spec.name);
-    if (cached?.result.ready === true && now - cached.at < this.readyTtlMs) return cached.result;
-    const result = await checkReadiness(this.runtime, spec, {
+    if (
+      cached?.result.ready === true &&
+      now - cached.at < this.readyTtlMs &&
+      !cached.result.logins?.some((l) => l.state === "expired") &&
+      !this.lookAgain(spec.name, cached.result)
+    ) {
+      return cached.result;
+    }
+    const found = await checkReadiness(this.runtime, spec, {
       now: this.now,
       omac: this.omac(spec),
       accountPaths: this.accountPaths(),
       onContracts: (contracts) => this.contracts.set(spec.name, contracts),
       ...(this.agentCheck ? { agentCheck: this.agentCheck } : {}),
     });
+    const result = { ...found, readiness_at: new Date(now).toISOString() };
     this.readiness.set(spec.name, { at: now, result });
     return result;
   }
@@ -663,12 +692,14 @@ export async function checkReadiness(
     );
   }
   const offset = facts.get("utc_offset");
+  const logins = agentLogins(facts.get("agent_check"));
   return {
     ready: problems.length === 0,
     problems,
     warnings,
     board_version: version,
     ...(offset !== undefined && parseUtcOffset(offset) !== undefined ? { utc_offset: offset } : {}),
+    ...(logins.length > 0 ? { logins } : {}),
   };
 }
 
@@ -714,6 +745,38 @@ function agentFindings(json: string | undefined): string[] {
   } catch {
     return [];
   }
+}
+
+/** What `board nodes check` could tell of each agent's login; none from an older `board`. */
+function agentLogins(json: string | undefined): NodeLogin[] {
+  if (!json) return [];
+  let findings: unknown;
+  try {
+    findings = (JSON.parse(json) as { findings?: unknown }).findings;
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(findings)) return [];
+  return findings.flatMap((finding): NodeLogin[] => {
+    const { check, login } = (finding ?? {}) as {
+      check?: unknown;
+      login?: { state?: unknown; changed_at?: unknown };
+    };
+    if (typeof check !== "string" || !check.startsWith("login ")) return [];
+    const state = LOGIN_STATES.find((s) => s === login?.state);
+    const agent = check.slice("login ".length).split("/").at(-1);
+    if (state === undefined || !agent) return [];
+    const changed = login?.changed_at;
+    return [
+      {
+        agent,
+        state,
+        ...(typeof changed === "string" && Number.isFinite(Date.parse(changed))
+          ? { changed_at: changed }
+          : {}),
+      },
+    ];
+  });
 }
 
 function notReady(problems: string[]): NodeReadiness {

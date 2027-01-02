@@ -3,6 +3,7 @@ import { z } from "zod";
 import { LimitReasonSchema, TierSchema } from "./accounts.ts";
 import { ChatEndSchema, ChatIdSchema } from "./chat.ts";
 import { DateTimeSchema, IdSchema, TicketKeySchema } from "./common.ts";
+import { HARNESSES } from "./harness.ts";
 import { ElevationRequestedSchema, RunPermissionsSchema } from "./permissions.ts";
 
 /** Implementation (§7), review (§8), planning (§9.1) and chat (§9.3) runs. */
@@ -32,6 +33,19 @@ export const RunLimitSchema = z.strictObject({
   until: DateTimeSchema,
 });
 export type RunLimit = z.infer<typeof RunLimitSchema>;
+
+/**
+ * The sign-in screen a run's agent stopped at (§7.8): the agent, since when,
+ * and which of its logins on the node it is: the account's own (one with an
+ * `env`, §7.11), or the one in a sandbox; the node's own without either.
+ */
+export const RunSignInSchema = z.strictObject({
+  agent: z.enum(HARNESSES),
+  account: IdSchema.optional(),
+  sandbox: z.literal("omac").optional(),
+  at: DateTimeSchema,
+});
+export type RunSignIn = z.infer<typeof RunSignInSchema>;
 
 /** States in which a run is over; any other state is an unfinished run (§7.1). */
 export const FINISHED_RUN_STATES: readonly RunState[] = [
@@ -99,6 +113,11 @@ export const RunSchema = z
      * `agent_stopped` item.
      */
     limit: RunLimitSchema.optional(),
+    /**
+     * Set while the run's agent stands at its sign-in screen (§7.8), and kept
+     * by a run that ended there; removed when the agent goes on.
+     */
+    sign_in: RunSignInSchema.optional(),
     /** The run this one took over from after a usage limit (§7.11). */
     handed_off_from: z.string().min(1).optional(),
     /** The run that took over from this one after its usage limit (§7.11). */
@@ -109,6 +128,11 @@ export const RunSchema = z
      * person's then, with an `agent_stopped` item.
      */
     handoff_refused: z.string().min(1).optional(),
+    /**
+     * Why its hand-off waits while its agent is signed out on the node
+     * (§7.8), for its `agent_stopped` item; removed once it doesn't.
+     */
+    handoff_held: z.string().min(1).optional(),
     /**
      * An implementation run's expected head (§7.5, §8.5): the head of
      * `board/<KEY>` on the remote that its preparation fetched and took in,
@@ -207,12 +231,7 @@ export type Run = z.infer<typeof RunSchema>;
  * (§7.11), and `restartable` on a review run the person can restart (§7.8).
  */
 export type ListedRun = Run & {
-  /**
-   * `until`: when an account that fits is available again; `null` when the
-   * hand-off isn't waiting for an account (it starts with the dispatcher's
-   * next pass, or something else holds it back, such as its node).
-   */
-  handoff_wait?: { until: string | null } | undefined;
+  handoff_wait?: HandoffWait | undefined;
   /**
    * Set on a review run the person can restart (§7.8): it ended without
    * submitting, it is its ticket's latest run, and the ticket is still in
@@ -220,3 +239,15 @@ export type ListedRun = Run & {
    */
   restartable?: true | undefined;
 };
+
+/** What a hand-off waits for (§7.11). */
+export interface HandoffWait {
+  /**
+   * When an account that fits is available again; `null` when the hand-off
+   * isn't waiting for an account (it starts with the dispatcher's next
+   * pass, or something else holds it back, such as its node).
+   */
+  until: string | null;
+  /** Why it waits while its agent is signed out on its node (§7.8). */
+  reason?: string;
+}

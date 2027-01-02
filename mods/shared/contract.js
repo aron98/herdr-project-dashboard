@@ -930,9 +930,11 @@
  * @property {string} [effort]
  * @property {Tier} [tier]
  * @property {RunLimit} [limit]
+ * @property {RunSignIn} [sign_in]
  * @property {string} [handed_off_from]
  * @property {string} [handed_off_to]
  * @property {string} [handoff_refused]
+ * @property {string} [handoff_held]
  * @property {"" | string} [expected_head]
  * @property {true} [diverged]
  * @property {number} [bridge_contract]
@@ -972,6 +974,14 @@
  * @property {Array<PermissionSetName>} pre_approved
  * @property {RunElevation} [elevation]
  * @property {boolean} enforced
+ */
+
+/**
+ * @typedef {object} RunSignIn
+ * @property {"claude" | "opencode"} agent
+ * @property {Id} [account]
+ * @property {"omac"} [sandbox]
+ * @property {DateTime} at
  */
 
 /**
@@ -1922,6 +1932,12 @@ export const LIMIT_REASONS = deepFreeze([
   "session",
   "weekly",
   "rate"
+]);
+export const LOGIN_STATES = deepFreeze([
+  "valid",
+  "unknown",
+  "expired",
+  "none"
 ]);
 export const MERGE_METHODS = deepFreeze([
   "squash",

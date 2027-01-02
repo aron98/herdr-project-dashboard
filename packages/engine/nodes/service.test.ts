@@ -50,6 +50,7 @@ describe("check", () => {
       problems: [],
       warnings: [],
       board_version: ENGINE_VERSION,
+      readiness_at: NOW.toISOString(),
       check_pending: false,
     });
     expect(byName.server).toEqual({
@@ -66,6 +67,7 @@ describe("check", () => {
       problems: [],
       warnings: [],
       board_version: ENGINE_VERSION,
+      readiness_at: NOW.toISOString(),
       check_pending: false,
     });
     expect(byName["gpu-box"]).toMatchObject({
@@ -456,6 +458,33 @@ echo ${ENGINE_VERSION}
     expect((await Bun.file(join(home, "asked")).text()).trim()).toBe(
       "~/.herdr-board/worktrees claude,codex",
     );
+  });
+
+  test("an expired login is a warning with its fix, and is looked at again at every check", async () => {
+    let state = "expired";
+    const message = "claude's login has expired here; run claude once and log in (/login)";
+    const runtime = runtimeOnHomes().onExec(() => ({
+      stdout: `board_version=${ENGINE_VERSION}\nagent_check=${JSON.stringify({
+        findings: [
+          { check: "login /opt/bin/claude", ok: state === "valid", message, login: { state } },
+          { check: "login other", ok: true, message: "m", login: { state: "invented" } },
+        ],
+      })}\n`,
+    }));
+    const service = new NodesService(workers, runtime, { now: () => NOW });
+    const server = async () => (await service.check()).nodes.find((n) => n.node === "server");
+    expect(await server()).toMatchObject({
+      ready: true,
+      problems: [],
+      warnings: [`on server: ${message}`],
+      logins: [{ agent: "claude", state: "expired" }],
+      readiness_at: NOW.toISOString(),
+    });
+    state = "valid";
+    expect(await server()).toMatchObject({ warnings: [], logins: [{ state: "valid" }] });
+    // Ready with its agents signed in: not checked again for a while.
+    state = "expired";
+    expect(await server()).toMatchObject({ logins: [{ state: "valid" }] });
   });
 
   test("current serves the last check's readiness without checking again", async () => {

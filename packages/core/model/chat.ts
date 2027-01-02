@@ -6,7 +6,7 @@
 import { z } from "zod";
 import { CHAT_TITLE_MAX } from "./chat-limits.ts";
 import { DateTimeSchema, IdSchema } from "./common.ts";
-import type { Run } from "./run.ts";
+import type { HandoffWait, Run } from "./run.ts";
 
 export * from "./chat-limits.ts";
 
@@ -133,7 +133,7 @@ export interface ChatView {
    * While its hand-off waits (§7.11): until when no account fits; `null`
    * when something else holds it back.
    */
-  handoff_wait?: { until: string | null };
+  handoff_wait?: HandoffWait;
   /**
    * What is wrong with its file, for an open chat whose file is invalid
    * (§9.3): only its runs are known then, and all it can do is end.

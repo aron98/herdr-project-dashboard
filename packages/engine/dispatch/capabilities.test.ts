@@ -22,12 +22,13 @@ import {
   type PlanOptions,
   placeTicket,
   planDispatch,
+  raiseNodeUnreachable,
   resolveNodeNotices,
   ticketCapacity,
   ticketRequirements,
   waitReason,
 } from "./placement.ts";
-import { planRequirements } from "./plan.ts";
+import { placeProjectRun, planRequirements } from "./plan.ts";
 import { planReview, type ReviewPlanOptions } from "./review.ts";
 import { planRework } from "./rework.ts";
 import { nodeAliases } from "./start.ts";
@@ -249,6 +250,57 @@ describe("placing by capability (§7.3)", () => {
     const plan = await planDispatch(store, project(), await nodes());
     expect(plan.next).toMatchObject({ ticket: { key: "DASH-1" }, node: { name: "laptop" } });
     expect(ticketCapacity(store, topology, project(), ticket("DASH-1"))).toBe(true);
+  });
+
+  test("a capable worker whose agent is signed in comes before one where it isn't (§7.8)", async () => {
+    await open({
+      project: '[placement]\nrequires = ["company-vpn"]\n',
+      tickets: { "DASH-1": [], "DASH-2": [] },
+      status: { "DASH-2": "agent_review" },
+    });
+    const options = await nodes();
+    for (const node of options.reachability?.nodes ?? []) {
+      if (node.node === "gpu-box") node.logins = [{ agent: "claude", state: "expired" }];
+    }
+    const plan = await planDispatch(store, project(), options);
+    expect(plan.next).toMatchObject({ ticket: { key: "DASH-1" }, node: { name: "laptop" } });
+    // A review without a worktree, a planning run and a chat choose the same way.
+    expect(planReview(store, project(), options)).toMatchObject({
+      ticket: { key: "DASH-2" },
+      node: { name: "laptop" },
+    });
+    for (const [kind, profile] of [
+      ["plan", "planner"],
+      ["chat", "chat"],
+    ] as const) {
+      const placed = placeProjectRun(
+        { store, topology, reachability: options.reachability, now: () => NOW },
+        project(),
+        kind,
+        profile,
+      );
+      expect(placed.node.name).toBe("laptop");
+    }
+  });
+
+  test("a signed-out notice stays while its run would go there, and goes once it can go elsewhere (§7.8)", async () => {
+    await open({
+      tickets: { "DASH-1": ["labels: ['needs:company-vpn']"] },
+    });
+    const options = await nodes();
+    const logins = (node: string, state: "expired" | "valid") => {
+      const view = options.reachability?.nodes.find((n) => n.node === node);
+      if (view) view.logins = [{ agent: "claude", state }];
+    };
+    logins("gpu-box", "expired");
+    logins("laptop", "expired");
+    const reason = "agent signed out: claude on gpu-box";
+    await raiseNodeUnreachable(store, project(), ticket("DASH-1"), NOW, reason);
+    await resolveNodeNotices(store, topology, options.reachability);
+    expect(stopped()).toEqual([["DASH-1", reason]]);
+    logins("laptop", "valid");
+    await resolveNodeNotices(store, topology, options.reachability);
+    expect(stopped()).toEqual([]);
   });
 
   test("when every capable worker is full, the ticket waits without a notice", async () => {

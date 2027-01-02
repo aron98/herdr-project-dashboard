@@ -20,9 +20,9 @@ import { restartRun } from "./actions.ts";
 import { type ChatStart, startChatRun } from "./chat.ts";
 import { CleanupRetries, cleanupClosedTerminals, cleanupWorktrees } from "./cleanup.ts";
 import { dropRefusedGrants, SignOffError } from "./elevation.ts";
-import { pendingHandoffs, startHandoff } from "./handoff.ts";
+import { pendingHandoffs, recordHeldHandoffs, startHandoff } from "./handoff.ts";
 import { integrateOptions } from "./integrate.ts";
-import { planDispatch, raiseNodeUnreachable } from "./placement.ts";
+import { findNode, planDispatch, raiseNodeUnreachable } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
 import {
   endStrandedReviews,
@@ -44,7 +44,8 @@ export interface DispatcherOptions {
   store: Store;
   runtime: NodeRuntime;
   /** Node reachability (§7.3); the dispatcher uses its latest check. */
-  nodes: Pick<NodesService, "latest" | "check"> & { topology: Topology };
+  nodes: Pick<NodesService, "latest" | "check"> &
+    Partial<Pick<NodesService, "recheck">> & { topology: Topology };
   configDir: string;
   /**
    * `BOARD_URL` for agents; a function of the run's node when it depends on
@@ -153,11 +154,22 @@ export class Dispatcher {
    * `RunActionError` when the run can't be restarted.
    */
   async restart(run: Run): Promise<StartRunResult> {
+    const { nodes } = this.options;
+    const node = findNode(nodes.topology, run.node)?.name;
+    // The person may have signed in since the last check: look again before
+    // refusing. A planning run is placed again, so any node may be its own.
+    const expired = (nodes.latest()?.nodes ?? []).filter(
+      (n) =>
+        (run.kind === "plan" || n.node === node) && n.logins?.some((l) => l.state === "expired"),
+    );
+    if (expired.length > 0) {
+      await nodes.recheck?.(expired.map((n) => n.node)).catch(this.onError);
+    }
     const result = await this.inTurn(async () =>
       restartRun(
         {
           ...this.startOptions(),
-          ...(run.kind === "plan" ? { reachability: await this.reachability() } : {}),
+          reachability: run.kind === "plan" ? await this.reachability() : nodes.latest(),
         },
         run,
       ),
@@ -409,7 +421,8 @@ export class Dispatcher {
 
   /**
    * Starts the project's waiting hand-offs (§7.11), the longest-waiting
-   * first. One for which no account fits waits, noted in `waits`; one that
+   * first. One for which no account fits waits, noted in `waits`; one whose
+   * agent is signed out waits with its run's item saying so (§7.8); one that
    * can't start for another reason (its node, the limits, no account that
    * could ever take it) is reported and tried again by the next pass.
    */
@@ -419,6 +432,7 @@ export class Dispatcher {
     waits: PendingWait[],
     results: StartRunResult[],
   ): Promise<void> {
+    const held = new Map<string, string>();
     for (const run of pendingHandoffs(this.options.store, project)) {
       if (this.stopped) return;
       const current = this.options.store.project(project.slug) ?? project;
@@ -427,6 +441,10 @@ export class Dispatcher {
         outcome = await startHandoff({ ...this.startOptions(), reachability }, current, run);
       } catch (error) {
         this.onError(error);
+        continue;
+      }
+      if ("signedOut" in outcome) {
+        held.set(run.id, outcome.signedOut);
         continue;
       }
       // Cancelled, taken over or moved on while another hand-off started.
@@ -461,6 +479,11 @@ export class Dispatcher {
           `${run.ticket ?? project.slug}: the hand-off of its ${run.kind} run ${run.id} can't start: ${outcome.held}`,
         );
       }
+    }
+    try {
+      await recordHeldHandoffs(this.options.store, project, held);
+    } catch (error) {
+      this.onError(error);
     }
   }
 

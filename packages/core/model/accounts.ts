@@ -706,3 +706,11 @@ export const AccountsFileSchema = z.strictObject({
   marks: z.array(AccountMarkRecordSchema),
 });
 export type AccountsFile = z.infer<typeof AccountsFileSchema>;
+
+/**
+ * What can be told of an agent's login on a node without using it (§4.7):
+ * `valid` (its access token hasn't expired), `expired`, `none` found, or
+ * `unknown`: there is one, but whether it works can't be told.
+ */
+export const LOGIN_STATES = ["valid", "unknown", "expired", "none"] as const;
+export type LoginState = (typeof LOGIN_STATES)[number];

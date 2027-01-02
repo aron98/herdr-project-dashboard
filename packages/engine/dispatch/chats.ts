@@ -42,6 +42,7 @@ import { RUN_LABEL } from "../nodes/service.ts";
 import { mayHaveHappened, type NodeRuntime, RuntimeError } from "../runtime/types.ts";
 import type { ChatProblem, StoredChat } from "../store/chats.ts";
 import type { Store } from "../store/store.ts";
+import { handoffWait } from "./accounts.ts";
 import { killAgent, RunActionError } from "./actions.ts";
 import {
   ChatError,
@@ -412,7 +413,7 @@ export class ChatService {
       runs: runs.map(runView),
       last_seq: messages.at(-1)?.seq ?? 0,
       queued: messages.filter((m) => m.queued).map((m) => m.seq),
-      ...(waits ? { handoff_wait: { until: wait?.until ?? null } } : {}),
+      ...(waits ? { handoff_wait: handoffWait(current, wait) } : {}),
     };
   }
 

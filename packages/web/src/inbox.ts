@@ -238,7 +238,7 @@ export function noticeFor(item: InboxEntry): Notice {
   const who = subject(item);
   const titles: Partial<Record<InboxKind, string>> = {
     human_review: `${who} is ready for your review`,
-    agent_blocked: `${who}: the agent is asking something`,
+    agent_blocked: `${who}: ${item.reason ?? WHY.agent_blocked}`,
     agent_stopped:
       item.reason === "the run failed" ? `${who}: the run failed` : `${who}: the agent stopped`,
     review_exhausted: `${who}: the review rounds ran out`,

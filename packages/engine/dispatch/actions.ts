@@ -26,15 +26,16 @@ import {
   takeOverTarget,
   unknownRequestedSets,
 } from "@herdr-board/core";
-import { RUN_LABEL } from "../nodes/service.ts";
+import { type NodesResponse, RUN_LABEL } from "../nodes/service.ts";
 import type { NodeSpec } from "../nodes/topology.ts";
 import { RuntimeError } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
-import { accountWait } from "./accounts.ts";
+import { accountWait, linkHandoff } from "./accounts.ts";
 import { refusalOf } from "./elevation.ts";
 import { capacityFor } from "./placement.ts";
-import { PlanError, type StartPlanOptions, startPlanRun } from "./plan.ts";
+import { PlanError, SignedOutError, startPlanRun } from "./plan.ts";
 import { restingReviewers, startReviewRun } from "./review.ts";
+import { signedOutFor } from "./sign-in.ts";
 import { restartRefusal } from "./standing.ts";
 import { dispatchProfile, type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
@@ -42,7 +43,7 @@ import { dispatchProfile, type StartRunOptions, type StartRunResult, startRun } 
 export class RunActionError extends Error {
   override readonly name = "RunActionError";
   constructor(
-    /** `run_starting`, `not_restartable`, `at_capacity`, `accounts_exhausted`, `cannot_take_over`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`, `needs_sign_off`, `unknown_permission_set`, `needs_sandbox`, `needs_ssh_remote`, `chat_run`. */
+    /** `run_starting`, `not_restartable`, `at_capacity`, `accounts_exhausted`, `cannot_take_over`, `not_cancellable`, `not_latest`, `node_unavailable`, `no_target`, `needs_sign_off`, `unknown_permission_set`, `needs_sandbox`, `needs_ssh_remote`, `chat_run`, `agent_signed_out`. */
     readonly code: string,
     message: string,
     readonly details: Record<string, unknown> = {},
@@ -50,6 +51,9 @@ export class RunActionError extends Error {
     super(message);
   }
 }
+
+/** A restart also needs the latest node check, for its agent's login (§7.8). */
+export type RestartOptions = StartRunOptions & { reachability?: NodesResponse | undefined };
 
 type ActionOptions = Pick<StartRunOptions, "store" | "runtime" | "now">;
 
@@ -217,9 +221,6 @@ export function restartRun(options: RestartOptions, run: Run): Promise<StartRunR
   return inTurn(options.store, run, (current) => restartNow(options, current));
 }
 
-/** As for any start; a planning run is placed again, so it needs the latest node check too. */
-export type RestartOptions = StartRunOptions & Partial<Pick<StartPlanOptions, "reachability">>;
-
 async function restartNow(options: RestartOptions, run: Run): Promise<StartRunResult> {
   notOfChat(run);
   if (run.kind === "review") return restartReview(options, run);
@@ -266,7 +267,7 @@ function requireStanding(store: Store, run: Run): void {
  * ticket doesn't move. An agent that still rests in the review's folder is
  * ended by the start.
  */
-async function restartReview(options: StartRunOptions, run: Run): Promise<StartRunResult> {
+async function restartReview(options: RestartOptions, run: Run): Promise<StartRunResult> {
   const { store, topology } = options;
   requireStanding(store, run);
   const project = store.project(run.project) as Project;
@@ -284,6 +285,7 @@ async function restartReview(options: StartRunOptions, run: Run): Promise<StartR
     capacityFor(store, topology, project, "review", node.name, replaced),
   );
   requireAccountFor(options, project, ticket, run, "review", profile);
+  requireSignedIn(options, project, ticket, run, "review", profile);
   return startReviewRun(options, project, {
     ticket,
     profile,
@@ -305,14 +307,18 @@ async function restartPlan(options: RestartOptions, run: Run): Promise<StartRunR
   let result: StartRunResult;
   try {
     result = await startPlanRun(
-      { ...options, reachability: options.reachability },
+      // What a run saw is the person's to answer with this restart (§7.8).
+      { ...options, reachability: options.reachability, bySeen: false },
       project,
       run.prompt as string,
     );
   } catch (error) {
     if (!(error instanceof PlanError)) throw error;
-    throw new RunActionError(error.code, error.message, { ...error.details, run: run.id });
+    const code = error instanceof SignedOutError ? "agent_signed_out" : error.code;
+    throw new RunActionError(code, error.message, { ...error.details, run: run.id });
   }
+  // Its hand-off (§7.11), if one waits, is this restart: no second run plans the request.
+  if (run.limit !== undefined) await linkHandoff(store, run, result.run);
   try {
     // By its label: herdr-core may have given the recorded address to another terminal.
     const terminals = await options.runtime.list(run.node, { [RUN_LABEL]: run.id });
@@ -385,6 +391,33 @@ function requireAccountFor(
 }
 
 /**
+ * Refuses a restart whose agent's login has expired on its node (§7.8). What
+ * a run saw doesn't refuse it: that is the person's to answer with it.
+ */
+function requireSignedIn(
+  options: RestartOptions,
+  project: Project,
+  ticket: Ticket,
+  run: Run,
+  kind: "implement" | "review",
+  profile: string,
+): void {
+  const { store, topology, reachability } = options;
+  const node = nodeOf(topology, run).name;
+  const out = signedOutFor(
+    { store, topology, reachability },
+    project,
+    { kind, ticket, profile, node, now: options.now(), marks: options.accountMarks?.() },
+    { bySeen: false },
+  );
+  if (out === undefined) return;
+  throw new RunActionError("agent_signed_out", `${ticket.key} can't start again: ${out.message}`, {
+    run: run.id,
+    node,
+  });
+}
+
+/**
  * A restart refused once its run's agent was ended: the run becomes
  * `stopped`, so its `agent_stopped` item offers Restart again, unless its
  * ticket has left the state it could be restarted in. Returns the error to throw.
@@ -415,7 +448,7 @@ interface CheckedRestart {
 }
 
 /** Whether a run can be restarted now, as the ticket, the config and the limits are; throws why not. */
-function checkRestart(options: StartRunOptions, run: Run): CheckedRestart {
+function checkRestart(options: RestartOptions, run: Run): CheckedRestart {
   const { store, topology } = options;
   const { project, ticket } = latestOfTicket(store, run, "not_restartable");
   const category = project.workflow.states.find((s) => s.id === ticket.status)?.category;
@@ -438,6 +471,14 @@ function checkRestart(options: StartRunOptions, run: Run): CheckedRestart {
   );
   // A restart is routed too (§7.11): while no account fits, nothing is ended.
   requireAccountFor(
+    options,
+    project,
+    ticket,
+    run,
+    "implement",
+    dispatchProfile(project.workflow, ticket.status),
+  );
+  requireSignedIn(
     options,
     project,
     ticket,

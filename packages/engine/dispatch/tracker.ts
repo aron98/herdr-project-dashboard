@@ -38,8 +38,12 @@ import type {
 import type { Store } from "../store/store.ts";
 import { inTurn } from "./actions.ts";
 import type { LimitSeen } from "./handoff.ts";
+import { clearSignIn, type SignInSeen } from "./sign-in.ts";
 import { canGoOn } from "./standing.ts";
 import { PROJECT_LABEL } from "./start.ts";
+
+/** How long after an agent became blocked its screen is read again, when it showed no sign-in screen (§7.8). */
+export const SIGN_IN_AGAIN_MS = 3_000;
 
 /** How long the tracker waits before subscribing again after a stream ended. */
 export const RECONNECT_MS = 2_000;
@@ -64,6 +68,13 @@ export interface RunTrackerOptions {
    * default.
    */
   limitCheck?: (run: Run, terminal: TerminalAddress, seen: LimitSeen) => Promise<boolean>;
+  /**
+   * Notes on a run that rests, is blocked or ended without a submission
+   * whether its agent stands at its sign-in screen (§7.8). None by default.
+   */
+  signInCheck?: (run: Run, terminal: TerminalAddress) => Promise<SignInSeen>;
+  /** Milliseconds before a blocked agent's screen is read again; {@link SIGN_IN_AGAIN_MS} by default. */
+  signInAgainMs?: number;
   /**
    * Told what was seen of an unfinished chat run's agent (§9.3), in order,
    * once it is applied to the run: the chat's messages wait for it to rest.
@@ -103,6 +114,8 @@ export class RunTracker {
   /** Where each project's last stream left off, for the next one (§7.8). */
   private readonly cursors = new Map<string, EventCursor>();
   private readonly graces = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Second looks at blocked agents' screens, by run. */
+  private readonly secondLooks = new Map<string, ReturnType<typeof setTimeout>>();
   /** The last status word each unfinished run's agent reported. */
   private readonly statuses = new Map<string, string | null>();
   private readonly runsByAddress = new Map<TerminalAddress, string>();
@@ -179,6 +192,8 @@ export class RunTracker {
     this.subscriptions.clear();
     for (const timer of this.graces.values()) clearTimeout(timer);
     this.graces.clear();
+    for (const timer of this.secondLooks.values()) clearTimeout(timer);
+    this.secondLooks.clear();
     await this.idle();
     this.settleStarted();
   }
@@ -376,6 +391,7 @@ export class RunTracker {
         return;
       }
     }
+    await this.signIn(run, terminal, observation);
     if (observation.type === "status" || observation.type === "found") {
       this.statuses.set(id, observation.state);
     } else if (observation.type === "turn") {
@@ -509,6 +525,54 @@ export class RunTracker {
     }
   }
 
+  /**
+   * Looks for the agent's sign-in screen (§7.8) whenever a run without a
+   * submission comes to rest, becomes blocked or ended, before its state
+   * changes, so its item says so from the start. A blocked agent's screen
+   * may not be drawn to its end yet: it is read once more a little later.
+   * An agent that works has signed in.
+   */
+  private async signIn(
+    run: Run,
+    terminal: TerminalAddress | null,
+    observation: RunObservation,
+  ): Promise<void> {
+    const { signInCheck, store } = this.options;
+    if (signInCheck === undefined || run.submitted_at !== undefined || terminal === null) return;
+    const { type } = observation;
+    const state = "state" in observation ? observation.state : undefined;
+    if (state === "working") {
+      this.cancelSecondLook(run.id);
+      await clearSignIn(store, run.id);
+      return;
+    }
+    if (type === "gone" || type === "submission") return;
+    if (type === "status") {
+      if (state === this.statuses.get(run.id)) return;
+      // A turn's event follows its status, except from `blocked`; a chat rests by its status (§9.3).
+      if (state !== "blocked" && run.sign_in === undefined && run.kind !== "chat") return;
+    }
+    const ended = type === "finished" || type === "grace";
+    if (!ended && state !== "blocked" && !RESTING.has(state ?? "")) return;
+    this.cancelSecondLook(run.id);
+    const seen = await signInCheck(run, terminal);
+    if (seen !== false || state !== "blocked" || this.stopped) return;
+    const timer = setTimeout(() => {
+      this.secondLooks.delete(run.id);
+      this.enqueue(async () => {
+        const current = store.run(run.id);
+        if (this.stopped || current?.state !== "blocked") return;
+        await signInCheck(current, terminal);
+      });
+    }, this.options.signInAgainMs ?? SIGN_IN_AGAIN_MS);
+    this.secondLooks.set(run.id, timer);
+  }
+
+  private cancelSecondLook(id: string): void {
+    clearTimeout(this.secondLooks.get(id));
+    this.secondLooks.delete(id);
+  }
+
   private startGrace(run: Run): void {
     if (this.graces.has(run.id) || this.stopped) return;
     const { store } = this.options;
@@ -534,6 +598,7 @@ export class RunTracker {
   /** Drops what the tracker kept about a finished run. */
   private forget(id: string): void {
     this.cancelGrace(id);
+    this.cancelSecondLook(id);
     this.statuses.delete(id);
     this.orphans.delete(id);
     for (const [address, run] of this.runsByAddress) {

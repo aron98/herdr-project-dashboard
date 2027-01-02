@@ -223,7 +223,7 @@ export async function startChatRun(
   }
   const placed = placeProjectRun(options, project, "chat", CHAT_PROFILE);
   const resolved = resolveProfile(CHAT_PROFILE, store.global, project);
-  const routing = routeProjectRun(options, project, "chat", resolved);
+  const routing = routeProjectRun(options, project, "chat", resolved, placed.node.name);
   if ("create" in start) await store.chats.create(start.create, start.messages);
   return run(options, project, {
     chat: "create" in start ? start.create.id : start.reopen,

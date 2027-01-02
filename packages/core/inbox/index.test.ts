@@ -307,6 +307,41 @@ describe("inbox kinds", () => {
     ]);
   });
 
+  test("agent_stopped: a run whose hand-off waits for a login, of any kind, while it does (§7.8)", () => {
+    const ended_at = "2026-11-30T11:00:00Z";
+    const limit = { account: "company", reason: "session" as const, until: "2026-12-01T15:00:00Z" };
+    const held = { state: "stopped" as const, ended_at, limit, handoff_held: "signed out" };
+    const chat = "c_0123456789ab";
+    const of = (...runs: Parameters<typeof run>[2][]) =>
+      inbox([
+        project({
+          tickets: [ticket("DASH-1", "in_progress"), ticket("DASH-2", "agent_review")],
+          runs: runs.map((fields, i) => run(`r${i}`, fields?.ticket ?? null, fields)),
+        }),
+      ]).map((i) => [i.kind, i.ticket ?? i.chat ?? i.run, i.run_kind, i.reason]);
+    const reason = "its hand-off waits: signed out";
+    expect(
+      of(
+        { ...held, ticket: "DASH-1" },
+        { ...held, ticket: "DASH-2", kind: "review" },
+        { ...held, kind: "plan" },
+        { ...held, kind: "chat", chat },
+      ).sort(),
+    ).toEqual([
+      ["agent_stopped", "DASH-1", "implement", reason],
+      ["agent_stopped", "DASH-2", "review", reason],
+      ["agent_stopped", chat, "chat", reason],
+      ["agent_stopped", "r2", "plan", reason],
+    ]);
+    // Dropped: cancelled, or the chat ended.
+    expect(
+      of(
+        { ...held, state: "cancelled", kind: "plan" },
+        { ...held, kind: "chat", chat, ended: "idle" },
+      ),
+    ).toEqual([]);
+  });
+
   test("accounts_exhausted: one item for the pool, with the earliest reset and what waits (§11)", () => {
     const waits = [
       {

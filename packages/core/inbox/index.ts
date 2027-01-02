@@ -10,7 +10,7 @@
  * | `human_review` | a ticket in a `review` state with `notify` (D32) | it stays there |
  * | `review_exhausted` | the same, when the latest review rejected with no rounds left | it stays there |
  * | `triage` | a ticket in any other state with `notify` (D32) | it stays there |
- * | `agent_blocked` | a run in state `blocked` | the run is blocked |
+ * | `agent_blocked` | a run in state `blocked`, or at its agent's sign-in screen (§7.8) | the run is blocked, or stands there |
  * | `agent_stopped` | a `stopped` or `failed` run, or a notice ("node unreachable", §7.3) | see below |
  * | `due` | a ticket with `due` within `due_warning` (§10) | it isn't done or cancelled |
  * | `draft` | a draft (§9.1) | it is accepted or discarded |
@@ -40,9 +40,11 @@
  * review kinds) or `created` (for `triage`) stands in.
  */
 
+import { signInReason } from "../accounts/sign-in.ts";
 import { ACCEPTANCE_WAIT, awaitsAcceptance } from "../discovery/index.ts";
 import { agentsGoOn } from "../dispatch/going-on.ts";
 import { unblockCounts } from "../graph/index.ts";
+import { isRunInProgress } from "../metrics/index.ts";
 import { durationMs } from "../model/common.ts";
 import type { Draft } from "../model/draft.ts";
 import {
@@ -94,7 +96,17 @@ export type InboxRun = Pick<Run, "id" | "kind" | "ticket" | "state" | "started_a
   Partial<
     Pick<
       Run,
-      "error" | "dropped" | "limit" | "chat" | "handoff_refused" | "elevation_requested" | "rested"
+      | "error"
+      | "dropped"
+      | "limit"
+      | "chat"
+      | "ended"
+      | "handoff_refused"
+      | "handoff_held"
+      | "elevation_requested"
+      | "node"
+      | "sign_in"
+      | "rested"
     >
   >;
 
@@ -451,7 +463,12 @@ function projectCandidates(
   for (const run of runs) {
     const ticket = run.ticket === null ? undefined : tickets.get(run.ticket);
     if (run.ticket !== null && !ticket) continue;
-    if (run.state === "blocked") {
+    const signedOut =
+      run.sign_in !== undefined && run.node !== undefined
+        ? signInReason(run.sign_in, run.node)
+        : undefined;
+    // An agent that rests at its sign-in screen waits for the person just as a blocked one (§7.8).
+    if (run.state === "blocked" || (signedOut !== undefined && isRunInProgress(run))) {
       add(
         {
           id: itemId("agent_blocked", project.slug, run.id),
@@ -461,8 +478,30 @@ function projectCandidates(
           run_kind: run.kind,
           ...(run.chat !== undefined ? { chat: run.chat } : {}),
           ...(ticket ? { state_category: category(ticket) ?? null } : {}),
+          ...(signedOut !== undefined ? { reason: signedOut } : {}),
         },
         run.started_at,
+      );
+    } else if (
+      run.state === "stopped" &&
+      run.handoff_held !== undefined &&
+      run.ended === undefined &&
+      !(run.kind === "implement" && ticket?.agent === "never")
+    ) {
+      // Its hand-off waits for the person to sign its agent in (§7.8); the
+      // engine keeps the field only while it does, whatever the kind of run.
+      add(
+        {
+          id: itemId("agent_stopped", project.slug, run.id),
+          kind: "agent_stopped",
+          ticket: run.ticket,
+          run: run.id,
+          run_kind: run.kind,
+          ...(run.chat !== undefined ? { chat: run.chat } : {}),
+          ...(ticket ? { state_category: category(ticket) ?? null } : {}),
+          reason: `its hand-off waits: ${run.handoff_held}`,
+        },
+        run.ended_at ?? run.started_at,
       );
     } else if (run.kind !== "chat" && (run.state === "stopped" || run.state === "failed")) {
       // Its hand-off, or the accounts_exhausted item while that waits, stands for it (§7.11).
@@ -496,16 +535,15 @@ function projectCandidates(
           ...(ticket ? { state_category: category(ticket) ?? null } : {}),
           reason:
             run.state === "failed"
-              ? run.error
-                ? `the run failed: ${run.error}`
-                : "the run failed"
+              ? (signedOut ?? (run.error ? `the run failed: ${run.error}` : "the run failed"))
               : run.handoff_refused !== undefined
                 ? `its hand-off can't start: ${run.handoff_refused}`
                 : limited
                   ? "the run stopped at a usage limit, and its ticket is set to agent: never"
-                  : run.rested
-                    ? "the agent stopped without submitting; it may have asked something"
-                    : "the run stopped without submitting",
+                  : (signedOut ??
+                    (run.rested
+                      ? "the agent stopped without submitting; it may have asked something"
+                      : "the run stopped without submitting")),
         },
         run.ended_at ?? run.started_at,
       );

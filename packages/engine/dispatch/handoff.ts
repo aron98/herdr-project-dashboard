@@ -48,6 +48,7 @@ import { refusalOf } from "./elevation.ts";
 import { capacityFor } from "./placement.ts";
 import { startPlanRun } from "./plan.ts";
 import { startReviewRun } from "./review.ts";
+import { signedOutFor } from "./sign-in.ts";
 import { reviewSince } from "./standing.ts";
 import { type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
@@ -241,11 +242,32 @@ export function pendingHandoffs(store: Store, project: Project): Run[] {
     );
 }
 
+/**
+ * Records on the project's runs which hand-offs wait for a login (§7.8):
+ * those of `held`, by run, with why, and no other, so a run's item goes once
+ * its hand-off starts, is dropped or waits for something else.
+ */
+export async function recordHeldHandoffs(
+  store: Store,
+  project: Pick<Project, "slug">,
+  held: ReadonlyMap<string, string>,
+): Promise<void> {
+  for (const run of store.runs()) {
+    if (run.project !== project.slug || run.handoff_held === held.get(run.id)) continue;
+    await store.updateRun(run.id, ({ handoff_held: _, ...current }) => {
+      const why = held.get(run.id);
+      return (why === undefined ? current : { ...current, handoff_held: why }) as Run;
+    });
+  }
+}
+
 export type HandoffOutcome =
   /** The new run was started (it may have failed in its start, as any run). */
   | { started: StartRunResult }
   /** No account fits it now: it waits until `until` (§7.11). */
   | { waits: string; ticket: Ticket | null }
+  /** Its agent is signed out on its node (§7.8): the stopped run's item says so while it waits. */
+  | { signedOut: string }
   /** It can't start now for another reason (its node, the limits), or ever: the dispatcher reports why. */
   | { held: string }
   /** The person dropped it since it was listed (§7.11): nothing was recorded or started. */
@@ -353,6 +375,16 @@ export async function startHandoff(
   }
   const seen = options.reachability?.nodes.find((n) => n.node === node.name);
   if (!seen || !canTakeRuns(seen)) return { held: `node ${node.name} can't take runs now` };
+  // Before the limits: the person can sign in whether or not there is room now.
+  const out = signedOutFor({ store, topology, reachability: options.reachability }, project, {
+    kind: from.kind,
+    ticket,
+    profile: from.profile,
+    node: node.name,
+    now: options.now(),
+    marks: handoffMarks(from, options.accountMarks?.() ?? []),
+  });
+  if (out !== undefined) return { signedOut: out.message };
   const room = capacityFor(store, topology, project, from.kind, node.name, from.id);
   if (room !== true) return { held: room };
   if (unroutable !== undefined) return { held: unroutable };

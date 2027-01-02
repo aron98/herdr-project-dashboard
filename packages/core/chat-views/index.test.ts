@@ -228,6 +228,10 @@ describe("the status line", () => {
     expect(text(waiting)).toBe("Waiting for an account until 15:00.");
     expect(chatAgentRun(waiting)).toBeNull();
     expect(text(chat({ agent: null, handoff_wait: { until: null } }))).toContain("usage limit");
+    const signedOut = { until: null, reason: "claude on self is signed out" };
+    expect(text(chat({ agent: null, handoff_wait: signedOut }))).toEndWith(
+      "Waiting to go on in a new run: claude on self is signed out.",
+    );
   });
   test("says how it ended, or why it failed", () => {
     expect(text(ended())).toBe("You ended this chat.");

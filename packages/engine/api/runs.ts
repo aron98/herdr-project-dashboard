@@ -5,6 +5,7 @@
  * and the person's actions on a run (§7.8): restart, cancel, take over.
  */
 import type { ListedRun, Run } from "@herdr-board/core";
+import { handoffWait } from "../dispatch/accounts.ts";
 import { cancelRun, RunActionError, takeOver } from "../dispatch/actions.ts";
 import { waitsForHandoff } from "../dispatch/handoff.ts";
 import { integrateOptions } from "../dispatch/integrate.ts";
@@ -155,7 +156,7 @@ export function runRoutes(router: Router, context: ApiContext): void {
           return { ...run, ...again };
         }
         const wait = waits.find((w) => w.handoff && w.run === run.id);
-        return { ...run, ...again, handoff_wait: { until: wait?.until ?? null } };
+        return { ...run, ...again, handoff_wait: handoffWait(run, wait) };
       });
       return json({ runs: listed });
     },
@@ -236,5 +237,6 @@ const ACTION_STATUS: Record<string, number> = {
   needs_sandbox: 409,
   needs_ssh_remote: 409,
   chat_run: 409,
+  agent_signed_out: 409,
   node_unavailable: 503,
 };

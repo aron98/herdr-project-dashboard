@@ -8,6 +8,7 @@ import {
   type AccountWait,
   accountPool,
   type Handoff,
+  type HandoffWait,
   handoffText,
   type Project,
   type ResolvedProfile,
@@ -231,6 +232,14 @@ export function handoffNote(from: Run): string {
   return handoffText(from.kind, from.ticket, handoffOf(from));
 }
 
+/** What a run's waiting hand-off waits for, as the views show it (§7.11, §7.8). */
+export function handoffWait(run: Run, wait: Pick<AccountWait, "until"> | undefined): HandoffWait {
+  return {
+    until: wait?.until ?? null,
+    ...(run.handoff_held !== undefined ? { reason: run.handoff_held } : {}),
+  };
+}
+
 /**
  * Records a hand-off on the run it took over from (`handed_off_to`), as soon
  * as the new run is written, so it is never started twice.
@@ -239,7 +248,8 @@ export async function linkHandoff(store: Store, from: Run, to: Run): Promise<voi
   await store.updateRun(from.id, (current) => {
     const earlier = current.handed_off_to;
     if (earlier !== undefined && store.run(earlier)?.dropped !== true) return undefined;
-    return { ...current, handed_off_to: to.id };
+    const { handoff_held: _, ...rest } = current;
+    return { ...rest, handed_off_to: to.id } as Run;
   });
 }
 

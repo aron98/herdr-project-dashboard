@@ -28,6 +28,7 @@ import {
 import { preparePlanCheckout } from "./checkout.ts";
 import { capacityFor, placeTicket } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
+import { type SignedOut, signedOutFor } from "./sign-in.ts";
 import {
   checkSandbox,
   deliver,
@@ -62,7 +63,12 @@ export class PlanError extends Error {
   }
 }
 
+/** A {@link PlanError} `node_unavailable`: the run's agent is signed out on its node (§7.8). */
+export class SignedOutError extends PlanError {}
+
 export interface StartPlanOptions extends StartRunOptions {
+  /** `false` for the person's restart, which what a run saw doesn't hold (§7.8). */
+  bySeen?: boolean;
   /** The latest node check (§7.3). */
   reachability: NodesResponse | undefined;
 }
@@ -88,16 +94,44 @@ const PROJECT_RUNS = {
   chat: { on: "can't chat on", start: "can't start the chat" },
 } as const;
 
+type ProjectRunOptions = Pick<
+  StartPlanOptions,
+  "store" | "now" | "accountMarks" | "topology" | "reachability" | "bySeen"
+>;
+
+/** Whether the agent of a run without a ticket is signed out on `node` (§7.8). */
+function projectRunSignedOut(
+  options: ProjectRunOptions,
+  project: Project,
+  kind: "plan" | "chat",
+  profile: string,
+  node: string,
+): SignedOut | undefined {
+  return signedOutFor(
+    options,
+    project,
+    {
+      kind,
+      ticket: null,
+      profile,
+      node,
+      now: options.now(),
+      marks: options.accountMarks?.(),
+    },
+    options.bySeen === undefined ? {} : { bySeen: options.bySeen },
+  );
+}
+
 /**
  * Where a run without a ticket goes (§7.3): as a ticket without labels, the
  * project's `default_node`, else the global one, or, when that node lacks
  * what the run needs ({@link planRequirements}), the first worker that has
- * it. The project's and the node's `max_agents` hold for it (§7.4). Throws a
+ * it, one where its agent isn't signed out first (§7.8). The project's and the node's `max_agents` hold for it (§7.4). Throws a
  * {@link PlanError}: `node_unavailable` unless the node is a reachable, ready
  * worker, `at_capacity` when it or the project is full.
  */
 export function placeProjectRun(
-  options: Pick<StartPlanOptions, "store" | "topology" | "reachability">,
+  options: ProjectRunOptions,
   project: Project,
   kind: "plan" | "chat",
   profile: string,
@@ -106,6 +140,7 @@ export function placeProjectRun(
   const placement = placeTicket(topology, store, project, { labels: [] }, options.reachability, {
     requires: planRequirements(store, project, profile),
     hasRoom: (n) => capacityFor(store, topology, project, kind, n) === true,
+    signedOut: (n) => projectRunSignedOut(options, project, kind, profile, n) !== undefined,
   });
   const words = PROJECT_RUNS[kind];
   if (!placement.ok) {
@@ -126,15 +161,22 @@ export function placeProjectRun(
 
 /**
  * Routes a run without a ticket to an account (§7.11), if there is a pool;
- * throws a {@link PlanError} `accounts_exhausted` when none fits now.
+ * throws a {@link PlanError} `accounts_exhausted` when none fits now, and
+ * `node_unavailable` when its agent is signed out on `node` (§7.8).
  */
 export function routeProjectRun(
-  options: Pick<StartRunOptions, "store" | "now" | "accountMarks">,
+  options: ProjectRunOptions,
   project: Project,
   kind: "plan" | "chat",
   profile: ResolvedProfile | undefined,
+  node: string,
 ): AccountRouting | undefined {
   if (profile === undefined) return undefined;
+  const out = projectRunSignedOut(options, project, kind, profile.name, node);
+  if (out !== undefined) {
+    const words = PROJECT_RUNS[kind].start;
+    throw new SignedOutError("node_unavailable", `${words}: ${out.message}`, { node });
+  }
   try {
     return requireAccount(options.store, project, {
       kind,
@@ -192,7 +234,8 @@ export async function startPlanRun(
       : placeProjectRun(options, project, "plan", PLANNER_PROFILE);
   const profileName = handoff?.from.profile ?? PLANNER_PROFILE;
   const resolved = resolveProfile(profileName, store.global, project);
-  const routing = handoff?.routing ?? routeProjectRun(options, project, "plan", resolved);
+  const routing =
+    handoff?.routing ?? routeProjectRun(options, project, "plan", resolved, node.name);
   const credential = newCredential(resolved?.sandbox);
   const sandbox = resolved?.sandbox;
   let run: Run = await store.writeRun(

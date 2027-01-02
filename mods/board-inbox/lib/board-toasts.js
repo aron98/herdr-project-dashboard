@@ -113,7 +113,7 @@ export function toastFor(item) {
   /** @type {Partial<Record<InboxKind, string>>} */
   const titles = {
     human_review: `${who} is ready for your review`,
-    agent_blocked: `${who}: the agent is asking something`,
+    agent_blocked: `${who}: ${item.reason ?? "the agent is asking something"}`,
     agent_stopped:
       item.reason === "the run failed" ? `${who}: the run failed` : `${who}: the agent stopped`,
     review_exhausted: `${who}: the review rounds ran out`,

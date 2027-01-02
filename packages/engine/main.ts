@@ -31,6 +31,7 @@ import { ChatService } from "./dispatch/chats.ts";
 import { Dispatcher } from "./dispatch/dispatcher.ts";
 import { agentEngineUrl } from "./dispatch/engine-url.ts";
 import { checkLimit } from "./dispatch/handoff.ts";
+import { checkSignIn, signInCheckDue } from "./dispatch/sign-in.ts";
 import { RunTracker, type RunTrackerOptions } from "./dispatch/tracker.ts";
 import { GitHubAppService, type GitHubAppServiceOptions } from "./forge/github/credentials.ts";
 import { PullRequestFollower } from "./forge/pull-requests.ts";
@@ -296,6 +297,8 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
     nodes = new NodesService(topology, runtime, {
       now,
       omac: (spec) => omacCanRunOn(store, spec),
+      // A login that stopped a run is looked at again at every check (§7.8).
+      lookAgain: (node, last) => signInCheckDue(store, topology, { node, ...last }, now()),
       // Account env folders missing on a worker are warnings (§7.11).
       accountPaths: () => accountEnvPaths(store.global),
       agentCheck: {
@@ -387,6 +390,17 @@ export async function startEngine(options: EngineOptions = {}): Promise<Engine> 
           terminal,
           seen,
         )) !== undefined,
+      signInCheck: (run, terminal) =>
+        checkSignIn(
+          {
+            store,
+            runtime,
+            now,
+            onError: (error) => console.error(`sign-in check of run ${run.id}:`, error),
+          },
+          run,
+          terminal,
+        ),
       onChat: (run, observation) => chats.observe(run, observation),
       ...(options.tracker ?? {}),
     });
