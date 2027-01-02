@@ -1,13 +1,15 @@
 /**
  * Project settings (§3.4, §12.5): a project's `project.toml`, its
  * `[integrate]`, `[review]`, `[cleanup]` and `[placement]`, its clones and
- * its own agent profiles, and its issue sync (`sync.tsx`). Each field says
+ * its own agent profiles, its issue sync (`sync.tsx`), and pausing and
+ * deleting it (`projects.tsx`). Each field says
  * where its effective value comes from (built-in, `config.toml` or
  * `project.toml`) and can set or clear the project's own value. The `slug` and `key_prefix` stay as they are.
  */
-import type { SettingInfo } from "@herdr-board/core";
+import type { RemovalResult, SettingInfo } from "@herdr-board/core";
 import { isSettingsTable } from "@herdr-board/core/settings-editor";
 import { useCallback, useState } from "preact/hooks";
+import { DeletedProject, ProjectActions } from "./projects.tsx";
 import { useResource } from "./resource.ts";
 import { SYNC_SECTION } from "./routes.ts";
 import { Field, RestartNotices, SaveBar, Section, useSettingsEditor } from "./settings-editor.tsx";
@@ -26,6 +28,7 @@ export function ProjectSettingsPage({
 }) {
   // Whether the link form holds edits (§14.6).
   const [linking, setLinking] = useState(false);
+  const [deleted, setDeleted] = useState<RemovalResult | null>(null);
   const editor = useSettingsEditor({
     file: "project",
     path: `/v1/projects/${encodeURIComponent(project)}`,
@@ -47,6 +50,8 @@ export function ProjectSettingsPage({
   const fields = schema.data?.settings ?? null;
   const data = editor.data;
   const clone = fields ? nodeFields(fields, "project")[0] : undefined;
+  // Its settings are gone: what is left is how to put it back.
+  if (deleted?.project === project) return <DeletedProject result={deleted} />;
   return (
     <div class="settings">
       <h1>Settings of {project}</h1>
@@ -105,6 +110,14 @@ export function ProjectSettingsPage({
               <Clones editor={editor} info={clone} nodes={nodeNames} />
             </Section>
           )}
+          <ProjectActions
+            key={project}
+            project={project}
+            paused={data.paused}
+            reload={editor.reload}
+            onDeleted={setDeleted}
+            onSessionEnded={onSessionEnded}
+          />
           <Section id="profiles" title="Agent profiles">
             <p class="muted">
               A profile set here replaces the global or built-in one of the same name as a whole.

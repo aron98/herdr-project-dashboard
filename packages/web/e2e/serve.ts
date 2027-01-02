@@ -35,10 +35,13 @@ import { appKeyPair, FakeGitHub } from "../../../test/fake-github/github.ts";
 import { FakeRuntime, type FakeTerminal } from "../../../test/fake-runtime/runtime.ts";
 // By path: the engine depends on this package, so this package can't depend
 // on the engine without a cycle in the workspace's node_modules.
+import { ApiError } from "../../engine/api/errors.ts";
 import { httpsProxy } from "../../engine/api/https-proxy.test-helpers.ts";
 import { selfSignedCertificate } from "../../engine/api/tls.test-helpers.ts";
+import { PauseEnder } from "../../engine/dispatch/pause.ts";
 import { GitHubAppService } from "../../engine/forge/github/credentials.ts";
 import { ChatService, NodesService, Store, startServer, Topology } from "../../engine/index.ts";
+import { ProjectRemover } from "../../engine/projects/removal.ts";
 import { GlobalSettings } from "../../engine/settings/global.ts";
 import { SyncService } from "../../engine/sync/service.ts";
 import { buildWebBundle } from "../bundle.ts";
@@ -118,9 +121,34 @@ const app = new GitHubAppService({
 });
 const sync = new SyncService({ store, github: app, createIntervalMs: 0, settleMs: 100 });
 await sync.start();
+const remover = new ProjectRemover({
+  store,
+  runtime,
+  topology,
+  // No dispatcher, scheduler or pull request follower runs here.
+  dispatcher: { whileIdle: (_project, work) => work() },
+  pullRequests: { settled: async () => {} },
+  scheduler: { readable: true, forget: async () => {} },
+  sync,
+  github: app,
+  now: () => new Date(),
+});
+// It ends the agents of a pause, and answers as an engine that can't start runs.
+const noStart = () =>
+  Promise.reject(new ApiError(503, "unavailable", "the engine can't start runs"));
+const ender = new PauseEnder({
+  store,
+  runtime,
+  topology,
+  now: () => new Date(),
+  endChat: (chat) => chats.end(chat),
+  onError: () => {},
+});
 const server = startServer({
   github: app,
   sync,
+  remover,
+  dispatcher: { restart: noStart, plan: noStart, endPaused: (project) => ender.end(project) },
   settings,
   store,
   nodes,

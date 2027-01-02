@@ -30,6 +30,8 @@ export type InboxEntry = InboxItem & {
   awaits_acceptance?: true;
   /** For an `agent_stopped` item of a review or planning run: it can be restarted (§7.8). */
   restartable?: true;
+  /** When its project is paused (§7.1). */
+  paused?: true;
 };
 
 /** The glyph of each kind (§3.1). */

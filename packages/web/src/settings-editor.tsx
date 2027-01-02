@@ -84,6 +84,7 @@ export interface SettingsEditor {
   keepMine(): void;
   takeTheirs(): void;
   dismissSaved(): void;
+  reload(): void;
 }
 
 /** How many times a review goes again on its own after a change elsewhere that touched none of its settings. */
@@ -298,6 +299,7 @@ export function useSettingsEditor({
       if (conflict) setEdits((current) => takeTheirs(current, conflict.settings));
       setConflict(null);
     },
+    reload,
     dismissSaved: () => setSaved(null),
   };
 }

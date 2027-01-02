@@ -8,7 +8,7 @@
  * as collapsible sections. Every card's menu offers **Move to…** with only
  * the allowed targets (`GET /v1/tickets/:key/transitions`).
  */
-import type { Board, Card, Column } from "@herdr-board/core";
+import type { Board, Card, Column, ProjectPause } from "@herdr-board/core";
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ApiFailure, api, post } from "./api.ts";
@@ -38,6 +38,7 @@ import {
 } from "./board.ts";
 import type { Notice } from "./inbox.ts";
 import { PlanSheet } from "./plan.tsx";
+import { PauseControl } from "./projects.tsx";
 import {
   agentPath,
   chatPagePath,
@@ -131,6 +132,9 @@ export function BoardPage({ project, revision, now, toast, onSessionEnded }: Boa
         setFilterText={setFilterText}
         view={view}
         plan={() => setPlanning(true)}
+        paused={board?.paused}
+        reload={reload}
+        onSessionEnded={onSessionEnded}
       />
       {planning && (
         <PlanSheet
@@ -317,6 +321,9 @@ function Toolbar({
   setFilterText,
   view,
   plan,
+  paused,
+  reload,
+  onSessionEnded,
 }: {
   project: string;
   filterText: string;
@@ -324,6 +331,9 @@ function Toolbar({
   view: BoardView | null;
   /** Opens New from prompt. */
   plan: () => void;
+  paused: ProjectPause | undefined;
+  reload: () => void;
+  onSessionEnded: () => void;
 }) {
   return (
     <div class="board-toolbar">
@@ -355,6 +365,13 @@ function Toolbar({
       <a class="board-settings" href={projectSettingsPath(project)}>
         Settings
       </a>
+      <PauseControl
+        key={project}
+        project={project}
+        paused={paused}
+        reload={reload}
+        onSessionEnded={onSessionEnded}
+      />
     </div>
   );
 }

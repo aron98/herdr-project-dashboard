@@ -1,7 +1,7 @@
 /**
  * Home (§3.4): the pulse rows (§3.1 Level 0) above the inbox (§3.1 Level 1).
  * With an account pool, the accounts marked after a usage limit stand above
- * the rows (§7.11). The start page on phones. `?project=` filters the inbox to one project, as
+ * the rows (§7.11), and Pause everything below them (§7.1). The start page on phones. `?project=` filters the inbox to one project, as
  * the pulse drawer's `⚑` does.
  */
 import type { AccountsView, Pulse } from "@herdr-board/core";
@@ -30,6 +30,7 @@ import {
   why,
 } from "./inbox.ts";
 import { askForNotifications, notificationPermission } from "./notify.ts";
+import { PauseControl } from "./projects.tsx";
 import { rowView, STATE_LABELS } from "./pulse.ts";
 import { useResource } from "./resource.ts";
 import {
@@ -77,7 +78,13 @@ export function Home({
           {error}
         </p>
       )}
-      <PulseRows pulse={pulse} accounts={accounts.data} now={now} />
+      <PulseRows
+        pulse={pulse}
+        accounts={accounts.data}
+        now={now}
+        reload={reload}
+        onSessionEnded={onSessionEnded}
+      />
       <InboxList
         items={inbox}
         project={project}
@@ -94,10 +101,14 @@ function PulseRows({
   pulse,
   accounts,
   now,
+  reload,
+  onSessionEnded,
 }: {
   pulse: Pulse | null;
   accounts: AccountsView | null;
   now: Date;
+  reload: () => void;
+  onSessionEnded: () => void;
 }) {
   const marked = markedAccounts(accounts, now);
   return (
@@ -161,9 +172,17 @@ function PulseRows({
           })}
         </ul>
       )}
-      <p>
+      <div class="pulse-actions">
         <a href={NEW_PROJECT_PATH}>New project</a>
-      </p>
+        {pulse !== null && pulse.rows.length > 0 && (
+          <PauseControl
+            project={null}
+            paused={pulse.paused}
+            reload={reload}
+            onSessionEnded={onSessionEnded}
+          />
+        )}
+      </div>
     </section>
   );
 }
@@ -230,7 +249,10 @@ function InboxList({ items, project, now, reload, onSessionEnded }: InboxListPro
                 </a>
                 <span class="title">{item.title ?? ""}</span>
                 <span class="why">{why(item, now)}</span>
-                <span class="age">{age(item.since, now)}</span>
+                <span class="age">
+                  {item.paused && <span class="paused">⏸ paused </span>}
+                  {age(item.since, now)}
+                </span>
                 <span class="actions">
                   <a href={openPath(item)}>Open</a>
                   {agent !== null && <a href={agent}>Go to agent</a>}

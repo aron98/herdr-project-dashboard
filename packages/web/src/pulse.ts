@@ -26,14 +26,15 @@ export interface PulseRowView {
   inbox: number;
   running: number;
   blocked: number;
-  /** `⏲ Mon 06:00`, `✓ idle`, or empty. */
+  /** `⏸ paused`, `⏲ Mon 06:00`, `✓ idle`, or empty. */
   schedule: string;
 }
 
 export function rowView(row: PulseRow, now: Date): PulseRowView {
   const { percent } = row.progress;
   let schedule = "";
-  if (row.next_run) schedule = `⏲ ${formatNextRun(new Date(row.next_run.at), now)}`;
+  if (row.paused) schedule = "⏸ paused";
+  else if (row.next_run) schedule = `⏲ ${formatNextRun(new Date(row.next_run.at), now)}`;
   else if (row.state === "idle") schedule = "✓ idle";
   return {
     project: row.project,

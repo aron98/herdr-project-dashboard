@@ -1,0 +1,58 @@
+/* Pausing and deleting projects (§3.4, §7.1): Home, Board, project settings. */
+.pause-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  min-width: 0;
+}
+
+.pause-control .confirm,
+.pause-control p {
+  flex: 1 1 100%;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pause-control .confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+}
+
+.paused {
+  color: var(--muted);
+}
+
+.delete-project {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
+  min-width: 0;
+  margin-top: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.delete-project h3,
+.delete-project p {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.delete-project ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.deleted-project p {
+  overflow-wrap: anywhere;
+}
+
+.delete-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}

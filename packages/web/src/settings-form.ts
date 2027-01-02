@@ -6,6 +6,7 @@
  */
 import type {
   FieldProblem,
+  ProjectPause,
   RestartPending,
   SettingChange,
   SettingInfo,
@@ -25,6 +26,8 @@ export interface SettingsAnswer {
   /** The line each setting and table is written on in the file, by its dotted path. */
   lines: Record<string, number>;
   restart_pending: RestartPending[];
+  /** A project's pause (§7.1). */
+  paused?: ProjectPause;
 }
 
 /** What a write, or a dry run, answers besides. */
