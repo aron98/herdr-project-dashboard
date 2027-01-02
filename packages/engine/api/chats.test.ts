@@ -367,6 +367,23 @@ describe("opening a chat", () => {
     expect([chat.agent, chat.step]).toEqual(["blocked", undefined]);
   });
 
+  test("an agent that reports before its start returns has started", async () => {
+    await open();
+    const start = runtime.start.bind(runtime);
+    runtime.start = async (...args) => {
+      const info = await start(...args);
+      runtime.terminal(info.address).status("working");
+      await runtime.settle();
+      await tracker.idle();
+      await chats.idle();
+      return info;
+    };
+    const c = await openChat();
+    await settle();
+    const { chat } = await detail(c.id);
+    expect([chat.agent, chat.step]).toEqual(["working", undefined]);
+  });
+
   test("is refused without a worker that has what the chat profile requires", async () => {
     await open({ agents: { chat: { argv: ["fake-chat"], requires: ["mail"] } } });
     const refused = await request("POST", "/v1/projects/dash/chats", {});

@@ -97,6 +97,8 @@ interface Live {
   worked: boolean;
   /** Whether it has its task, so messages may follow. */
   ready: boolean;
+  /** Whether it reported or answered, which it may do before its start returns. */
+  heard?: true;
 }
 
 export class ChatService {
@@ -336,7 +338,7 @@ export class ChatService {
   started(run: Run, delivered: Promise<void>): void {
     const id = run.chat as string;
     this.delivering.add(run.id);
-    this.booting.add(run.id);
+    if (!this.live.get(run.id)?.heard) this.booting.add(run.id);
     void delivered
       .catch(() => {})
       .then(() => {
@@ -435,6 +437,7 @@ export class ChatService {
 
   /** The agent reported or answered: it has started. */
   private booted(run: Run): void {
+    this.liveOf(run).heard = true;
     if (this.booting.delete(run.id)) this.changed(run);
   }
 
