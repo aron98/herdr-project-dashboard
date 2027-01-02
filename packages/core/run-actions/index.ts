@@ -231,7 +231,7 @@ export const RUN_ACTION_REFUSALS: Readonly<Record<string, string>> = Object.free
   not_restartable: "it can't be restarted",
   cannot_take_over: "it can't be taken over",
   at_capacity: "there is no room for another agent now",
-  not_latest: "it is no longer the ticket's latest run",
+  not_latest: "it is no longer the latest run",
   accounts_exhausted: "no account of the pool is available yet",
   not_cancellable: "the run is already over",
   run_starting: "the run is still starting; try again in a moment",

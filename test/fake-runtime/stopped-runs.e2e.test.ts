@@ -385,7 +385,6 @@ test("a review run is restarted only within max_reviewers and while its ticket i
     ...run,
     id: "r_other",
     ticket: "DASH-2",
-    started_at: new Date(Date.now() + 1000).toISOString(),
     terminal: "t99",
     state: "working",
     ended_at: null,

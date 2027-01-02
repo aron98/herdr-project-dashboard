@@ -231,7 +231,7 @@ test.describe("the inbox", () => {
     ["restart", "Restart", "at_capacity", "there is no room for another agent now"],
     ["restart", "Restart", "not_restartable", "it can't be restarted"],
     ["take-over", "Take over", "cannot_take_over", "it can't be taken over"],
-    ["cancel", "Cancel run", "not_latest", "it is no longer the ticket's latest run"],
+    ["cancel", "Cancel run", "not_latest", "it is no longer the latest run"],
   ] as const) {
     test(`a refused ${action} (${code}) says why`, async ({ page, request }) => {
       await signIn(page);

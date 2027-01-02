@@ -129,7 +129,7 @@ export function restartable(store: Store, run: Run): boolean {
  * Whether a stopped run goes on when its agent works again (§7.8): only the
  * stop grace ended it (`rested`), no later run of its ticket (for a planning
  * run, of the project's planning runs) has started, and its ticket hasn't
- * moved since. Whether its terminal still runs is for the caller to check.
+ * moved since and doesn't wait for the person's acceptance (§14.7). Whether its terminal still runs is for the caller to check.
  */
 export function canGoOn(store: Store, run: Run): boolean {
   if (!isRunResting(run) || run.ended_at === null) return false;

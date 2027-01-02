@@ -374,7 +374,7 @@ test("board run restarts, takes over and cancels through the engine, and says wh
   const stale = await cli("run", "restart", first.id);
   expect(stale.code).toBe(1);
   expect(stale.err).toContain(
-    `Couldn't restart run ${first.id}: it is no longer the ticket's latest run.`,
+    `Couldn't restart run ${first.id}: it is no longer the latest run.`,
   );
   expect(stale.err).toContain("(not_latest)");
   expect(r.engine.store.runs()).toHaveLength(2);

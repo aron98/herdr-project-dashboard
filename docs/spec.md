@@ -3073,7 +3073,8 @@ Profiles can point to their own template (§12.3).
   run (recorded as `rested`), its agent reports `working` again in the same,
   still live terminal, no later run of its ticket has started (for a planning
   run: no later planning run of its project; a dropped one doesn't count,
-  §7.6), and its ticket hasn't moved since the run stopped, the run is
+  §7.6), and its ticket hasn't moved since the run stopped and doesn't wait
+  for the person's acceptance (§14.7), the run is
   `working` again: its `agent_stopped` item goes, its token is valid again
   (§13.2), and it counts against the limits (§7.4), also when that exceeds
   them. Reconciliation finds such an agent too, `working` or `blocked`. A
@@ -3108,8 +3109,8 @@ Profiles can point to their own template (§12.3).
 
   A review run or a planning run can be **cancelled** too, and
   **restarted** once it ended without submitting (`stopped`, `failed` or
-  `cancelled`); one still under way is cancelled first, and none is taken
-  over:
+  `cancelled`); one still under way is refused, so the person
+  cancels it first, and none is taken over:
   - a **review run**, while it is its ticket's latest run of any kind and the
     ticket is still in the state that started it (it hasn't left it since,
     §8.2): a new review run of the same submitted commit, and so of the same
