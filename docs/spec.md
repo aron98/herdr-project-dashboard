@@ -171,7 +171,7 @@ line: glyph, ticket key, title, why it is here, and age.
 | Kind | Glyph | When |
 |---|---|---|
 | `human_review` | `◐` | A ticket entered the human review state |
-| `agent_blocked` | `⛔` | An agent run reports `blocked` (it is asking something) |
+| `agent_blocked` | `⛔` | An agent run reports `blocked` (it is asking something, or is signed out on its worker, §7.8) |
 | `agent_stopped` | `✕` | A run ended without submitting, or failed |
 | `state_removed` | `⇄` | A workflow change removed the ticket's state, so it moved to the first `todo` state or the one chosen in the workflow editor (§6.4; informational) |
 | `integration_failed` | `⚠` | The ticket's branch didn't integrate cleanly, or its pull request couldn't be approved or set to merge, so it stays in `human_review` (§8.5) |
@@ -986,8 +986,11 @@ capabilities = ["company-vpn", "bitbucket:company", "omac", "mail", "slack"]
   `board-bridge` is installed (§7.9), the check also runs
   `board-bridge --version`; a bridge whose contract is outside the range
   makes the node not ready for `omac` runs only, listed with the fix
-  (rebuild the skill from a checkout that matches the engine). A ready node is
-  checked again after 5 minutes, one not ready at every check, and one that
+  (rebuild the skill from a checkout that matches the engine). An agent whose
+  login has expired is a warning with its fix, and holds back that agent's
+  runs there (§4.7, §7.8). A ready node is
+  checked again after 5 minutes, one not ready, or with an agent signed
+  out, at every check, and one that
   was unreachable once it is back (D89). The control node's fix is to
   install `board` on it (a release's binary, or `bun run build:binaries`); a
   worker's is `board nodes setup`.
@@ -2018,14 +2021,35 @@ undoes the other.
 **`board nodes check`** looks, on the machine it runs on, at what agent runs
 need besides `board` and git: each agent command on the `PATH` (the global
 config's profiles' `argv[0]`, `claude` for a built-in profile it doesn't
-replace, none for an omac profile, §7.9); and for Claude Code its login (a
-credentials file, an account in `~/.claude.json`, an API key or Bedrock or
-Vertex in the environment or its settings) and whether it trusts
+replace, none for an omac profile, §7.9); and for Claude Code its login
+(below) and whether it trusts
 `worktree_root` or a folder above it (`~/.claude.json`); `--trust` adds that
 trust. The engine's readiness check (§4.3) runs it on each worker, when
 `board` there has it, and reports what it finds as **warnings**: a heuristic
-holds no run back. The same check reads the worker's clock; one more than
+holds no run back. Only a login known to have expired does, for the runs of
+that agent there (§7.8). The same check reads the worker's clock; one more than
 60 s off the control node's is a warning too.
+
+**What the check says of Claude Code's login**, without a model request,
+without using or sending the login, and without changing anything:
+
+| Login | It says |
+|---|---|
+| Its access token (in `.credentials.json`, under `~/.claude` or the environment's `CLAUDE_CONFIG_DIR`) hasn't expired | "is logged in" |
+| The access token has expired, but the login itself hasn't, or the file doesn't say when it does: Claude Code refreshes it at its next start | "has a login" |
+| The login itself has expired, or the access token has and nothing can refresh it, or the file holds an ended one | "login has expired", with the fix: a problem |
+| An API key, a token, Bedrock or Vertex in the environment or its settings, an `apiKeyHelper`, or only an account in `~/.claude.json` | "has a login" |
+| None of these | "doesn't look logged in": a problem, but a guess |
+
+What can't be checked: whether the server still takes a login that hasn't
+expired (it may have been revoked), an API key or a cloud login; on macOS,
+any login, since it is in the keychain, which can't be read without asking
+the person, so the check says "has a login" there; an account's own login
+(§7.11) and one in a sandbox (§7.9), which it doesn't look at; and any other
+agent's. Those show when a run stops at the sign-in screen (§7.8). `claude
+auth status` is no help: it calls an expired login logged in, and refreshes
+it over the network. Only the kind of answer and when the file last changed
+leave the worker (`logins`, §13.3), never a part of a credential.
 
 **`board doctor`** checks from this computer and prints one line per finding
 (`✓`, `!` a warning, `✗` a problem), exiting with 1 when there is a problem:
@@ -2329,7 +2353,9 @@ and one whose terminal alone went as its ticket closed records when that was
 `account`, `model`, `effort` and `tier`; one that hit a usage limit records
 the `limit` (account, reason, reset time), and a hand-off links the two runs
 with `handed_off_to` and `handed_off_from`; one whose hand-off was refused
-records why (`handoff_refused`, §7.12).
+records why (`handoff_refused`, §7.12). A run whose agent stands, or ended,
+at its sign-in screen records `sign_in`: the agent, which login it is and
+since when (§7.8).
 Every run records its `permissions` (§7.12): the granted `sets` (`default`
 or `readonly` first), which were `pre_approved`, the `elevation` the
 person approved (its sets, `approved_at`, how: the `elevation` item or a
@@ -2767,8 +2793,9 @@ The node:
    have the `worker` role), when that node has every required capability.
    Without requirements, it always has.
 3. Otherwise the first worker, in the order of the global config, that has
-   every required capability, is reachable and ready (§4.3), and has room
-   (§7.4); when every such worker is full, the ticket waits.
+   every required capability, is reachable and ready (§4.3), has room
+   (§7.4) and where the run's agent isn't known to be signed out (§7.8);
+   when there is none of these, the ticket waits.
 
 Review and rework runs go to the node of the ticket's latest
 implementation run, where its worktree is (a ticket the person moved into
@@ -2782,7 +2809,9 @@ ticket stays ready, its card shows a warning, and an inbox item
 the engine drops it when the node can take the ticket again, and raises a
 new one if it becomes unreachable later. A reachable node that isn't ready
 (§4.3) does the same with the reason "node not ready", and a chosen node
-without the `worker` role with "node isn't a worker". When no node that
+without the `worker` role with "node isn't a worker". One where the run's
+agent is known to be signed out (§7.8) does it with "agent signed out:
+claude on gpu-box". When no node that
 has the required capabilities can take the ticket, it waits the same way
 with a reason that starts with `needs` and names what is missing:
 
@@ -3020,6 +3049,36 @@ Profiles can point to their own template (§12.3).
   the engine looks for the limit as soon as the status says that the agent
   rests, before the `turn` event: that rest ends the agent's turn in the
   chat (§9.3).
+- **Signed-out agents.** When a run's agent rests, becomes `blocked` or its
+  terminal ends, without a submission, the engine also looks for the
+  harness's sign-in screen, as for a usage limit (§7.11: only the harness's
+  own words, where it puts them, with nothing of the session after them);
+  a blocked agent's screen is read once more 3 s later. Known is Claude
+  Code's: its message after `∷` ("Login expired · Sign in again to
+  continue", "Login reached its time limit · Please run /login", "Please run
+  /login · API Error: 401 …") or its sign-in dialog. The run records it
+  (`sign_in`, §5.3), never the screen, and its `agent_blocked` item, or its
+  `agent_stopped` item when the agent rested there until the stop grace ran
+  out, names the worker and says that the agent must be signed in there.
+  While a login is known to be out on a worker, by the node check (§4.7) or
+  by such a run, **no new run that would use it starts there**: a ticket
+  waits (with the reason of §7.3, unless the run's own item says so), and so
+  do a review, a rework run and a hand-off; a planning run or a chat is
+  refused (`node_unavailable`). Other agents, an account with a login of its
+  own (`env`, §7.11) and the omac sandbox aren't held back by the worker's
+  own login, nor it by theirs; the router doesn't go to another account for
+  it. The worker is free again:
+  - when the agent goes on, as the person answered it;
+  - when a node check finds a login there that was stored since and hasn't
+    expired;
+  - once the person has dealt with the run that ended (cancelled, restarted
+    or taken over): when a check made after its end finds a login, or can't
+    look at that one (an account's, a sandbox's);
+  - for a login the check found expired: when a check finds another.
+
+  The person's **restart** is an answer too: it starts whatever a run saw,
+  and is refused (`agent_signed_out`) only when a new check still finds the
+  login expired.
 - **Chat runs (§9.3)** map differently, since a chat agent rests between
   messages and that is its normal state:
 
@@ -6234,7 +6293,7 @@ them as the person would (§14).
 | `POST /v1/tickets/:key/decision` | Human review: `{ "decision": "approve" \| "changes" \| "cancel", "comment": "…" }` |
 | `POST /v1/runs/:id/bridge` | One-time: the `board-bridge` sidecar exchanges the run's code for its run token (§7.9) |
 | `GET /v1/tickets/:key/runs` | Runs of a ticket |
-| `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8); a restart of a run with an elevated set whose project now runs unsandboxed (a profile that runs its code has `sandbox = "none"`) is a 409 `needs_sandbox`, and one whose ticket asks for another set that needs sign-off a 409 `needs_sign_off`, or for one the config doesn't define a 409 `unknown_permission_set` (§7.12) |
+| `POST /v1/runs/:id/restart` / `cancel` / `take-over` | Act on a stopped or running run (§7.8); a restart of a run with an elevated set whose project now runs unsandboxed (a profile that runs its code has `sandbox = "none"`) is a 409 `needs_sandbox`, and one whose ticket asks for another set that needs sign-off a 409 `needs_sign_off`, or for one the config doesn't define a 409 `unknown_permission_set` (§7.12); one whose agent's login has expired on its node a 409 `agent_signed_out` (§7.8) |
 | `GET /v1/runs/:id/attach` | Human token only: WebSocket with the run's terminal stream (§7.10) |
 | `GET /v1/nodes` | Nodes, roles, reachability, running agents per node, and the SSH entries `board nodes connect` needs |
 | `POST /v1/nodes/check` | Human token only: check every node now, readiness included (§4.3) |
@@ -6793,7 +6852,11 @@ answered; the views show it as "checking…". The change feed sends a
 its `problems` (and a `message` starting with "not ready:"), `null` for a
 node that isn't a worker, isn't reachable, or no check has looked at yet. `warnings` don't hold runs
 back (a `board` of another version); `board_version` is what
-`board --version` printed there.
+`board --version` printed there. A node whose readiness was checked also has
+`readiness_at`, when that was, and `logins`, when its `board` could look:
+`{ agent, state, changed_at? }` for each agent, `state` being `valid`,
+`unknown` (it has a login; whether it works can't be told), `expired` or
+`none`, and `changed_at` when the login was last stored there (§4.7).
 
 ### 13.4 CLI
 

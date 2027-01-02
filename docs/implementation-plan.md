@@ -407,6 +407,9 @@ chosen; invalid edits can't be saved.
   `tls_cert`/`tls_key`, plain HTTP only on loopback and Tailscale addresses.
 - `tailscale serve` in front of the web board (§4.7, §13.2): `web_url`,
   `board setup --tailscale-serve` and its check in `board doctor`.
+- Signed-out agents (spec §4.7, §7.8): the node check tells an expired Claude
+  Code login from a working one, a run at the sign-in screen says so in the
+  inbox, and no new run of that agent starts on that worker meanwhile.
 - Mods and CLI read `client.toml`; a clear error in the pulse when the engine
   is unreachable.
 
