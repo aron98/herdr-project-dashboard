@@ -5,6 +5,7 @@
  * and which changes need confirmation.
  */
 export * from "./edit.ts";
+export * from "./layout.ts";
 
 import { BUILTIN_AGENT_PROFILES } from "../agents/profiles.ts";
 import { isTable } from "../files/toml-edit.ts";
@@ -32,6 +33,7 @@ import {
   TASK_DELIVERIES,
   TIERS,
 } from "../model/index.ts";
+import { SETTING_TEXTS } from "./texts.ts";
 
 /** Which file a setting lives in. */
 export type SettingsFile = "global" | "project";
@@ -43,6 +45,10 @@ export type TakesEffect = "now" | "new_runs" | "node_check" | "restart" | "never
 export interface SettingInfo {
   /** Its dotted path; `<name>` stands for a node, profile, account or (in `tiers`) provider. */
   setting: string;
+  /** Its plain name, as the views show it (`texts.ts`); an engine from before the names has none. */
+  name?: string;
+  /** What it does and when to change it, as the views show it. */
+  help?: string;
   file: SettingsFile | "both";
   type: string;
   values?: readonly string[];
@@ -71,6 +77,7 @@ function entry(
 ): SettingInfo {
   return {
     setting,
+    ...SETTING_TEXTS[setting],
     file,
     type,
     ...(extra.values ? { values: extra.values } : {}),
@@ -141,6 +148,11 @@ export const SETTINGS: readonly SettingInfo[] = [
     entry(`tiers.${tier}.<name>.model`, "global", "string", null, "new_runs"),
     entry(`tiers.${tier}.<name>.effort`, "global", "string", null, "new_runs"),
   ]),
+  // The board's GitHub App (§8.6).
+  entry("github.app_id", "global", "integer", null, "now"),
+  entry("github.private_key_file", "global", "path", null, "now"),
+  entry("github.person_token_file", "global", "path", null, "now"),
+  entry("github.poll_interval", "global", "duration", CONFIG_DEFAULTS.github.poll_interval, "now"),
   ...INBOX_KINDS.map((kind) =>
     entry(`inbox.weights.${kind}`, "global", "number", DEFAULT_INBOX_WEIGHTS[kind], "now"),
   ),

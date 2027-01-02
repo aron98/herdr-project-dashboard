@@ -218,6 +218,8 @@ export const CONFIG_DEFAULTS = {
   cleanup: { terminals: "at_close" },
   /** Self-update (§4.6): `off` without `[update]`; checks every 6 h. */
   update: { channel: "off", interval: "6h" },
+  /** How often pull requests and linked issues are read (§8.5, §14.6). */
+  github: { poll_interval: "60s" },
   /** Project chat (§9.3). */
   chat: { idle_timeout: "30m", keep: "30d" },
 } as const;

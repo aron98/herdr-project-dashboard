@@ -1442,6 +1442,9 @@ export const CONFIG_DEFAULTS = deepFreeze({
     "channel": "off",
     "interval": "6h"
   },
+  "github": {
+    "poll_interval": "60s"
+  },
   "chat": {
     "idle_timeout": "30m",
     "keep": "30d"
@@ -2102,6 +2105,8 @@ export const SELF_NODE = "self";
 export const SETTINGS = deepFreeze([
   {
     "setting": "data_dir",
+    "name": "Data folder",
+    "help": "Where the tickets, reviews and history are kept.",
     "file": "global",
     "type": "path",
     "default": "~/.local/share/herdr-board",
@@ -2112,6 +2117,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "bind",
+    "name": "Listening address",
+    "help": "The address and port the engine answers at, for example 127.0.0.1:7317 for this machine only.",
     "file": "global",
     "type": "string",
     "default": "127.0.0.1:7317",
@@ -2122,6 +2129,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "allow_public_bind",
+    "name": "Allow a public address",
+    "help": "Lets the engine listen on an address outside your private network. Leave it off unless the listening address is meant to be public.",
     "file": "global",
     "type": "boolean",
     "default": false,
@@ -2131,6 +2140,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "tls_cert",
+    "name": "HTTPS certificate",
+    "help": "The certificate file that lets the engine answer over HTTPS by itself. Empty means plain HTTP.",
     "file": "global",
     "type": "path",
     "default": "",
@@ -2141,6 +2152,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "tls_key",
+    "name": "HTTPS key",
+    "help": "The private key file that goes with the certificate.",
     "file": "global",
     "type": "path",
     "default": "",
@@ -2151,6 +2164,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "public_url",
+    "name": "Address for agents",
+    "help": "The address agents on other machines reach the engine at, for example https://homelab.tailnet.example:7317. Set it when they can't use the listening address.",
     "file": "global",
     "type": "url",
     "default": null,
@@ -2160,6 +2175,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "web_url",
+    "name": "Web board's address",
+    "help": "The HTTPS address you open the web board at when a proxy such as Tailscale Serve stands in front of the engine.",
     "file": "global",
     "type": "url",
     "default": null,
@@ -2170,6 +2187,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "default_node",
+    "name": "Worker to use first",
+    "help": "Where work runs unless it needs something that machine lacks. self is the machine the engine runs on.",
     "file": "both",
     "type": "node",
     "default": "self",
@@ -2179,6 +2198,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "max_agents",
+    "name": "Agents at once",
+    "help": "How many agents may write code, plan or chat in one project at the same time. Raise it to get more done in parallel; lower it when machines or accounts can't keep up.",
     "file": "both",
     "type": "integer",
     "default": 3,
@@ -2188,6 +2209,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "max_reviewers",
+    "name": "Reviewers at once",
+    "help": "How many agents may review in one project at the same time. Raise it when finished tickets queue for their review.",
     "file": "both",
     "type": "integer",
     "default": 2,
@@ -2197,6 +2220,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "chat.idle_timeout",
+    "name": "End a quiet chat after",
+    "help": "How long an open chat may go without a message before its agent is ended, for example 30m. You can open it again.",
     "file": "global",
     "type": "duration",
     "default": "30m",
@@ -2206,6 +2231,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "chat.keep",
+    "name": "Keep ended chats for",
+    "help": "How long after its last message an ended chat is deleted, for example 30d.",
     "file": "global",
     "type": "duration",
     "default": "30d",
@@ -2215,6 +2242,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "commit_interval",
+    "name": "Save history every",
+    "help": "How long changes to tickets are gathered before they go into the history as one commit, for example 30s.",
     "file": "global",
     "type": "duration",
     "default": "30s",
@@ -2224,6 +2253,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "worktree_root",
+    "name": "Worktrees folder",
+    "help": "The folder on each worker where every ticket gets its own copy of the code.",
     "file": "global",
     "type": "path",
     "default": "~/.herdr-board/worktrees",
@@ -2234,6 +2265,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "stop_grace",
+    "name": "Wait for a quiet agent",
+    "help": "How long an agent may sit idle without handing in its work before it counts as stopped and you are told, for example 2m or 1h.",
     "file": "both",
     "type": "duration",
     "default": "2m",
@@ -2243,6 +2276,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "due_warning",
+    "name": "Warn before a due date",
+    "help": "How long before its due date a ticket shows up in the inbox, for example 2d.",
     "file": "both",
     "type": "duration",
     "default": "2d",
@@ -2252,6 +2287,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "max_discovered_per_run",
+    "name": "New tickets per run",
+    "help": "How many follow-up tickets one agent may create while it works. 0 allows none.",
     "file": "both",
     "type": "integer",
     "default": 5,
@@ -2261,6 +2298,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "review.human",
+    "name": "When you review",
+    "help": "risk asks you unless the agent's review passed and the ticket is low risk; always asks you for every ticket; never closes tickets on the agent's review alone.",
     "file": "both",
     "type": "enum",
     "values": [
@@ -2275,6 +2314,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "review.max_rounds",
+    "name": "Review rounds",
+    "help": "How often the reviewer may reject a ticket before you are asked to decide.",
     "file": "both",
     "type": "integer",
     "default": 3,
@@ -2284,6 +2325,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "review.model_family",
+    "name": "Reviewer's models",
+    "help": "different has the code reviewed by another maker's models than wrote it, which needs accounts of two makers; any takes whichever account is next.",
     "file": "both",
     "type": "enum",
     "values": [
@@ -2297,6 +2340,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "agents.<name>",
+    "name": "Agent",
+    "help": "A program that does one kind of work, and how it is started.",
     "file": "both",
     "type": "profile",
     "default": null,
@@ -2306,6 +2351,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "agents.<name>.argv",
+    "name": "Program",
+    "help": "The command that starts the agent and its options, each on its own, for example claude.",
     "file": "both",
     "type": "string[]",
     "default": null,
@@ -2315,6 +2362,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "agents.<name>.task",
+    "name": "How it gets its task",
+    "help": "argv gives the task to the command as it starts; send types it into the terminal afterwards, which a sandboxed agent needs.",
     "file": "both",
     "type": "enum",
     "values": [
@@ -2328,6 +2377,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "agents.<name>.sandbox",
+    "name": "Sandbox",
+    "help": "omac holds the agent to its ticket's code and the permissions it was given; none lets it do all that the worker's user can.",
     "file": "both",
     "type": "enum",
     "values": [
@@ -2341,6 +2392,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "agents.<name>.prompt",
+    "name": "Instructions",
+    "help": "The text the agent's task is made from: a built-in one such as builtin:implement, or the path of a file of yours.",
     "file": "both",
     "type": "prompt",
     "default": null,
@@ -2350,6 +2403,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "agents.<name>.requires",
+    "name": "Needs on its worker",
+    "help": "Capabilities a worker must have to run this agent, for example omac. They are names you give workers under Nodes.",
     "file": "both",
     "type": "string[]",
     "default": [],
@@ -2359,6 +2414,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "agents.<name>.model",
+    "name": "Model",
+    "help": "The model the agent always uses. Leave it empty to choose by how hard the ticket is, when you have accounts, or to use the program's own default.",
     "file": "both",
     "type": "string",
     "default": null,
@@ -2368,6 +2425,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "agents.<name>.effort",
+    "name": "Effort",
+    "help": "How long the model thinks before it acts, for example low, medium or high. More is slower and uses up an account sooner.",
     "file": "both",
     "type": "string",
     "default": null,
@@ -2377,6 +2436,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "nodes.<name>",
+    "name": "Node",
+    "help": "A machine the board uses.",
     "file": "global",
     "type": "node",
     "default": null,
@@ -2386,6 +2447,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "nodes.<name>.roles",
+    "name": "What it does",
+    "help": "control runs the engine, which exactly one machine does; worker runs agents; client only shows the board.",
     "file": "global",
     "type": "enum[]",
     "values": [
@@ -2400,6 +2463,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "nodes.<name>.runtime",
+    "name": "Name in herdr-core",
+    "help": "The machine's name in hc machine ls on the machine the engine runs on. The engine's own machine needs none.",
     "file": "global",
     "type": "string",
     "default": null,
@@ -2409,6 +2474,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "nodes.<name>.max_agents",
+    "name": "Agents at once here",
+    "help": "How many agents may run on this machine at the same time, over all projects. Set it for a machine that gets slow.",
     "file": "global",
     "type": "integer",
     "default": null,
@@ -2418,6 +2485,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "nodes.<name>.capabilities",
+    "name": "What it offers",
+    "help": "Names for what this machine has and others may not, for example gpu or company-vpn. Work that needs one only runs where it is listed.",
     "file": "global",
     "type": "string[]",
     "default": [],
@@ -2427,6 +2496,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "nodes.<name>.engine_url",
+    "name": "Engine's address from here",
+    "help": "The address agents on this machine reach the engine at, when it differs from the one for all agents, for example https://homelab.tailnet.example:7317.",
     "file": "global",
     "type": "url",
     "default": null,
@@ -2436,6 +2507,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "nodes.<name>.git_author",
+    "name": "Commit author",
+    "help": "The name and address on commits made here, for example Board Agent <agent@example.com>. Empty uses the machine's own git settings.",
     "file": "global",
     "type": "string",
     "default": null,
@@ -2445,6 +2518,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "accounts.<name>",
+    "name": "Account",
+    "help": "A subscription or API access that agents work with.",
     "file": "global",
     "type": "account",
     "default": null,
@@ -2454,6 +2529,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "accounts.<name>.provider",
+    "name": "Provider",
+    "help": "Who serves the models, for example anthropic or openai. The models by tier are set for each provider.",
     "file": "global",
     "type": "string",
     "default": null,
@@ -2463,6 +2540,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "accounts.<name>.kind",
+    "name": "Kind",
+    "help": "subscription for a plan with usage limits, api for access that is paid by use.",
     "file": "global",
     "type": "enum",
     "values": [
@@ -2476,6 +2555,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "accounts.<name>.harness",
+    "name": "Agent program",
+    "help": "The program that uses this account: claude is Claude Code, opencode is OpenCode.",
     "file": "global",
     "type": "enum",
     "values": [
@@ -2489,6 +2570,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "accounts.<name>.family",
+    "name": "Maker of its models",
+    "help": "Used to have code reviewed by another maker's models. Set it only when the provider serves someone else's models; otherwise it is the provider.",
     "file": "global",
     "type": "string",
     "default": null,
@@ -2498,6 +2581,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "accounts.<name>.models",
+    "name": "Models it may use",
+    "help": "Limits the account to these models. Empty allows every model set for its provider.",
     "file": "global",
     "type": "string[]",
     "default": null,
@@ -2507,6 +2592,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "accounts.<name>.limits",
+    "name": "Usage windows",
+    "help": "How often its limits start again, for example 5h and 7d. Used to guess when it is free again if its limit message gives no time.",
     "file": "global",
     "type": "string[]",
     "default": [
@@ -2518,6 +2605,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "accounts.<name>.use_extra_usage",
+    "name": "Go on with paid usage",
+    "help": "true keeps working at extra cost once the subscription's limit is reached; false moves the work to the next account.",
     "file": "global",
     "type": "boolean",
     "default": false,
@@ -2527,6 +2616,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "accounts.<name>.env",
+    "name": "Where its login is",
+    "help": "Variables that point the program at this account's login on each worker, for example CLAUDE_CONFIG_DIR=~/.claude-company. Needed for two accounts of the same program; never put a key or password here.",
     "file": "global",
     "type": "env",
     "default": null,
@@ -2536,6 +2627,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "pool.order",
+    "name": "Order of use",
+    "help": "The accounts in the order they are tried: work goes to the first one that isn't at its limit. Every account is listed once.",
     "file": "global",
     "type": "string[]",
     "default": null,
@@ -2545,6 +2638,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "tiers.light.<name>.model",
+    "name": "Model",
+    "help": "The model this provider's accounts use for light work, such as low-risk tickets, named as the agent's program names it. Without one, they don't take this work.",
     "file": "global",
     "type": "string",
     "default": null,
@@ -2554,6 +2649,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "tiers.light.<name>.effort",
+    "name": "Effort",
+    "help": "How long that model thinks on light work, such as low-risk tickets, for example high. Empty leaves it to the agent's own setting.",
     "file": "global",
     "type": "string",
     "default": null,
@@ -2563,6 +2660,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "tiers.standard.<name>.model",
+    "name": "Model",
+    "help": "The model this provider's accounts use for standard work, such as medium-risk tickets and project chats, named as the agent's program names it. Without one, they don't take this work.",
     "file": "global",
     "type": "string",
     "default": null,
@@ -2572,6 +2671,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "tiers.standard.<name>.effort",
+    "name": "Effort",
+    "help": "How long that model thinks on standard work, such as medium-risk tickets and project chats, for example high. Empty leaves it to the agent's own setting.",
     "file": "global",
     "type": "string",
     "default": null,
@@ -2581,6 +2682,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "tiers.strong.<name>.model",
+    "name": "Model",
+    "help": "The model this provider's accounts use for hard work, such as high-risk tickets and planning, named as the agent's program names it. Without one, they don't take this work.",
     "file": "global",
     "type": "string",
     "default": null,
@@ -2590,6 +2693,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "tiers.strong.<name>.effort",
+    "name": "Effort",
+    "help": "How long that model thinks on hard work, such as high-risk tickets and planning, for example high. Empty leaves it to the agent's own setting.",
     "file": "global",
     "type": "string",
     "default": null,
@@ -2598,7 +2703,53 @@ export const SETTINGS = deepFreeze([
     "elevated": false
   },
   {
+    "setting": "github.app_id",
+    "name": "App ID",
+    "help": "The number of your GitHub App, from the App's settings page on GitHub. The board opens pull requests and syncs issues as this App.",
+    "file": "global",
+    "type": "integer",
+    "default": null,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "github.private_key_file",
+    "name": "App's key file",
+    "help": "Where the App's private key is on the engine's machine, for example ~/.config/herdr-board/github-app.pem. Only the path is kept here, never the key.",
+    "file": "global",
+    "type": "path",
+    "default": null,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "github.person_token_file",
+    "name": "Your token's file",
+    "help": "A file with a GitHub token of yours, so that your approvals show under your name. Without it, the App posts them.",
+    "file": "global",
+    "type": "path",
+    "default": null,
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
+    "setting": "github.poll_interval",
+    "name": "Look for changes every",
+    "help": "How often pull requests and linked issues are read, for example 60s. Longer is easier on GitHub's request limit.",
+    "file": "global",
+    "type": "duration",
+    "default": "60s",
+    "takes_effect": "now",
+    "editable": true,
+    "elevated": false
+  },
+  {
     "setting": "inbox.weights.agent_blocked",
+    "name": "Agent waits for an answer",
+    "help": "An agent asked a question and can't go on. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 100,
@@ -2608,6 +2759,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.human_review",
+    "name": "Ready for your review",
+    "help": "A ticket waits for you to approve it. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 80,
@@ -2617,6 +2770,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.review_exhausted",
+    "name": "Review rounds used up",
+    "help": "The reviewer rejected a ticket as often as it may, and you decide. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 80,
@@ -2626,6 +2781,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.agent_stopped",
+    "name": "Agent stopped",
+    "help": "An agent ended, failed or couldn't start. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 70,
@@ -2635,6 +2792,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.state_removed",
+    "name": "Ticket moved by a workflow change",
+    "help": "A ticket's state left the workflow, so it was moved to another. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 70,
@@ -2644,6 +2803,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.integration_failed",
+    "name": "Merge failed",
+    "help": "An approved ticket's branch couldn't be merged. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 70,
@@ -2653,6 +2814,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.pr_closed",
+    "name": "Pull request closed",
+    "help": "A ticket's pull request was closed without a merge. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 80,
@@ -2662,6 +2825,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.pr_blocked",
+    "name": "Pull request can't merge",
+    "help": "Something holds up a ticket's pull request. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 75,
@@ -2671,6 +2836,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.pr_failed",
+    "name": "Pull request step failed",
+    "help": "The board couldn't open, update or read one. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 70,
@@ -2680,6 +2847,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.pr_merged",
+    "name": "Merged unexpectedly",
+    "help": "A ticket's branch was merged while the ticket couldn't follow it. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 70,
@@ -2689,6 +2858,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.due",
+    "name": "Due soon",
+    "help": "A ticket's due date is near or has passed. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 60,
@@ -2698,6 +2869,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.draft",
+    "name": "Draft to look at",
+    "help": "A planner's proposed tickets wait for you to accept them. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 50,
@@ -2707,6 +2880,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.triage",
+    "name": "New ticket to sort",
+    "help": "A new ticket waits for you to accept it into the work. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 40,
@@ -2716,6 +2891,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.schedule_skipped",
+    "name": "Schedule skipped",
+    "help": "A scheduled ticket wasn't created, as the one before it is still open. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 10,
@@ -2725,6 +2902,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.auto_done",
+    "name": "Closed without you",
+    "help": "A ticket closed after the agent's review alone. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 5,
@@ -2734,6 +2913,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.sync_conflict",
+    "name": "Changed here and on GitHub",
+    "help": "A linked ticket was changed on both sides, and you choose. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 75,
@@ -2743,6 +2924,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.sync_failed",
+    "name": "Issue sync fails",
+    "help": "A project's issue sync has stopped working. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 70,
@@ -2752,6 +2935,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.sync_refused",
+    "name": "Change from GitHub refused",
+    "help": "A change made on GitHub wasn't taken. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 30,
@@ -2761,6 +2946,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.sync_unlinked",
+    "name": "Issue gone",
+    "help": "A ticket's issue on GitHub is no longer there. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 10,
@@ -2770,6 +2957,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.update_available",
+    "name": "Update available",
+    "help": "A newer version of the board is out. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 10,
@@ -2779,6 +2968,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.update_failed",
+    "name": "Update failed",
+    "help": "The board couldn't check for or install an update. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 30,
@@ -2788,6 +2979,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.update_done",
+    "name": "Updated",
+    "help": "The board was updated. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 1,
@@ -2797,6 +2990,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.accounts_exhausted",
+    "name": "Accounts used up",
+    "help": "Work waits because every account that could do it is at its limit. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 65,
@@ -2806,6 +3001,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "inbox.weights.elevation",
+    "name": "Asks for more permissions",
+    "help": "A ticket needs your sign-off for what its agent may do. A higher number puts it nearer the top of the inbox.",
     "file": "global",
     "type": "number",
     "default": 85,
@@ -2815,6 +3012,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "slug",
+    "name": "Short name",
+    "help": "The project's name in addresses and commands, and of its folder.",
     "file": "project",
     "type": "id",
     "default": null,
@@ -2825,6 +3024,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "name",
+    "name": "Name",
+    "help": "What the project is called in the views.",
     "file": "project",
     "type": "string",
     "default": null,
@@ -2834,6 +3035,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "key_prefix",
+    "name": "Ticket prefix",
+    "help": "What every ticket's key starts with: DASH gives DASH-1.",
     "file": "project",
     "type": "string",
     "default": null,
@@ -2844,6 +3047,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "repo",
+    "name": "Repository",
+    "help": "The address workers clone the code from, for example git@github.com:example/app.git.",
     "file": "project",
     "type": "string",
     "default": null,
@@ -2853,6 +3058,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "base_branch",
+    "name": "Main branch",
+    "help": "The branch tickets start from and are merged into, for example main. Empty uses the repository's default.",
     "file": "project",
     "type": "string",
     "default": null,
@@ -2862,6 +3069,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "keep_worktrees",
+    "name": "Keep closed tickets' code for",
+    "help": "How long a closed ticket's copy of the code stays on its worker, for example 7d. Shorten it when disks fill up.",
     "file": "project",
     "type": "duration",
     "default": "7d",
@@ -2871,6 +3080,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "nodes.<name>.clone",
+    "name": "Folder of the code",
+    "help": "Where the repository is on this worker, for example ~/src/app; it is cloned there if missing. Empty uses a folder of the board's own.",
     "file": "project",
     "type": "path",
     "default": null,
@@ -2880,6 +3091,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "integrate.mode",
+    "name": "How work is merged",
+    "help": "pr opens a pull request for each ticket and closes the ticket once it is merged; merge merges the branch on the worker when you approve; none leaves the branch alone.",
     "file": "project",
     "type": "enum",
     "values": [
@@ -2894,6 +3107,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "integrate.merge_method",
+    "name": "Merge method",
+    "help": "How a pull request is merged: squash makes one commit, merge keeps all commits with a merge commit, rebase puts them on top one by one. The repository must allow it.",
     "file": "project",
     "type": "enum",
     "values": [
@@ -2908,6 +3123,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "integrate.max_fix_runs",
+    "name": "Automatic fixes",
+    "help": "How often an agent may try to fix failing checks or conflicts of a pull request before you are asked.",
     "file": "project",
     "type": "integer",
     "default": 2,
@@ -2917,6 +3134,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "integrate.push_base",
+    "name": "Push after merging",
+    "help": "With merge, also pushes the merged main branch to the repository. Otherwise it stays on the worker.",
     "file": "project",
     "type": "boolean",
     "default": false,
@@ -2926,6 +3145,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "cleanup.terminals",
+    "name": "Close agents' terminals",
+    "help": "at_close removes an agent's terminal as its ticket closes; with_worktrees keeps it as long as the ticket's code.",
     "file": "project",
     "type": "enum",
     "values": [
@@ -2939,6 +3160,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "placement.requires",
+    "name": "Needs on its workers",
+    "help": "Capabilities a worker must have for any work on this project, for example company-vpn.",
     "file": "project",
     "type": "string[]",
     "default": [],
@@ -2948,6 +3171,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "sync.forge",
+    "name": "Service",
+    "help": "Where the issues are. GitHub is the only one so far.",
     "file": "project",
     "type": "enum",
     "values": [
@@ -2960,6 +3185,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "sync.repo",
+    "name": "Repository with the issues",
+    "help": "The repository whose issues are kept in step with the tickets, for example example/app.",
     "file": "project",
     "type": "string",
     "default": null,
@@ -2969,6 +3196,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "sync.direction",
+    "name": "Direction",
+    "help": "two_way takes changes from GitHub too; export only writes the board's tickets to GitHub.",
     "file": "project",
     "type": "enum",
     "values": [
@@ -2982,6 +3211,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "sync.status",
+    "name": "Show the state as",
+    "help": "label puts the ticket's state on its issue as a label; project sets it in an organization's project; none leaves it out.",
     "file": "project",
     "type": "enum",
     "values": [
@@ -2996,6 +3227,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "sync.project",
+    "name": "GitHub project",
+    "help": "The organization's project that shows the state, for example https://github.com/orgs/example/projects/3. Only for the state shown in a project.",
     "file": "project",
     "type": "url",
     "default": null,
@@ -3005,6 +3238,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "sync.people",
+    "name": "Your GitHub logins",
+    "help": "Only changes by these accounts are taken from GitHub, and they count as yours: they can accept and approve tickets. For example octocat.",
     "file": "project",
     "type": "string[]",
     "default": [],
@@ -3014,6 +3249,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "sync.comments",
+    "name": "Sync comments",
+    "help": "Copies comments between a ticket and its issue.",
     "file": "project",
     "type": "boolean",
     "default": true,
@@ -3023,6 +3260,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "sync.export_closed",
+    "name": "Also send closed tickets",
+    "help": "Makes issues for tickets that were closed before they were ever on GitHub.",
     "file": "project",
     "type": "boolean",
     "default": false,
@@ -3032,6 +3271,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "permissions.<name>",
+    "name": "Permission set",
+    "help": "A named list of what an agent may do on top.",
     "file": "global",
     "type": "permission_set",
     "default": null,
@@ -3041,6 +3282,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "permissions.<name>.description",
+    "name": "What it is for",
+    "help": "One line you see when a ticket asks for this set, for example Install dependencies.",
     "file": "global",
     "type": "string",
     "default": null,
@@ -3050,6 +3293,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "permissions.<name>.read",
+    "name": "Folders it may read",
+    "help": "Files and folders on the worker the agent may read besides its ticket's code, for example ~/datasets.",
     "file": "global",
     "type": "string[]",
     "default": [],
@@ -3059,6 +3304,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "permissions.<name>.write",
+    "name": "Folders it may change",
+    "help": "Folders on the worker the agent may write to besides its ticket's code, for example ~/.bun/install/cache.",
     "file": "global",
     "type": "string[]",
     "default": [],
@@ -3068,6 +3315,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "permissions.<name>.network",
+    "name": "Hosts it may reach",
+    "help": "Internet hosts the agent may connect to, for example registry.npmjs.org or *.example.com:443.",
     "file": "global",
     "type": "string[]",
     "default": [],
@@ -3077,6 +3326,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "permissions.<name>.skills",
+    "name": "Tools it gets",
+    "help": "omac skills made available to the agent, for example mail.",
     "file": "global",
     "type": "string[]",
     "default": [],
@@ -3086,6 +3337,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "permissions.<name>.secrets",
+    "name": "Secrets it gets",
+    "help": "Names of omac secrets passed to the agent, for example team-mail. The secrets themselves stay in omac.",
     "file": "global",
     "type": "string[]",
     "default": [],
@@ -3095,6 +3348,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "permissions.<name>.git_push",
+    "name": "May push",
+    "help": "Lets the agent push to the project's repository by itself, which needs an SSH address. The board's own pushes don't need it.",
     "file": "global",
     "type": "boolean",
     "default": false,
@@ -3104,6 +3359,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "permissions.<name>.requires",
+    "name": "Needs on its worker",
+    "help": "Capabilities a worker must have to run an agent with this set, for example mail.",
     "file": "global",
     "type": "string[]",
     "default": [],
@@ -3113,6 +3370,8 @@ export const SETTINGS = deepFreeze([
   },
   {
     "setting": "permissions.approved",
+    "name": "Given without asking",
+    "help": "Permission sets this project's tickets get without your sign-off, for example registries. Whoever asks for one gets it, agents included.",
     "file": "project",
     "type": "string[]",
     "default": [],
