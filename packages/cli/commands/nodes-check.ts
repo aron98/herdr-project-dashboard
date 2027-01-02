@@ -8,7 +8,7 @@
  * network, and calls an expired one logged in).
  * `board nodes add` runs it on the worker, and the engine's readiness check
  * runs it there too (`--json`), so `board doctor` shows what it finds.
- * `--trust` adds the missing trust to `~/.claude.json`; nothing else changes.
+ * `--trust` adds the missing trust to claude's `.claude.json`; nothing else changes.
  */
 import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -26,7 +26,8 @@ runs it there too.
 
 --worktree-root  Where runs' worktrees go (default: ${CONFIG_DEFAULTS.worktree_root}).
 --agent          An agent command to look for (default: claude); repeat it.
---trust          Make claude trust worktree_root (in ~/.claude.json).`;
+--trust          Make claude trust worktree_root (in its .claude.json, in the home folder
+                 or CLAUDE_CONFIG_DIR).`;
 
 /** One thing the check looked at. */
 export interface Finding {
@@ -72,11 +73,12 @@ export async function nodesCheck(argv: readonly string[], context: CliContext): 
     which: (command) => Bun.which(command, { PATH: context.env.PATH ?? "" }),
   };
   if (args.booleans.has("trust")) {
-    const added = await trustWorktreeRoot(options.home, options.worktreeRoot);
+    const added = await trustWorktreeRoot(options, options.worktreeRoot);
     if (!context.json) {
+      const { configFile } = claudePaths(options);
       context.out(
         added
-          ? `claude now trusts ${expandTilde(options.worktreeRoot, options.home)} (~/.claude.json)`
+          ? `claude now trusts ${expandTilde(options.worktreeRoot, options.home)} (${configFile.name})`
           : `claude trusts ${expandTilde(options.worktreeRoot, options.home)} already`,
       );
     }
@@ -122,9 +124,13 @@ export async function checkWorker(options: WorkerCheckOptions): Promise<Finding[
 }
 
 interface ClaudeState {
-  /** `~/.claude.json`, parsed; empty when missing or unreadable. */
+  /** Its `.claude.json`, parsed; empty when missing or unreadable. */
   config: Record<string, unknown>;
-  /** `~/.claude/settings.json`'s `env` and `apiKeyHelper`. */
+  /** That file, as the person knows it. */
+  configName: string;
+  /** The folder with its login, as the person knows it. */
+  folderName: string;
+  /** Its `settings.json`'s `env` and `apiKeyHelper`. */
   settings: Record<string, unknown>;
   credentials: StoredLogin | undefined;
 }
@@ -144,7 +150,6 @@ interface StoredLogin {
 }
 
 async function claudeState(options: WorkerCheckOptions): Promise<ClaudeState> {
-  const { home, env } = options;
   const json = async (path: string): Promise<Record<string, unknown>> => {
     try {
       const value = JSON.parse(await readFile(path, "utf8"));
@@ -153,16 +158,33 @@ async function claudeState(options: WorkerCheckOptions): Promise<ClaudeState> {
       return {};
     }
   };
-  // Agents here inherit it, so their login isn't the one in ~/.claude.
-  const moved = env.CLAUDE_CONFIG_DIR;
-  const folder = moved ? expandTilde(moved, home) : join(home, ".claude");
+  const { folder, folderName, configFile } = claudePaths(options);
   return {
-    config: await json(join(home, ".claude.json")),
+    config: await json(configFile.path),
+    configName: configFile.name,
+    folderName,
     settings: await json(join(folder, "settings.json")),
     credentials: await storedLogin(
       join(folder, ".credentials.json"),
-      `${moved ? moved : "~/.claude"}/.credentials.json`,
+      `${folderName}/.credentials.json`,
     ),
+  };
+}
+
+/**
+ * Where Claude Code keeps its files here: `~/.claude` and `~/.claude.json`,
+ * or all of them in `CLAUDE_CONFIG_DIR`, which the agents here inherit.
+ */
+function claudePaths({ home, env }: Pick<WorkerCheckOptions, "home" | "env">) {
+  const moved = env.CLAUDE_CONFIG_DIR;
+  const folder = moved ? expandTilde(moved, home) : join(home, ".claude");
+  return {
+    folder,
+    folderName: moved ? moved : "~/.claude",
+    configFile: {
+      path: join(moved ? folder : home, ".claude.json"),
+      name: `${moved ? moved : "~"}/.claude.json`,
+    },
   };
 }
 
@@ -187,7 +209,7 @@ async function storedLogin(path: string, file: string): Promise<StoredLogin | un
 
 interface ClaudeLogin {
   state: LoginState;
-  /** Where it is, or what is wrong with it. */
+  /** Where it is or was looked for, or what is wrong with it. */
   what: string;
   changedAt?: string;
 }
@@ -207,14 +229,17 @@ function claudeLogin(state: ClaudeState, options: WorkerCheckOptions): ClaudeLog
   // macOS keeps the login in the keychain, which wins over the file and can't
   // be read without asking the person, so the file proves nothing there.
   if ((options.platform ?? process.platform) === "darwin") {
-    if (state.config.oauthAccount)
-      return { state: "unknown", what: "its account in ~/.claude.json" };
+    if (state.config.oauthAccount) {
+      return { state: "unknown", what: `its account in ${state.configName}` };
+    }
     if (stored?.hasAccess) return { state: "unknown", what: stored.file };
-    return { state: "none", what: "" };
+    return { state: "none", what: state.folderName };
   }
   if (stored) return { ...storedState(stored, options), changedAt: stored.changedAt };
-  if (state.config.oauthAccount) return { state: "unknown", what: "its account in ~/.claude.json" };
-  return { state: "none", what: "" };
+  if (state.config.oauthAccount) {
+    return { state: "unknown", what: `its account in ${state.configName}` };
+  }
+  return { state: "none", what: state.folderName };
 }
 
 function storedState(
@@ -248,7 +273,7 @@ function loginFinding(agent: string, login: ClaudeLogin): Finding {
     valid: `claude is logged in (${login.what})`,
     unknown: `claude has a login (${login.what}); whether it still works shows when it runs`,
     expired: `claude's login has expired here (${login.what}), so its runs would stop at its sign-in screen; ${signIn}`,
-    none: `claude doesn't look logged in here (no login in ~/.claude, no API key or Bedrock or Vertex settings); ${signIn}`,
+    none: `claude doesn't look logged in here (no login in ${login.what}, no API key or Bedrock or Vertex settings); ${signIn}`,
   };
   return {
     check: `login ${agent}`,
@@ -263,7 +288,7 @@ function loginFinding(agent: string, login: ClaudeLogin): Finding {
 
 /**
  * The folder whose trust covers `root`: `root` itself or a folder above it
- * accepted in `~/.claude.json`'s `projects`; claude asks for any folder
+ * accepted in its `.claude.json`'s `projects`; claude asks for any folder
  * below a trusted one no more.
  */
 export function trustedFolder(config: Record<string, unknown>, root: string): string | undefined {
@@ -275,13 +300,16 @@ export function trustedFolder(config: Record<string, unknown>, root: string): st
 }
 
 /**
- * Marks `worktreeRoot` trusted in `~/.claude.json`, keeping everything else
+ * Marks `worktreeRoot` trusted in claude's `.claude.json`, keeping everything else
  * in it; returns whether it changed anything. The file is replaced in one
  * step, so a claude starting meanwhile reads the old or the new file.
  */
-export async function trustWorktreeRoot(home: string, worktreeRoot: string): Promise<boolean> {
-  const path = join(home, ".claude.json");
-  const root = resolve(expandTilde(worktreeRoot, home));
+export async function trustWorktreeRoot(
+  where: Pick<WorkerCheckOptions, "home" | "env">,
+  worktreeRoot: string,
+): Promise<boolean> {
+  const { path } = claudePaths(where).configFile;
+  const root = resolve(expandTilde(worktreeRoot, where.home));
   let config: Record<string, unknown> = {};
   let text: string | undefined;
   try {

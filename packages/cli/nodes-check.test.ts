@@ -125,6 +125,31 @@ describe("checkWorker", () => {
     expect(findings[1]?.login?.state).toBe("valid");
   });
 
+  test("CLAUDE_CONFIG_DIR has the account and the trust too, on macOS as well", async () => {
+    const other = join(home, "other");
+    await mkdir(other);
+    await writeFile(join(other, ".claude.json"), JSON.stringify({ oauthAccount: { id: "x" } }));
+    const moved = { home, env: { CLAUDE_CONFIG_DIR: "~/other" } };
+    for (const platform of ["darwin", "linux"] as const) {
+      const [, login, trust] = await checkWorker(options({ platform, ...moved }));
+      expect(login).toMatchObject({
+        ok: true,
+        message: expect.stringContaining("its account in ~/other/.claude.json"),
+        login: { state: "unknown" },
+      });
+      expect(trust?.ok).toBe(false);
+    }
+    // --trust writes the file the check and claude read.
+    expect(await trustWorktreeRoot(moved, "~/.herdr-board/worktrees")).toBe(true);
+    expect((await checkWorker(options(moved)))[2]?.ok).toBe(true);
+    expect(await Bun.file(join(home, ".claude.json")).exists()).toBe(false);
+    // The account in the home folder isn't the one agents use here.
+    await writeFile(join(other, ".claude.json"), "{}");
+    await claudeJson({ oauthAccount: { id: "x" } });
+    const findings = await checkWorker(options({ platform: "darwin", ...moved }));
+    expect(findings[1]?.login?.state).toBe("none");
+  });
+
   test("an API key, Bedrock in its settings or its account is a login it can't judge", async () => {
     const login = async () => (await checkWorker(options()))[1];
     expect((await checkWorker(options({ env: { ANTHROPIC_API_KEY: "k" } })))[1]?.ok).toBe(true);
@@ -156,7 +181,7 @@ describe("checkWorker", () => {
 describe("trustWorktreeRoot", () => {
   test("adds the trust, keeps everything else, and changes nothing the second time", async () => {
     await claudeJson({ numStartups: 3, projects: { "/srv/x": { allowedTools: ["a"] } } });
-    expect(await trustWorktreeRoot(home, "~/.herdr-board/worktrees")).toBe(true);
+    expect(await trustWorktreeRoot({ home, env: {} }, "~/.herdr-board/worktrees")).toBe(true);
     const config = JSON.parse(await readFile(join(home, ".claude.json"), "utf8"));
     expect(config.numStartups).toBe(3);
     expect(config.projects["/srv/x"]).toEqual({ allowedTools: ["a"] });
@@ -164,11 +189,11 @@ describe("trustWorktreeRoot", () => {
       join(home, ".herdr-board", "worktrees"),
     );
     expect((await stat(join(home, ".claude.json"))).mode & 0o777).toBe(0o600);
-    expect(await trustWorktreeRoot(home, "~/.herdr-board/worktrees")).toBe(false);
+    expect(await trustWorktreeRoot({ home, env: {} }, "~/.herdr-board/worktrees")).toBe(false);
   });
 
   test("creates ~/.claude.json when there is none; refuses one that isn't an object", async () => {
-    expect(await trustWorktreeRoot(home, "/srv/worktrees")).toBe(true);
+    expect(await trustWorktreeRoot({ home, env: {} }, "/srv/worktrees")).toBe(true);
     expect(
       trustedFolder(
         JSON.parse(await readFile(join(home, ".claude.json"), "utf8")),
@@ -176,7 +201,7 @@ describe("trustWorktreeRoot", () => {
       ),
     ).toBe("/srv/worktrees");
     await writeFile(join(home, ".claude.json"), "[1]");
-    expect(trustWorktreeRoot(home, "/other")).rejects.toThrow("isn't a JSON object");
+    expect(trustWorktreeRoot({ home, env: {} }, "/other")).rejects.toThrow("isn't a JSON object");
   });
 });
 
