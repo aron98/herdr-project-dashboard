@@ -553,20 +553,25 @@ the view asks for the project first.
 
 A settings mod (`board-settings`), opened from the palette ("Board:
 settings") as a tab, and from the board's toolbar (on the project's page).
-Its pages, in a side list:
+At the top of its side list is the search of §12.5. The pages below it are
+the sections of §12.5 in their order, after the engine's status and before
+the projects:
 
-- **Engine:** status and problems (`/v1/health`), the restart notice
-  (§12.5), and the global settings of §12.1 other than the nodes and
-  profiles.
-- **Nodes:** each node with its roles, reachability, readiness and running
-  agents (`GET /v1/nodes`), **Check now** (`POST /v1/nodes/check`),
-  **Add node**, and per node its settings and **Remove**.
-- **Agent profiles:** the global profiles; add, edit, remove.
+- **Engine:** status and problems (`/v1/health`) and the restart notice
+  (§12.5).
+- **Agents:** the global profiles; add, edit, remove.
 - **Accounts** (§7.11): the pool in `[pool] order`, each account's
   provider, kind, harness, family and running runs, its mark (until when,
   why, which run) with **Clear**, and the settings of the accounts, `[pool]`
   and `[tiers.*]`, edited as the other global settings (§12.5). Without a
   pool it says so and offers **Add account**.
+- **Nodes:** each node with its roles, reachability, readiness and running
+  agents (`GET /v1/nodes`), **Check now** (`POST /v1/nodes/check`),
+  **Add node**, and per node its settings and **Remove**; and `default_node`.
+- **Review**, **Limits and times**, **GitHub**, **Permissions** (the
+  permission sets; add, edit, remove) and **Project chat**.
+- **Advanced:** the rest (§12.5), a page of its own, so closed until it is
+  chosen. On a project's page it is a fold at the end.
 - **Projects:** each project's settings (§12.2), its profiles (effective,
   with where each comes from, **Override for this project** and **Remove
   override**), its **Issue sync** (§14: the linked repository, direction
@@ -673,13 +678,13 @@ the same private network as the API (§13.1).
 | **New ticket** | An empty ticket's Details and Dependencies, with Create | Ticket dialog on a new ticket |
 | **Ticket** | The ticket dialog's tabs: Details (editable), Dependencies, Review (with Approve, Request changes, Cancel), Runs (with Restart, Take over, Cancel run), History | Ticket mod |
 | **Schedules** | The project's schedules, with enable and disable, New schedule, and the schedule editor (Save, Delete) | Schedules view |
-| **Project settings** | The project's settings and profiles (§12.5), and its issue sync (§14) with Link, Sync now and Unlink | Settings view, Projects |
+| **Project settings** | The project's settings and profiles by section, with a search (§12.5), and its issue sync (§14) with Link, Sync now and Unlink | Settings view, Projects |
 | **New project** | The settings `board project add` takes and the clones, with Create | Settings view, New project |
 | **Draft** | A breakdown proposal as a checkbox tree, with Accept and Discard (§9.1) | Draft view |
 | **Chat** | The project's chats and one chat's messages, with Send, New chat, Reopen, Rename, End chat and Delete (§9.3) | Board mod: Chat |
 | **Agent** | The agent's terminal through the attach WebSocket (§7.10), full screen, with a key bar on phones (Esc, Tab, Ctrl, arrows, Enter) | "Go to agent" |
 | **Workflow** | The project's workflow graph, read-only | Workflow editor |
-| **Settings** | Engine status (`/v1/health`) and the global settings, nodes (reachability, readiness, Check now, their settings, add and remove), the agent profiles, the accounts (the pool in order, marks with Clear, accounts, `[pool]` and `[tiers.*]`; §7.11) (§12.5); sign out | Settings view |
+| **Settings** | Engine status (`/v1/health`) and the global settings by section, with a search (§12.5): nodes (reachability, readiness, Check now, their settings, add and remove), the agent profiles, the accounts (the pool in order, marks with Clear, accounts, `[pool]` and `[tiers.*]`; §7.11) (§12.5); sign out | Settings view |
 
 The workflow is edited only in the Herdr app. Its canvas needs a pointer and a
 large screen; the web shows the same graph to look at.
@@ -5885,7 +5890,7 @@ and wait a second before reconnecting.
 
 ### 12.5 Editing settings from the views
 
-The global settings (§12.1: the engine's own, `[review]`, `[chat]`, `[inbox.weights]`,
+The global settings (§12.1: the engine's own, `[review]`, `[chat]`, `[github]`, `[inbox.weights]`,
 the nodes, the agent profiles, and the accounts, `[pool]` and `[tiers.*]`
 of §7.11) and each project's settings (§12.2,
 `[integrate]`, `[review]`, `[cleanup]`, `[sync]` (§14), the clones and
@@ -5957,11 +5962,42 @@ the views are another way to write them (D102).
   without writing (`dry_run`, §13.3), so the view shows the engine's own
   validation, field by field, before the save.
 
+**How the settings are shown.** Both views show the same words in the same
+order; they are written once, in `packages/core/settings`.
+
+- Every setting has a plain name and one or two short sentences on what it
+  does or when to change it, with an example where its value has a format
+  (`2m`). Its key in the file stands beside the name, small, for people who
+  edit the file. The schema carries both (`name`, `help`, §13.3).
+- Each section starts with what it is for and, where there is something to
+  say, what follows from its settings as they are ("No accounts: every agent
+  uses the login of its worker.").
+- The sections stand in the order a person needs them, and one without a
+  setting is left out:
+
+| File | Sections |
+|---|---|
+| `config.toml` | Agents; Accounts (`[pool]`, the accounts, `[tiers.*]`); Nodes (`default_node` too); Review; Limits and times (`max_agents`, `max_reviewers`, `max_discovered_per_run`, `stop_grace`, `due_warning`); GitHub (`[github]`); Permissions; Project chat; Advanced |
+| `project.toml` | Project (`name`, `repo`, `base_branch`); Agents; Nodes (`default_node`, `[placement]`, the clones); Review; Limits and times; Merging (`[integrate]`); Issue sync; Permissions; Advanced |
+
+- **Advanced** is closed until the person opens it, and opens by itself when
+  a setting in it has a problem, so none is hidden. Its parts for
+  `config.toml` are Addresses (`public_url`, `allow_public_bind`), History
+  (`commit_interval`) and Inbox weights, for a project Clean-up
+  (`keep_worktrees`, `[cleanup]`). Then come Other, with the settings of a
+  newer engine that the view doesn't know, and **Only in the file**: the
+  settings that stay in files (below), together, each with why.
+- A search field finds settings by name, explanation and key: every word
+  typed must be in one of them. It shows what it finds under the sections'
+  headings, those in Advanced too, or says that no setting matches. It looks
+  through the file shown: in a project's settings those of the project,
+  elsewhere those of `config.toml`.
+
 **What a change needs.** The engine applies a change at once where it can:
 
 | Settings | Takes effect |
 |---|---|
-| `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `[chat]`, `default_node`, `commit_interval`, `[review]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `[placement]`, `keep_worktrees`, a node's `capabilities`, a project's `name` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
+| `max_agents`, `max_reviewers`, `stop_grace`, `due_warning`, `max_discovered_per_run`, `[chat]`, `default_node`, `commit_interval`, `[review]`, `[github]`, `[inbox.weights]`, `[integrate]`, `[cleanup]`, `[placement]`, `keep_worktrees`, a node's `capabilities`, a project's `name` | At once: the next dispatcher pass, commit batch, inbox ranking or ticket that closes uses them. Lowering a limit stops no run that is under way. |
 | Agent profiles, the permission sets and a project's pre-approved sets (§7.12; an approved grant waiting for its run is kept), the accounts, `[pool]` and `[tiers.*]` (§7.11; marks are kept, a removed account's dropped), `public_url`, a node's `engine_url` and `git_author`, a project's `repo`, `base_branch` and clones | For runs that start after the change; runs under way keep what they started with. |
 | A node's `roles`, `runtime` or `max_agents`; a node added or removed | At once, and a node whose `roles` or `runtime` changed, or that was added, is checked at once (§4.3): no run starts on it until that check has answered. |
 | A project's `[sync]` (§14) other than `repo` | At the project's next sync. `people` takes effect for changes read after it; a direction changed to `export` writes the board's values over GitHub's at the next sync, and one changed to `two_way` takes the base as it stands. Adding or removing `[sync]` (by hand, or through `PATCH`) links or unlinks the project as `board sync link` and `unlink` do (§14.1), with the same checks: a `PATCH` that fails one is refused with its error, and after a hand edit that fails one the sync waits (`failing`) and imports nothing; a changed `repo` is refused (`sync_relink`), and after a hand edit of it the sync waits (`failing`, with `sync_relink`) until it is set back or `[sync]` removed. |
@@ -6343,11 +6379,13 @@ with the author `human`:
   - `config.toml` that is invalid on disk is a 409 `invalid_file`; the view
     says to fix it by hand first.
 - `GET /v1/settings/schema` answers `{ settings }`, one entry per setting
-  of §12.1 and §12.2: `{ setting, file, type, values?, default, takes_effect,
-  editable, why_not?, elevated }`, `file` being `global`, `project` or
+  of §12.1 and §12.2: `{ setting, name, help, file, type, values?, default,
+  takes_effect, editable, why_not?, elevated }`, `file` being `global`, `project` or
   `both`, `setting` its dotted path with `<name>` for a node, profile,
   account or a tier's provider (`nodes.<name>.roles`,
-  `tiers.light.<name>.model`), and `why_not` the reason a setting stays in files.
+  `tiers.light.<name>.model`), `name` and `help` the plain name and the
+  explanation the views show (§12.5), and `why_not` the reason a setting
+  stays in files.
   The views build their forms from it, so a setting the engine gains shows
   up in them.
 - `POST /v1/nodes/check` (human token only) takes no body, checks every

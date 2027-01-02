@@ -542,6 +542,9 @@ config files, can also be done in the web board and the Herdr mods (spec
   page; New ticket and New from prompt on the board (M14.3, M14.5).
 - Mods: the `board-settings` mod; the schedules view; New ticket, New from
   prompt and New project (M14.4, M14.5).
+- Both views: a plain name and an explanation for every setting, the
+  sections by need with Advanced closed, and a search over them, from one
+  place in `packages/core` (spec §12.5; M14.8).
 - A parity test that lists every `board` command and fails when one has
   neither a counterpart in both views nor a place on §13.4's list of
   exceptions (M14.5).
