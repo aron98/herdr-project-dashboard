@@ -509,9 +509,9 @@ first, with their titles and whether one is open, and **New chat**.
   smaller; a draft's note has **Open draft** (the draft view), and a note
   about a blocked or silent agent has **Go to agent** (§7.10). A `queued`
   message is marked as waiting. A line under the messages says what the
-  chat does: starting (and what it waits for, below), working, waiting for you, asking in its terminal
-  (Go to agent), waiting for an account until a time, ended (and why) or
-  failed (and its `error`).
+  chat does: starting (and what it waits for, below), working, waiting for
+  you, asking in its terminal (Go to agent), waiting for an account until a
+  time, ended (and why) or failed (and its `error`).
 - The input below: **Send** (or ⌘Enter) sends the message. In an ended
   chat the input is replaced by **Reopen**.
 - **Rename**, **End chat** and **Delete** in the chat's menu; End chat and
@@ -537,7 +537,8 @@ first, with their titles and whether one is open, and **New chat**.
   cloning the project, fetching its code or starting the agent, each with
   the node, or a question of the agent's in its terminal (Go to agent). New
   chat shows the chat as soon as the engine has it, not only once its agent
-  runs.
+  runs. It goes there once: a person who shows another chat or project
+  meanwhile, also one they come back to, isn't taken away from it.
 - A project without a chat has the input too: Send (or New chat) opens the
   first one with what is typed as its message.
 - A refusal stands right by the input, and what was typed stays there. When
@@ -751,18 +752,20 @@ large screen; the web shows the same graph to look at.
   project part has the switcher (D92).
 - **Chat** works as the board mod's Chat (§3.1), from the board's toolbar:
   the list beside the chat, above it on phones, and the same questions,
-  steps of a start, waits and refusals, which stand by the input. The input stays in reach while the messages scroll;
-  ⌘Enter or Ctrl+Enter sends. What is typed for a chat stays when the person
-  looks at another one of the project, and leaving the project's chats with
-  it unsent asks first; text whose Send is out is unsent again only when that
-  Send fails. While another chat is open, New chat and Reopen ask:
+  steps of a start, waits and refusals, which stand by the input. The input
+  stays in reach while the messages scroll; ⌘Enter or Ctrl+Enter sends. What
+  is typed for a chat stays when the person looks at another one of the
+  project, and leaving the project's chats with it unsent asks first; text
+  whose Send is out is unsent again only when that Send fails. While another chat is open, New chat and Reopen ask:
   go to that one, or end it first, which then goes on with the new or
   reopened chat; when that is refused, the message also says that the open
   chat was ended. A question is about the chat it names: when that chat ends,
   is reopened or deleted, or another one is shown, the question is taken
   back (one about a node's open chats, maybe of other projects, only when
-  another chat is shown). An answer that comes once the person is at another chat or project
-  neither shows there nor takes them away from it.
+  another chat is shown). An answer that comes once the person is at another
+  chat or project neither shows there nor takes them away from it. New chat
+  names the chat it was pressed in in the address, so Back leads to that one
+  and not to the new chat.
 - **Live:** every page follows the change feed (`/v1/events/ws`) and updates
   in place. When the connection drops, a thin bar says so and the page
   reconnects with backoff. The backoff (here and on the Agent page's

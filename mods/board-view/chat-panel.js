@@ -146,7 +146,10 @@ export class ChatPanel {
     /** @type {string | null} The project it was asked for in; it may be about another's chat. */
     this.busyIn = null;
     /**
-     * A New chat under way: where it was asked for, and the chats there were.
+     * A New chat that may still move the view to its chat: where it was asked
+     * for, and the chats there were. Null once the view showed anything else
+     * (`show`), as it moved there or the person went elsewhere: they aren't
+     * moved again.
      * @type {{ from: import("./lib/chat-views.js").ChatPlace; before: Set<string> } | null}
      */
     this.opening = null;
@@ -257,6 +260,7 @@ export class ChatPanel {
 
   /** @param {string | null} id */
   show(id) {
+    this.opening = null;
     this.talk = id === null || this.slug === null ? null : newTalk(this.slug, id);
     this.end = null;
     this.reader = { busy: false, again: false };
@@ -500,6 +504,9 @@ export class ChatPanel {
     this.busyIn = asked.project;
     this.outcome = null;
     this.question = null;
+    if (requests.some((r) => r.action === "new")) {
+      this.opening = { from: asked, before: new Set((this.chats() ?? []).map((c) => c.id)) };
+    }
     cx.notify();
     cx.spawn(async (cx) => {
       /** @type {{ request: ChatRequest; answer: unknown } | null} */
@@ -508,8 +515,6 @@ export class ChatPanel {
         this.busy = request;
         try {
           if (request.action === "new") {
-            const before = new Set((this.chats() ?? []).map((c) => c.id));
-            this.opening = { from: asked, before };
             const text = String(request.body?.message ?? "");
             this.first = { key: newChatKey(request.project), text };
           }
@@ -521,6 +526,8 @@ export class ChatPanel {
           const before = last?.request;
           this.outcome = chatFailed(request, error, new Date(), { asked, before });
           last = null;
+          // A chat that opens from now on is another one.
+          this.opening = null;
           this.first = { key: "", text: "" };
           this.carry();
           if (samePlace(asked, this.place())) {
@@ -532,7 +539,8 @@ export class ChatPanel {
         }
       }
       await this.list.reload();
-      const to = last === null ? undefined : goesTo(last.request, last.answer, asked, this.place());
+      const stays = last === null || (last.request.action === "new" && this.opening === null);
+      const to = stays ? undefined : goesTo(last.request, last.answer, asked, this.place());
       if (to !== undefined && to !== this.talk?.id) this.show(to);
       await this.follow();
       this.busy = null;

@@ -76,7 +76,8 @@ export interface ChatPageProps {
   id: string | null;
   revision: number;
   now: Date;
-  navigate: (href: string) => void;
+  /** `replace`: the address of the page shown now, instead of another one after it. */
+  navigate: (href: string, options?: { replace?: boolean }) => void;
   onSessionEnded: () => void;
 }
 
@@ -123,7 +124,11 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
     if (renaming !== null && renaming.id !== place.chat) setRenaming(null);
   }, [renaming, place.chat]);
 
-  /** A New chat under way: where it was asked for, and the chats there were. */
+  /**
+   * A New chat that may still move the page to its chat: where it was asked
+   * for, and the chats there were. `null` once the page showed anything else,
+   * as it moved there or the person went elsewhere: they aren't moved again.
+   */
   const opening = useRef<{ from: ChatPlace; before: ReadonlySet<string> } | null>(null);
 
   /**
@@ -149,20 +154,26 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
     const message = last.action === "new" ? last.body?.message : undefined;
     const first = typeof message === "string" ? message : "";
     if (first !== "") setInFlight((all) => ({ ...all, [newKey]: first }));
+    if (last.action === "new") {
+      const known = latest.current?.chats ?? chats;
+      opening.current = { from, before: new Set(known.map((c) => c.id)) };
+      // `/chat` alone is the open chat's address: Back to it would lead to the new one.
+      if (id === null && from.chat !== null) {
+        navigate(chatPagePath(project, from.chat), { replace: true });
+      }
+    }
     try {
       let answer: unknown;
       let before: ChatRequest | undefined;
       for (const request of requests) {
         try {
-          if (request.action === "new") {
-            const known = latest.current?.chats ?? chats;
-            opening.current = { from, before: new Set(known.map((c) => c.id)) };
-          }
           answer = await send(request.method, request.path, request.body);
           before = request;
         } catch (error) {
           if (error instanceof ApiFailure && error.signedOut) onSessionEnded();
           if (request !== last && alreadyEnded(request, error)) continue;
+          // A chat that opens from now on is another one.
+          if (last.action === "new") opening.current = null;
           setOutcome(chatFailed(request, error, new Date(), { asked: from, before }));
           if (latest.current !== null && samePlace(from, latest.current.place)) {
             setQuestion(fullQuestion(request, error, from));
@@ -181,7 +192,7 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
       worked?.();
       // The list has a new chat by the time its own address opens.
       if (last.action !== "send") await list.reload();
-      if (latest.current === null) return;
+      if (latest.current === null || (last.action === "new" && opening.current === null)) return;
       const next = goesTo(last, answer, from, latest.current.place);
       if (next !== undefined) navigate(chatPagePath(project, next));
     } finally {
@@ -197,8 +208,10 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
   // The chat that New chat starts is shown as soon as it is there, with what its start waits for.
   useEffect(() => {
     const { current } = opening;
-    if (current === null || !samePlace(current.from, place)) return;
-    const started = startedChat(chats, current.before);
+    if (current === null) return;
+    const elsewhere = !samePlace(current.from, place);
+    const started = elsewhere ? null : startedChat(chats, current.before);
+    if (elsewhere || started !== null) opening.current = null;
     if (started !== null) navigate(chatPagePath(project, started));
   });
   const isBusy = (action: ChatAction, of: string | null = place.chat) =>

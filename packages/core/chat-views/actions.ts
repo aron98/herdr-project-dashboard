@@ -325,7 +325,8 @@ function refusal(error: unknown, now: Date): string {
 
 /**
  * The chat a New chat under way has opened, once the project's chats have it:
- * a view goes there at once, so it shows what the start waits for.
+ * a view goes there at once, so it shows what the start waits for. It does so
+ * once, and not after it showed anything else since New chat.
  *
  * @param before The project's chats when New chat was sent, by id.
  */
@@ -351,7 +352,9 @@ export function alreadyEnded(failed: ChatRequest, error: unknown): boolean {
 /**
  * Where a view goes once a request worked: to the chat it opened, or, from a
  * chat that was deleted, to the project's own (`null`). `undefined`: it stays,
- * as it also does when the person went somewhere else since they asked.
+ * as it also does when the person is somewhere else than where they asked. A
+ * New chat's view that went elsewhere and came back stays too, without asking
+ * here (`startedChat`).
  *
  * @param asked What the view showed when the request was sent.
  * @param at What it shows now.
