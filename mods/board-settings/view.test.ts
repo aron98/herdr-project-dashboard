@@ -33,6 +33,10 @@ interface SettingsMod {
   accounts: { data: unknown; error: { message: string } | null };
   editors: Record<string, { draft: Record<string, unknown> }>;
   clearing: string | null;
+  query: string;
+  fileState(key: string): { problems: { field: string; message: string }[] };
+  /** Whether a project's Advanced part is open. */
+  advanced: boolean;
 }
 
 let view: SettingsMod;
@@ -50,6 +54,7 @@ async function open(): Promise<void> {
 function live(): void {
   app.checking = false;
   view.schema.data = { settings: SCHEMA };
+  view.query = "";
 }
 
 const PAGES = [...GLOBAL_PAGES.map((p) => ({ kind: p.kind })), { kind: "project", slug: "check" }];
@@ -126,7 +131,7 @@ describe("the Accounts page", () => {
     for (const table of ["accounts", "pool", "tiers"]) delete draft[table];
     view.accounts.data = { accounts: [], problem: "accounts.json can't be read" };
     const text = textOf(drawPage({ kind: "accounts" }));
-    expect(text).toContain("No account pool");
+    expect(text).toContain("No accounts: every agent uses the login of its worker.");
     expect(text).toContain("accounts.json can't be read");
     expect(text).not.toContain("Models by tier");
   });
@@ -151,12 +156,74 @@ function settingsDrawn(root: FakeElement): Set<string> {
 
 test("the pages draw every setting of the schema that has a field", () => {
   live();
+  view.advanced = true;
   const drawn = new Set(PAGES.flatMap((page) => [...settingsDrawn(drawPage(page))]));
   // `<table>.<name>` stands for the whole entry: its card.
   const fields = SCHEMA.map((info) => info.setting).filter(
     (s) => !s.endsWith("<name>") && s !== LINKED_REPO,
   );
   expect(fields.filter((s) => !drawn.has(s))).toEqual([]);
+});
+
+test("every setting stands with its name, its key and its explanation", () => {
+  live();
+  view.advanced = true;
+  const text = PAGES.map((page) => textOf(drawPage(page))).join("\n");
+  const names = text.split("\n");
+  const lines = new Set(names);
+  // A clone's name says on which node it is.
+  const missing = SCHEMA.filter((i) => !i.setting.endsWith("<name>") && i.setting !== LINKED_REPO)
+    .filter(
+      (i) =>
+        !names.some((l) => l === i.name || l.startsWith(`${i.name} on `)) ||
+        !lines.has(i.help ?? "-"),
+    )
+    .map((i) => i.setting);
+  expect(missing).toEqual([]);
+  // A list entry's own name isn't in the schema; every other key is drawn as it is in the file.
+  const keys = SCHEMA.map((i) => i.setting).filter((s) => !s.includes("<name>"));
+  expect(keys.filter((s) => s !== LINKED_REPO && !lines.has(s))).toEqual([]);
+});
+
+test("a project's Advanced part is closed until it is opened, or has a problem", () => {
+  live();
+  view.fileState("project:check").problems = [];
+  const project = { kind: "project", slug: "check" };
+  const cleanup = (page: FakeElement) => textOf(page).includes("cleanup.terminals");
+  expect(textOf(drawPage(project))).toContain("▸ Advanced");
+  expect(cleanup(drawPage(project))).toBe(false);
+  click(drawPage(project), "advanced");
+  expect(cleanup(drawPage(project))).toBe(true);
+  click(drawPage(project), "advanced");
+  expect(cleanup(drawPage(project))).toBe(false);
+  view.fileState("project:check").problems = [
+    { field: "cleanup.terminals", message: "must be a duration" },
+  ];
+  expect(cleanup(drawPage(project))).toBe(true);
+});
+
+describe("the search", () => {
+  const found = (query: string) => {
+    view.query = query;
+    return textOf(drawPage({ kind: "accounts" }));
+  };
+
+  test("finds a setting of any page by its name, its explanation and its key", () => {
+    live();
+    const info = SCHEMA.find((i) => i.setting === "max_agents") as SettingInfo;
+    for (const query of [info.name as string, info.help as string, "max_agents"]) {
+      expect(found(query)).toContain("max_agents");
+    }
+    expect(found("max_agents")).not.toContain("default_node");
+  });
+
+  test("says that nothing matches, and Clear search brings the page back", () => {
+    live();
+    expect(found("zzzz")).toContain("No setting matches “zzzz”.");
+    click(drawPage({ kind: "accounts" }), "clear-search");
+    expect(view.query).toBe("");
+    expect(textOf(drawPage({ kind: "accounts" }))).toContain("Accounts");
+  });
 });
 
 describe("`herdr-app check`, which draws every page in one go", () => {
@@ -174,18 +241,18 @@ describe("`herdr-app check`, which draws every page in one go", () => {
       .map((info) => info.setting)
       .filter((s) => !s.endsWith("<name>"));
     expect(fields.filter((s) => !drawn.has(s))).toEqual([]);
-    // Beside the New project page's fields: the one being typed into, the new node's
-    // name, and the link form's people.
+    // Beside the New project page's fields: the search field, the one being typed into,
+    // the new node's name, and the link form's people.
     const inputs = (el: FakeElement) => descendants(el).filter((d) => d.kind === "Input").length;
     live();
-    expect(inputs(root)).toBe(inputs(drawPage({ kind: "new-project" })) + 3);
+    expect(inputs(root)).toBe(inputs(drawPage({ kind: "new-project" })) + 4);
   });
 
   test("draws little more than the largest page alone, since the app stops a long draw", () => {
     const check = descendants(draw(view)).length;
     live();
     const pages = PAGES.map((page) => descendants(drawPage(page)).length);
-    // It draws the issue sync both linked and not; a page has only one of them.
-    expect(check).toBeLessThan(1.55 * Math.max(...pages));
+    // It draws the issue sync both linked and not, and a search; a page has only one of them.
+    expect(check).toBeLessThan(1.6 * Math.max(...pages));
   });
 });
