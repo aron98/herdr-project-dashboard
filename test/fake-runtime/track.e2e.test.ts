@@ -373,9 +373,7 @@ test("board run restarts, takes over and cancels through the engine, and says wh
   // The first run, by its id, is no longer the latest: refused, with the reason and code.
   const stale = await cli("run", "restart", first.id);
   expect(stale.code).toBe(1);
-  expect(stale.err).toContain(
-    `Couldn't restart run ${first.id}: it is no longer the latest run.`,
-  );
+  expect(stale.err).toContain(`Couldn't restart run ${first.id}: it is no longer the latest run.`);
   expect(stale.err).toContain("(not_latest)");
   expect(r.engine.store.runs()).toHaveLength(2);
 
