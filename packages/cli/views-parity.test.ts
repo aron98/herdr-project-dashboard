@@ -54,12 +54,29 @@ const syncAction: Counterpart = {
   mods: ["board-settings/sync-panel.js", '"POST", syncPath(slug, action)'],
 };
 
+const everythingsPause: Counterpart = {
+  web: ["home.tsx", "<PauseControl project={null}"],
+  mods: ["board-pulse/main.js", "new PauseControl(this.client, views, null,"],
+};
+const projectsPause: Counterpart = {
+  web: ["board-page.tsx", "<PauseControl key={project} project={project}"],
+  mods: ["board-view/main.js", "new PauseControl(this.client, views, this.slug,"],
+};
+
 /** What the person does in the views instead of each command. */
 const COUNTERPARTS: Readonly<Record<string, Counterpart>> = {
   "project add": {
     web: ["new-project.tsx", "(PROJECTS_PATH, newProjectBody(text))"],
     mods: ["board-settings/new-project-panel.js", "PROJECTS_PATH, newProjectBody(this.text)"],
   },
+  "project pause": projectsPause,
+  "project resume": projectsPause,
+  "project delete": {
+    web: ["projects.tsx", '"DELETE", projectPath(project), removalBody(seen, typed, closing)'],
+    mods: ["board-settings/delete-panel.js", '"DELETE", projectPath(slug), body'],
+  },
+  pause: everythingsPause,
+  resume: everythingsPause,
   "ticket new": {
     web: ["new-ticket.tsx", "(newTicketPath(project), body)"],
     mods: ["board-ticket/main.js", "newTicketPath(creating.project)"],

@@ -35,6 +35,7 @@ import { ADD_USAGE } from "./commands/nodes-add.ts";
 import { CHECK_USAGE } from "./commands/nodes-check.ts";
 import { SETUP_USAGE } from "./commands/nodes-setup.ts";
 import { PERMISSIONS_USAGE, permissionsCommand } from "./commands/permissions.ts";
+import { PAUSE_USAGE, pauseCommand, RESUME_USAGE, resumeCommand } from "./commands/projects.ts";
 import { REVIEW_USAGE, reviewCommand } from "./commands/review.ts";
 import { RUN_USAGE, runCommand } from "./commands/run.ts";
 import { SCHEDULE_USAGE, scheduleCommand } from "./commands/schedule.ts";
@@ -56,6 +57,9 @@ Commands:
   engine move --to <node>    Move the engine and its data to an always-on node
   engine update [--check]    Install the newest engine release now, or check
   project add <slug> …       Create a project
+  project pause | resume | delete <slug>
+                               Start nothing in it; go on; delete it
+  pause [--end] | resume     Start nothing in any project; go on
   ticket new | show | list | edit | move | accept
   inbox [dismiss <id>]       The ranked inbox
   workflow show | validate <project>
@@ -93,6 +97,8 @@ export const COMMANDS: Readonly<Record<string, Command>> = {
   init: initCommand,
   engine: engineCommand,
   project: projectCommand,
+  pause: pauseCommand,
+  resume: resumeCommand,
   ticket: ticketCommand,
   inbox: inboxCommand,
   workflow: workflowCommand,
@@ -143,7 +149,12 @@ export const HELP: Readonly<Record<string, CommandHelp>> = {
       update: UPDATE_USAGE,
     },
   },
-  project: { usage: PROJECT_USAGE, subcommands: subs(["add"], PROJECT_USAGE) },
+  project: {
+    usage: PROJECT_USAGE,
+    subcommands: subs(["add", "pause", "resume", "delete"], PROJECT_USAGE),
+  },
+  pause: { usage: PAUSE_USAGE },
+  resume: { usage: RESUME_USAGE },
   ticket: {
     usage: TICKET_USAGE,
     subcommands: subs(["new", "show", "list", "edit", "move", "accept"], TICKET_USAGE),
@@ -317,6 +328,9 @@ export const BOOLEAN_OPTIONS: ReadonlySet<string> = new Set([
   "--new",
   "--runs",
   "--history",
+  "--finish",
+  "--end",
+  "--close-pull-requests",
 ]);
 
 /**

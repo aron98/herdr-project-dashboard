@@ -84,7 +84,7 @@ export function askerFor(context: CliContext, yes: boolean): Asker {
 }
 
 /** Asks on the terminal; `undefined` without one. */
-async function terminalPrompt(question: string): Promise<string | undefined> {
+export async function terminalPrompt(question: string): Promise<string | undefined> {
   if (!process.stdin.isTTY) return undefined;
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {

@@ -1,5 +1,6 @@
 /**
- * The commands that mirror the API (§13.3, §13.4): `project add`,
+ * The commands that mirror the API (§13.3, §13.4): `project add` (the rest of
+ * `project` is in `projects.ts`),
  * `ticket new | show | list | edit | move | accept`, `inbox`, `workflow show | validate`.
  * Each prints the API's answer with `--json`, and a short text otherwise.
  */
@@ -25,10 +26,25 @@ import { loadGlobalConfig } from "@herdr-board/engine/main";
 import { type ParsedArgs, parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, EngineClient } from "../client.ts";
 import type { CliContext } from "../context.ts";
+import { projectDelete, projectPause, projectResume } from "./projects.ts";
 
 export const PROJECT_USAGE = `Usage: board project add <slug> --name <name> --key-prefix <PREFIX> --repo <url>
                          [--base-branch <branch>] [--default-node <node>]
-                         [--max-agents <n>]`;
+                         [--max-agents <n>]
+       board project pause <slug> [--finish | --end]
+       board project resume <slug>
+       board project delete <slug> [--name <name>] [--close-pull-requests] [--dry-run]
+
+pause: no run, review, rework, planning or schedule starts in the project
+until you resume it. --finish lets its running agents finish, --end ends them
+now; without either, board asks on a terminal, and lets them finish otherwise.
+
+delete shows what the project holds (tickets, open runs, worktrees, work that
+isn't merged, linked issues, open pull requests) and asks for its name, which
+--name gives without a question. It ends its agents and chats, and removes its
+worktrees and its folder in the data folder; the answer says how to put that
+back. The clones, branches, issues and pull requests stay;
+--close-pull-requests closes the open ones. --dry-run only shows.`;
 
 export const TICKET_FIELDS_USAGE = `  --type <epic|story|task|bug>   --title <text>
   --body <text> | --body-file <path, or - for standard input>
@@ -104,6 +120,9 @@ export async function projectCommand(
   context: CliContext,
 ): Promise<number> {
   const [sub, ...rest] = argv;
+  if (sub === "pause") return projectPause(rest, context, PROJECT_USAGE);
+  if (sub === "resume") return projectResume(rest, context, PROJECT_USAGE);
+  if (sub === "delete") return projectDelete(rest, context, PROJECT_USAGE);
   if (sub !== "add") throw unknown("project", sub, PROJECT_USAGE);
   const args = parseArgs(rest, {
     name: "string",
