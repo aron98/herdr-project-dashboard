@@ -35,7 +35,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * @property {string} inbox `⚑ n`
  * @property {string} running `● n`
  * @property {string} blocked `⛔ n`, or empty when there are none.
- * @property {string} schedule `⏲ Mon 06:00`, `✓ idle`, or empty.
+ * @property {string} schedule `⏸ paused`, `⏲ Mon 06:00`, `✓ idle`, or empty.
+ * @property {boolean} paused Whether nothing starts in it (§7.1).
  * @property {number} inboxCount
  * @property {number} runningCount
  * @property {number} blockedCount
@@ -60,7 +61,8 @@ export function rowViews(pulse, now) {
 export function rowView(row, now) {
   const { percent } = row.progress;
   let schedule = "";
-  if (row.next_run) schedule = `⏲ ${formatNextRun(new Date(row.next_run.at), now)}`;
+  if (row.paused) schedule = "⏸ paused";
+  else if (row.next_run) schedule = `⏲ ${formatNextRun(new Date(row.next_run.at), now)}`;
   else if (row.state === "idle") schedule = "✓ idle";
   return {
     project: row.project,
@@ -72,6 +74,7 @@ export function rowView(row, now) {
     running: `● ${row.running}`,
     blocked: row.blocked > 0 ? `⛔ ${row.blocked}` : "",
     schedule,
+    paused: row.paused !== undefined,
     inboxCount: row.inbox,
     runningCount: row.running,
     blockedCount: row.blocked,

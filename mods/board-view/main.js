@@ -28,7 +28,8 @@
  *   `view: "schedules"` as a tab (`schedules-panel.js`), "Chat", which opens
  *   it with `view: "chat"` (`chat-panel.js`), "Workflow", which opens the
  *   project's workflow editor (`board-workflow`) as a tab, and "Settings", which opens the settings
- *   view (`board-settings`) on the project's page.
+ *   view (`board-settings`) on the project's page, and Pause or Resume,
+ *   with what is paused under the toolbar (§7.1).
  *
  * The rows are a virtual list (`board.js`), so a project of hundreds of
  * tickets costs what is on screen. Rows of a virtual list can't carry
@@ -117,7 +118,9 @@ import {
 } from "./drag.js";
 import { findRun, goToAgent, runsPath, SpaceNamer } from "./lib/board-agent.js";
 import { createBoardClient, nameRunSpaces, takeAgentRoute } from "./lib/board-io.js";
+import { PauseControl } from "./lib/board-pause.js";
 import { TICKET_MOD } from "./lib/board-toasts.js";
+import * as views from "./lib/view-actions.js";
 import { SchedulesPanel } from "./schedules-panel.js";
 
 /** This mod, for the Schedules and Chat tabs. */
@@ -192,6 +195,8 @@ export default class BoardView extends View {
       affects: affectsNotices,
     });
     this.cardNotices = new CardNotices();
+    /** Pause and Resume of the project (§7.1). */
+    this.pause = new PauseControl(this.client, views, this.slug, () => this.board.reload());
     this.namer = new SpaceNamer();
     /** Bumped by every click on a card, so a delayed open is dropped by a second click. */
     this.clickToken = 0;
@@ -241,7 +246,11 @@ export default class BoardView extends View {
     });
     this.loadCollapsed();
 
-    if (checking()) return;
+    if (checking()) {
+      this.pause.asking = true;
+      this.pause.message = { text: "Check", error: true };
+      return;
+    }
     if (this.chat !== null) cx.timer.every(CHAT_RETRY_MS, (cx) => this.chat?.retry(cx));
     // `startBoardClient`, and the board follows its project's notices.
     cx.spawn(async (cx) => {
@@ -277,6 +286,7 @@ export default class BoardView extends View {
     if (this.chat !== null) return this.chat.moveTo(slug, cx);
     // A reload of the old project still on its way is dropped when it answers.
     this.board.moveTo(boardPath(slug));
+    this.pause.moveTo(slug);
     this.notices.moveTo(inboxPath(slug));
     this.cardNotices.forget();
     this.columnToggles = new Set();
@@ -692,6 +702,7 @@ export default class BoardView extends View {
       .text_color(t.foreground)
       .text_size(TEXT)
       .child(this.toolbar(t, model))
+      .children(this.pauseBar(t))
       .child(this.statusLine(t, model))
       .child(
         div()
@@ -713,6 +724,13 @@ export default class BoardView extends View {
                 : this.grid(t, model),
           ),
       );
+  }
+
+  /** Under the toolbar: that the project is paused, the question, or what came of it (§7.1). */
+  pauseBar(t) {
+    const note = this.slug === null ? null : this.pause.note(t, this.board.data?.paused);
+    if (note === null) return [];
+    return [div().flex_none().px(10).py(6).border_b(1).border_color(t.border).child(note)];
   }
 
   toolbar(t, model) {
@@ -785,6 +803,7 @@ export default class BoardView extends View {
           toolButton(t, "open-settings", "Settings", "Open the project's settings", () =>
             this.openSettings(),
           ),
+          ...[this.board.data && this.pause.button(t, this.board.data.paused)].filter(Boolean),
         ]),
       )
       .when(model !== null, (el) =>

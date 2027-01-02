@@ -50,7 +50,7 @@ const CHAT_VIEWS: Bundle = { name: "chat-views", module: "@herdr-board/core/chat
 /** The bundles each mod gets, by mod folder name. */
 export const MOD_BUNDLES: Readonly<Record<string, readonly Bundle[]>> = {
   "board-inbox": [RUN_ACTIONS, ACCOUNT_VIEWS, VIEW_ACTIONS, CHAT_VIEWS],
-  "board-pulse": [ACCOUNT_VIEWS],
+  "board-pulse": [ACCOUNT_VIEWS, VIEW_ACTIONS],
   "board-settings": [RUN_ACTIONS, ACCOUNT_VIEWS, VIEW_ACTIONS],
   "board-ticket": [
     { name: "ticket-dialog", module: "@herdr-board/core/ticket-dialog" },

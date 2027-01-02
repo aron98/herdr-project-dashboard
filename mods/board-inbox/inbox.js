@@ -29,6 +29,7 @@ import { elevationActions, inboxRunActions, offersAgent } from "./lib/run-action
  *   restart_sets?: string[];
  *   awaits_acceptance?: true;
  *   restartable?: true;
+ *   paused?: true;
  * }} InboxEntry
  */
 
@@ -455,7 +456,7 @@ export function elevationKey(/** @type {ElevationAction} */ action) {
  * The run action a key asks for on an item, if the item offers it
  * (`inboxRunActions`), else null.
  *
- * @param {{ kind: InboxKind; ticket: string | null; run?: string | null | undefined; run_kind?: "implement" | "review" | "plan" | "chat" | null | undefined; state_category?: StateCategory | null | undefined; awaits_acceptance?: boolean | undefined; restartable?: boolean | undefined }} item
+ * @param {{ kind: InboxKind; ticket: string | null; run?: string | null | undefined; run_kind?: "implement" | "review" | "plan" | "chat" | null | undefined; state_category?: StateCategory | null | undefined; awaits_acceptance?: boolean | undefined; restartable?: boolean | undefined; paused?: boolean | undefined }} item
  * @param {string} key
  * @returns {RunAction | null}
  */

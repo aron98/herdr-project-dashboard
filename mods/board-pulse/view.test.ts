@@ -8,9 +8,12 @@ import {
   FakeCx,
   having,
   installFakeApp,
+  LiveCx,
   resetApp,
   textOf,
+  texts,
 } from "../fake-app.js";
+import { FakeEngine, openView } from "../fake-engine.js";
 
 installFakeApp();
 
@@ -70,5 +73,46 @@ for (const [name, placement] of Object.entries(PLACES)) {
       view.accounts.data = data;
       expect(having(draw(view), "id", "pulse-accounts")).toEqual([]);
     }
+  });
+}
+
+for (const [name, placement] of Object.entries(PLACES)) {
+  test(`at the ${name}: pauses everything after asking about the running agents, and resumes it (§7.1)`, async () => {
+    const since = "2026-12-01T08:00:00Z";
+    const row = {
+      project: "dash",
+      progress: { done: 0, total: 1, percent: 0 },
+      inbox: 0,
+      running: 1,
+      blocked: 0,
+      next_run: null,
+      state: "working",
+    };
+    const engine = new FakeEngine({ "/v1/pulse": { rows: [row], inbox: 0 } });
+    const cx = new LiveCx();
+    const live = await openView("board-pulse", {}, engine);
+    app.placement = placement;
+    click(draw(live), "pause", cx);
+    expect(engine.sent).toEqual([]);
+    engine.onWrite = () => {
+      const paused = { since };
+      engine.answers["/v1/pulse"] = {
+        rows: [{ ...row, paused: { since, all: true } }],
+        inbox: 0,
+        paused,
+      };
+      return { paused, running: [] };
+    };
+    click(draw(live), "pause-end", cx);
+    await cx.settle();
+    expect(engine.sent).toEqual([{ method: "POST", path: "/v1/pause", body: { agents: "end" } }]);
+    const said = texts(draw(live)).join("\n");
+    expect(said).toContain("Everything is paused since");
+    expect(said).toContain("Paused every project. No agent is left.");
+    expect(said).toContain("⏸");
+    engine.onWrite = () => ({ paused: null, running: [] });
+    click(draw(live), "resume", cx);
+    await cx.settle();
+    expect(engine.sent.at(-1)).toEqual({ method: "POST", path: "/v1/resume", body: {} });
   });
 }

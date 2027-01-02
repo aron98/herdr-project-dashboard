@@ -106,6 +106,7 @@
  * @property {Id} project
  * @property {Array<Column>} columns
  * @property {Array<Lane>} lanes
+ * @property {ProjectPause} [paused]
  */
 
 /**
@@ -360,6 +361,13 @@
  * @typedef {object} ElevationRequested
  * @property {Array<PermissionSetName>} sets
  * @property {string} reason
+ */
+
+/**
+ * @typedef {object} EndingRun
+ * @property {string} run
+ * @property {string | null} ticket
+ * @property {string} node
  */
 
 /**
@@ -669,6 +677,24 @@
  */
 
 /**
+ * @typedef {object} Pause
+ * @property {DateTime} at
+ * @property {DateTime} [end_before]
+ */
+
+/**
+ * @typedef {object} PauseResult
+ * @property {ProjectPause | null} paused
+ * @property {Array<EndingRun>} running
+ */
+
+/**
+ * @typedef {object} PausesFile
+ * @property {Pause} [all]
+ * @property {Partial<Record<Id, Pause>>} [projects]
+ */
+
+/**
  * @typedef {string} PermissionPath
  */
 
@@ -818,6 +844,12 @@
  */
 
 /**
+ * @typedef {object} ProjectPause
+ * @property {DateTime} since
+ * @property {boolean} all
+ */
+
+/**
  * @typedef {object} ProjectPermissions
  * @property {Array<PermissionSetName>} [approved]
  */
@@ -834,6 +866,7 @@
  * @typedef {object} Pulse
  * @property {Array<PulseRow>} rows
  * @property {number} inbox
+ * @property {{ since: DateTime }} [paused]
  */
 
 /**
@@ -845,6 +878,7 @@
  * @property {number} blocked
  * @property {NextRun | null} next_run
  * @property {PulseState} state
+ * @property {ProjectPause} [paused]
  */
 
 /**
@@ -859,6 +893,67 @@
  */
 
 /**
+ * @typedef {object} RemovalIssue
+ * @property {string} ticket
+ * @property {string} issue
+ * @property {string} url
+ */
+
+/**
+ * @typedef {object} RemovalPreview
+ * @property {Id} project
+ * @property {string} name
+ * @property {number} tickets
+ * @property {number} open_tickets
+ * @property {Array<{ run: string; kind: string; ticket: string | null; node: string }>} runs
+ * @property {number} chats
+ * @property {number} schedules
+ * @property {Array<{ node: string; path: string }>} worktrees
+ * @property {Array<UnmergedWork>} unmerged
+ * @property {Array<RemovalIssue>} issues
+ * @property {Array<RemovalPull>} pull_requests
+ * @property {Array<string>} unknown_nodes
+ * @property {string} seen
+ */
+
+/**
+ * @typedef {object} RemovalPull
+ * @property {string} ticket
+ * @property {number} number
+ * @property {string} url
+ */
+
+/**
+ * @typedef {object} RemovalRecord
+ * @property {Id} project
+ * @property {KeyPrefix} key_prefix
+ * @property {DateTime} at
+ * @property {"removing" | "cleaning"} stage
+ * @property {string} before
+ * @property {Array<RemovedRun>} runs
+ */
+
+/**
+ * @typedef {object} RemovalResult
+ * @property {Id} project
+ * @property {string} commit
+ * @property {string} restore
+ * @property {Array<string>} waiting_nodes
+ * @property {Array<RemovalPull>} closed_pull_requests
+ */
+
+/**
+ * @typedef {Array<RemovalRecord>} RemovalsFile
+ */
+
+/**
+ * @typedef {object} RemovedRun
+ * @property {string} id
+ * @property {string} node
+ * @property {string | null} worktree
+ */
+
+/**
  * @typedef {string} RepoName
  */
 
@@ -867,6 +962,10 @@
  * @property {string} setting
  * @property {unknown} running
  * @property {unknown} file
+ */
+
+/**
+ * @typedef {Partial<Record<KeyPrefix, number>>} RetiredKeys
  */
 
 /**
@@ -1237,6 +1336,16 @@
  * @property {Id} to
  * @property {Array<Actor>} actor
  * @property {Array<Guard>} [guards]
+ */
+
+/**
+ * @typedef {object} UnmergedWork
+ * @property {string} node
+ * @property {string | null} ticket
+ * @property {string | null} branch
+ * @property {number | null} commits
+ * @property {number} uncommitted
+ * @property {string | null} worktree
  */
 
 /**

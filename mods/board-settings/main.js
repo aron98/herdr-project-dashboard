@@ -12,7 +12,8 @@
  *   (the permission sets: add, edit, remove), one page per
  *   project (its settings, its issue sync (`sync-panel.js`, §14), clones
  *   and profiles, with **Override for this
- *   project** and **Remove override**) and **New project**
+ *   project** and **Remove override**; pausing and deleting it
+ *   (`delete-panel.js`, §7.1)) and **New project**
  *   (`new-project-panel.js`).
  * - The fields come from the engine's schema (`GET /v1/settings/schema`).
  *   Each shows its value and where it comes from (built-in, global or
@@ -34,9 +35,11 @@
 import { h_flex, Input, InputState, v_flex } from "gpui-base";
 import { div, View } from "gpui-kit";
 import { checking, focused, notify, panes, props, readTextFile, run, theme } from "herdr";
+import { DeletePanel, deletedLines } from "./delete-panel.js";
 import { createBoardClient, startBoardClient } from "./lib/board-io.js";
+import { PauseControl } from "./lib/board-pause.js";
 import { CONFIG_DEFAULTS, SETTINGS } from "./lib/contract.js";
-import { linkCheck } from "./lib/view-actions.js";
+import * as views from "./lib/view-actions.js";
 import { NewProjectPanel } from "./new-project-panel.js";
 import {
   ACCOUNTS_PATH,
@@ -158,6 +161,32 @@ const STATUS_TEXT = {
 /** The project whose link form `herdr-app check` draws, beside `check`, which is linked. */
 const CHECK_LINK = "check-link";
 
+/** What `herdr-app check` draws the deletion of `check` from. */
+const CHECK_REMOVAL = {
+  project: "check",
+  name: "Check",
+  tickets: 1,
+  open_tickets: 1,
+  runs: [],
+  chats: 0,
+  schedules: 0,
+  worktrees: [],
+  unmerged: [
+    {
+      node: "gpu-box",
+      ticket: "CHECK-1",
+      branch: "board/CHECK-1",
+      commits: 1,
+      uncommitted: 0,
+      worktree: null,
+    },
+  ],
+  issues: [],
+  pull_requests: [{ ticket: "CHECK-1", number: 1, url: "https://example.com/1" }],
+  unknown_nodes: [],
+  seen: "check",
+};
+
 export default class SettingsViewMod extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -238,11 +267,20 @@ export default class SettingsViewMod extends View {
       unlinked: (slug, cx) => this.dropSyncEdits(slug, cx),
     });
 
+    /** Pause, Resume and Delete of the shown project (§7.1). */
+    this.pause = new PauseControl(this.client, views, null, () => this.project.reload());
+    this.deletePanel = new DeletePanel(this.client, {
+      handle: this.handle,
+      deleted: (result, cx) => this.projectDeleted(result, cx),
+    });
+    /** @type {import("./lib/contract.js").RemovalResult | null} The project just deleted here. */
+    this.deleted = null;
+
     if (checking()) {
       this.preview();
       return;
     }
-    this.syncPanel.show(this.projectShown());
+    this.showProject();
     startBoardClient(this.client, cx, () => this.sync());
     // A mark ends by itself, without a change in the feed: the page follows.
     cx.timer.every(30_000, (cx) => {
@@ -271,6 +309,7 @@ export default class SettingsViewMod extends View {
     this.nameInput.release();
     this.newProject.release();
     this.syncPanel.release();
+    this.deletePanel.release();
     await this.client.stop();
   }
 
@@ -374,6 +413,18 @@ export default class SettingsViewMod extends View {
 
   /** The issue sync of `check`, linked; its form to link is drawn too (`everyPage`). */
   previewSync() {
+    this.pause.moveTo("check");
+    this.pause.asking = true;
+    this.pause.message = { text: "Check", error: true };
+    this.deletePanel.show("check");
+    this.deletePanel.preview = CHECK_REMOVAL;
+    this.deleted = {
+      project: "check",
+      commit: "check",
+      restore: "git checkout check -- projects/check",
+      waiting_nodes: ["gpu-box"],
+      closed_pull_requests: [],
+    };
     this.syncPanel.show("check");
     this.syncPanel.status.data = {
       sync: {
@@ -399,7 +450,7 @@ export default class SettingsViewMod extends View {
       github_only: [],
       outside: [],
     };
-    form.check = linkCheck(form.text, would);
+    form.check = views.linkCheck(form.text, would);
     form.problems = new Map([["people", ["Check"]]]);
     this.syncPanel.form("check").message = { text: "Check", error: true };
   }
@@ -409,6 +460,14 @@ export default class SettingsViewMod extends View {
   /** The project whose page is shown, if one is. */
   projectShown() {
     return this.page.kind === "project" ? this.page.slug : null;
+  }
+
+  /** The panels follow the project shown. */
+  showProject() {
+    const slug = this.projectShown();
+    this.syncPanel.show(slug);
+    this.pause.moveTo(slug);
+    this.deletePanel.show(slug);
   }
 
   /** @param {Page} page */
@@ -483,7 +542,8 @@ export default class SettingsViewMod extends View {
     this.page = page;
     this.adding = null;
     this.project.moveTo(this.projectPathOf(page));
-    this.syncPanel.show(this.projectShown());
+    this.showProject();
+    this.deleted = null;
     if (page.kind === "project") {
       cx.spawn(async (cx) => {
         await Promise.all([this.project.reload(), this.syncPanel.status.reload()]);
@@ -507,6 +567,17 @@ export default class SettingsViewMod extends View {
         ...(this.configPath !== null && { client_toml: this.configPath }),
       },
     });
+  }
+
+  /** Its page and its edits go; how to put it back stays until another page opens. */
+  projectDeleted(result, cx) {
+    const page = /** @type {Page} */ ({ kind: "project", slug: result.project });
+    if (this.projectShown() === result.project) this.open({ kind: "engine" }, cx);
+    delete this.editors[editorKey(page)];
+    delete this.syncPanel.forms[result.project];
+    this.deleted = result;
+    void this.projects.reload().then(() => cx.notify());
+    cx.notify();
   }
 
   /** Whether closing the tab would lose something. */
@@ -1031,6 +1102,7 @@ export default class SettingsViewMod extends View {
               .overflow_y_scrollbar()
               .p(16)
               .gap(14)
+              .children(this.deleted === null ? [] : [deletedLines(this.deleted)])
               .children(checking() ? this.everyPage(t) : [this.pageContent(t, this.page)]),
           ),
       )
@@ -1652,6 +1724,8 @@ export default class SettingsViewMod extends View {
         ),
       )
       .children(syncFirst ? [] : sync)
+      .child(subheading(t, "Pause and delete"))
+      .child(this.projectActions(t))
       .child(subheading(t, "Clones (per node)"))
       .children(
         nodes.flatMap((name) =>
@@ -1664,6 +1738,19 @@ export default class SettingsViewMod extends View {
       .children(
         profiles.map((name) => this.profileCard(t, key, editor, state, schema, name, global)),
       );
+  }
+
+  /** Pause or Resume, and Delete (§7.1). */
+  projectActions(t) {
+    const paused = this.project.data?.paused;
+    const note = this.pause.note(t, paused);
+    const button = this.pause.button(t, paused);
+    return v_flex()
+      .id("project-actions")
+      .gap(8)
+      .children(note === null ? [] : [note])
+      .children(button === null ? [] : [h_flex().child(button)])
+      .child(this.deletePanel.render(t));
   }
 
   /**

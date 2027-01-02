@@ -167,6 +167,7 @@ const CHECK_ACCEPT = {
   since: "2026-12-01T08:00:00Z",
   rank: 3,
   awaits_acceptance: true,
+  paused: true,
 };
 
 /** What `herdr-app check` draws: the pool's item with a ticket and a planning run (§7.11). */
@@ -803,6 +804,9 @@ export default class BoardInbox extends View {
           .text_size(12)
           .text_color(t.muted)
           .child(why(item, this.now)),
+      )
+      .when(item.paused === true, (el) =>
+        el.child(div().flex_none().text_size(12).text_color(t.muted).child("⏸ paused")),
       )
       .child(
         div()

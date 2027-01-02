@@ -175,10 +175,10 @@ describe("`herdr-app check`, which draws every page in one go", () => {
       .filter((s) => !s.endsWith("<name>"));
     expect(fields.filter((s) => !drawn.has(s))).toEqual([]);
     // Beside the New project page's fields: the one being typed into, the new node's
-    // name, and the link form's people.
+    // name, the link form's people, and the name that deletes a project.
     const inputs = (el: FakeElement) => descendants(el).filter((d) => d.kind === "Input").length;
     live();
-    expect(inputs(root)).toBe(inputs(drawPage({ kind: "new-project" })) + 3);
+    expect(inputs(root)).toBe(inputs(drawPage({ kind: "new-project" })) + 4);
   });
 
   test("draws little more than the largest page alone, since the app stops a long draw", () => {

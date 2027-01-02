@@ -12,6 +12,8 @@
  * - With an account pool (§7.11), an Accounts row under the Inbox row shows
  *   the accounts marked after a usage limit and when each is available
  *   again; clicking it opens the settings view's Accounts page.
+ * - The last row pauses every project, after asking about the running
+ *   agents, and resumes them (§7.1); a paused project's row says so.
  * - The Dock badge shows the open inbox items, or `?` while the engine is
  *   unreachable or refuses the token; `close()` clears it.
  * - New inbox items of the kinds in §3.2 are posted as toasts
@@ -34,6 +36,8 @@ import {
   nameRunSpaces,
   startBoardClient,
 } from "./lib/board-io.js";
+import { PauseControl } from "./lib/board-pause.js";
+import * as views from "./lib/view-actions.js";
 import {
   ACCOUNTS_PATH,
   accountsAffects,
@@ -66,6 +70,9 @@ const CHECK_ACCOUNTS = {
   accounts: [{ name: "check", mark: { until: "2999-01-01T00:00:00Z", reason: "session" } }],
 };
 
+/** And the row that pauses everything, with its question. */
+const CHECK_PULSE = { rows: [], inbox: 0 };
+
 export default class Pulse extends View {
   init(_props, cx) {
     const configPath = props()?.client_toml;
@@ -82,6 +89,8 @@ export default class Pulse extends View {
     this.projects = this.client.resource("/v1/projects", {
       affects: (change) => change.kind === "project",
     });
+    /** Pause and Resume of every project (§7.1). */
+    this.pause = new PauseControl(this.client, views, null, () => this.pulse.reload());
     this.namer = new SpaceNamer();
     /** @type {string | null} What the Dock badge shows now. */
     this.badge = null;
@@ -91,6 +100,8 @@ export default class Pulse extends View {
     if (checking()) {
       // There is no engine: a marked account, so the check draws the row.
       this.accounts.data = CHECK_ACCOUNTS;
+      this.pulse.data = CHECK_PULSE;
+      this.pause.asking = true;
       return;
     }
     // A mark ends by itself, without a change in the feed: the row follows.
@@ -217,7 +228,38 @@ export default class Pulse extends View {
       .when(accounts !== null, (el) => el.child(accounts))
       .when(list.length > 0, (el) =>
         el.child(div().h(1).bg(t.border)).child(v_flex().py(2).children(list)),
-      );
+      )
+      .children(this.pauseRows(t, side, rows));
+  }
+
+  /** Whether anything can be paused here: there are projects, or `herdr-app check` draws it. */
+  pausable(rows) {
+    return this.pulse.data !== undefined && (rows.length > 0 || checking());
+  }
+
+  /** Pause everything, or Resume, at the end of the drawer; what is paused and asked under it. */
+  pauseRows(t, side, rows) {
+    if (!this.pausable(rows)) return [];
+    const paused = this.pulse.data?.paused;
+    const note = this.pause.note(t, paused);
+    return [
+      div().h(1).bg(t.border),
+      this.row(t, side, {
+        id: "pulse-pause",
+        edge:
+          paused === undefined
+            ? []
+            : [
+                div()
+                  .flex_1()
+                  .when(side === "right", (el) => el.text_right())
+                  .text_color(t.blocked)
+                  .child("⏸"),
+              ],
+        body: [this.pause.button(t, paused)],
+      }),
+      ...(note === null ? [] : [this.row(t, side, { id: "pulse-paused", edge: [], body: [note] })]),
+    ];
   }
 
   /**
@@ -314,8 +356,17 @@ export default class Pulse extends View {
               div()
                 .text_color(r.inboxCount > 0 ? t.foreground : t.dim)
                 .child(r.inbox),
-            ),
+            )
+            .when(r.paused, (el) => el.child(div().text_color(t.blocked).child("⏸"))),
         ),
+      )
+      .children(
+        !this.pausable(rows)
+          ? []
+          : [
+              this.pause.button(t, this.pulse.data?.paused),
+              this.pause.note(t, this.pulse.data?.paused),
+            ].filter((el) => el !== null),
       );
   }
 }

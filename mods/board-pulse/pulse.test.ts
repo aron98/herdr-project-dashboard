@@ -48,6 +48,7 @@ describe("rowView: the columns of §3.1", () => {
         running: "● 2",
         blocked: "⛔ 1",
         schedule: "⏲ Mon 06:00",
+        paused: false,
         inboxCount: 3,
         runningCount: 2,
         blockedCount: 1,
