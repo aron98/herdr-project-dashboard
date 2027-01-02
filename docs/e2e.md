@@ -857,43 +857,58 @@ it to ask the person a question before starting (status `blocked`,
 
 **Setup:** R, with real releases. `homelab` runs release N, installed with
 `board engine install --on homelab --bin <its board-engine> --update
-stable`; its `[update] interval` is `1h`, so a check comes within the hour.
-Releases N+1 and N+2 are tagged during the run. Every release is public and
-its tag can't be moved, so use small, real ones.
+stable`; its `[update] interval` is `1h`, and `checked_at` in
+`GET /v1/engine/update` says when it last checked. Releases N+1 and N+2 are
+tagged during the run. Every release is public and its tag can't be moved,
+so use small, real ones.
 
-- [ ] The release workflow passes for N: `bun run verify-release <folder>
-      --tag <N> --all` holds on the downloaded assets. On `homelab`,
-      `board engine status` shows version N, and `GET /v1/health` has
-      `update.channel` `stable` and `can_switch` `true`. `[M13-a]`
-- [ ] When N's data format is newer than the data folder's (the install
-      over an older engine), the data folder's `git log` has a commit before
-      and after each step, and every project and ticket is as before.
+- [ ] The release workflow passes for N, and with every asset, `SHA256SUMS`
+      and `SHA256SUMS.minisig` downloaded into a folder, `bun run
+      verify-release <folder> --tag v<N> --all` passes. `board engine status`
+      shows version N, and `GET /v1/health` has `update.channel` `stable` and
+      `can_switch` `true`. `[M13-a]`
+- [ ] Installed over an engine of an older data format, N leaves a commit
+      before and after each step in the data folder's `git log`, and every
+      project and ticket is as before. Otherwise link the CI run of
+      `test/fake-runtime/update.e2e.test.ts`, which migrates and rolls back
+      across a migration. `[M13-a]`
+- [ ] Publish N+1. Shortly before the next check (`checked_at` plus 1 h),
+      start a run on `gpu-box` that lasts at least 15 minutes (for example, a
+      ticket that asks for a `sleep 900` first), and do nothing else. Within
+      a few minutes of the check the engine runs N+1 and raises
+      `update_done`; `~/.local/bin/board-engine.previous` is N. The run, still
+      working across the restart, kept its terminal, and its later `board
+      submit` is accepted. `board engine update --check` finds nothing newer.
       `[M13-a]`
-- [ ] With an agent run working on `gpu-box`, publish N+1 and do nothing.
-      Within an hour the engine runs N+1: an `update_done` note shows in the
-      inbox or the pulse, `~/.local/bin/board-engine.previous` is N, the run
-      kept its terminal and its later `board submit` is accepted. `[M13-a]`
-- [ ] `board engine update --check` then says there is nothing newer.
-      `[M13-a]`
-- [ ] Publish N+2. As soon as its engine has started, and within 60 s, kill
-      its terminal on `homelab` (`hc kill board-engine`). N+1 comes back by
-      itself, the data folder is as before, `update_failed` names N+2, and
-      the next check doesn't try N+2 again. `[M13-b]`
-- [ ] `board engine update` then installs N+2 on request, and the failed
-      mark is gone. `[M13-b]`
-- [ ] The contract wait: the tests in `packages/engine/update/` cover it, as
-      no release can be made to leave out a contract for a check (link the
-      CI run). When a real release raises `min_contract`, tick it from that
-      release: `board engine update --check` says `contract_blocked` and
-      names the worker, and `board nodes setup --on gpu-box` lets the update
-      go on. `[M13-c]`
-- [ ] With `channel = "off"` and a newer release published, the engine
-      raises one `update_available` item and stays on its version for more
-      than one interval. `board engine update` installs it. `[M13-d]`
-- [ ] A `board` and mods built from a commit of a contract the engine
-      doesn't serve (or a build with a lowered `BOARD_CONTRACT`): the
-      command is refused, saying both versions and how to update; the
-      pulse's Inbox row says to run `board mods install`. `[M13-e]`
+- [ ] Set `channel = "off"`, then publish N+2. The engine raises one
+      `update_available` item and is still on N+1 after more than an hour.
+      `[M13-d]`
+- [ ] While a run works on `gpu-box`, put a `board` built with
+      `BOARD_CONTRACT = 3` there (`board nodes setup --on gpu-box --bin
+      <it>`), wait for the next node check (up to 5 minutes) and run `board
+      engine update`. The engine doesn't switch: `update_available` says it
+      waits, and `board engine update --check --json` says
+      `contract_blocked` and names `gpu-box`. The `board-bridge` half is
+      covered by `packages/engine/update/service.test.ts` in CI (link the
+      run). The next item releases it. `[M13-c]`
+- [ ] `board nodes setup --on gpu-box --bin <N+2's board>`: after the next
+      node check, `board engine update` starts the switch. Only once `GET /v1/health` shows `version`
+      N+2 and `update.state` `switching`, and within 60 s, run `hc kill
+      board-engine` on `homelab`. N+1 comes back by itself, the data folder is
+      as before, and `update_failed` names N+2. (If N+1 was killed before the
+      switch, start it with `~/.local/bin/board-engine-start` and repeat.)
+      `[M13-b]` `[M13-c]`
+- [ ] With `channel = "stable"` again, the next check doesn't try N+2: `board
+      engine update --check` says it is marked failed. `board engine update`
+      then installs it on request, and the mark is gone. `[M13-b]`
+- [ ] On a scratch engine (setup S, with its own data folder and config, not
+      `homelab`), built from a checkout with `BOARD_CONTRACT` and
+      `BOARD_MIN_CONTRACT` both set to 3 and started with `board engine start
+      --bin <it>`: N's `board ticket list scratch` is refused, naming both
+      versions and how to update `board`, while `board engine status` still
+      answers. With N's mods installed and `client.toml` pointed at that
+      engine, the pulse's Inbox row says the mods are too old and to run
+      `board mods install`. Put `client.toml` back afterwards. `[M13-e]`
 
 ## M15: GitHub issue sync
 
@@ -1199,22 +1214,31 @@ M18-d items.
 
 - [ ] On the web board's Chat page, **New chat** and "Why is <the blocked
       ticket> not started?" gives an answer naming the dependency and its
-      state, as `board ticket show` has them. `[M18-a]`
+      state, as `board ticket show <KEY> --json` has them (`dependencies`).
+      `[M18-a]`
 - [ ] In the board mod's Chat tab, the same chat is open with its messages.
       "What did the last review find?" and "Which run failed, and why?" are
       answered as the Review and Runs tabs have it. `[M18-a]`
 - [ ] `board chat scratch` in a terminal goes on in the same chat. Move a
       ticket, then ask for its status: the answer is the new one. Each
       message shows in the other two views without reloading. `[M18-a]`
+- [ ] With that chat open, **New chat** asks first: go to it, or end it and
+      start a new one; `board chat scratch --new` is refused, naming the open
+      chat. End it. **New chat** in the board mod opens one; end that too.
+      `board chat scratch` then opens a new one and answers a question.
+      `[M18-a]`
 - [ ] "Plan a small feature for this project" gives a draft: a note with
       **Open draft** in the chat and a `draft` inbox item. Edit a title and
       uncheck one ticket, then **Accept**: the rest are in `todo` as edited.
       `[M18-b]`
 - [ ] Asked to move a ticket, the chat says what it would do and moves
-      nothing. In its terminal, `board ticket move <KEY> refined` and
-      `board ticket list <the second project>` are refused. `[M18-c]`
-- [ ] A second **New chat** while one is open is refused and offers to go on
-      in it or end it. `[M18-c]`
+      nothing. `[M18-c]`
+- [ ] The chat's run is on `gpu-box`. Through **Go to agent**, run these in
+      the agent's own shell mode (`!` in Claude Code), so they use the run's
+      token: `board ticket move <KEY of a todo ticket> refined`, `board ticket
+      list <the second project>` and `board chat list scratch` are each
+      refused with `run_token_refused`, and the ticket hasn't moved.
+      `[M18-c]`
 - [ ] Left alone for over two minutes, the chat ends by itself, its agent's
       terminal and worktree are gone, and there is no `agent_stopped` item.
       `[M18-d]`
