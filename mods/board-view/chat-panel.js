@@ -23,6 +23,7 @@ import { TICKET_MOD } from "./lib/board-toasts.js";
 import {
   alreadyEnded,
   CHAT_ACTION_LABELS,
+  CHAT_KEPT,
   CHAT_WAITS,
   chatActions,
   chatDone,
@@ -34,19 +35,23 @@ import {
   chatsPath,
   deleteQuestion,
   endQuestion,
+  fullQuestion,
   goesTo,
   lastSeq,
   leftToSend,
   mergeTalk,
   messageProblem,
+  newChatKey,
   newChatRequest,
   newTalk,
   questionStands,
   renameRequest,
   reopenRequest,
+  samePlace,
   sendRequest,
   shownChat,
   showsOutcome,
+  startedChat,
   startQuestion,
   talkPath,
   titleProblem,
@@ -127,7 +132,7 @@ export class ChatPanel {
     this.reader = { busy: false, again: false };
     /** @type {string | null} Why the messages couldn't be read. */
     this.unread = null;
-    /** @type {Map<string, string>} What is typed and not sent, by chat. */
+    /** @type {Map<string, string>} What is typed and not sent, by chat, or by `newChatKey`. */
     this.typed = new Map();
     /** @type {ChatSubject | null} The chat being renamed. */
     this.renaming = null;
@@ -137,6 +142,11 @@ export class ChatPanel {
     this.outcome = null;
     /** @type {ChatRequest | null} The request under way. */
     this.busy = null;
+    /**
+     * A New chat under way: where it was asked for, and the chats there were.
+     * @type {{ from: import("./lib/chat-views.js").ChatPlace; before: Set<string> } | null}
+     */
+    this.opening = null;
     this.menuOpen = false;
     this.narrow = false;
     this.scroll = ScrollHandle.new();
@@ -249,7 +259,7 @@ export class ChatPanel {
     this.question = null;
     this.renaming = null;
     this.menuOpen = false;
-    this.fields.show("message", (id !== null && this.typed.get(id)) || "");
+    this.fields.show("message", this.text());
   }
 
   /** The person goes to another chat of the list. */
@@ -291,6 +301,11 @@ export class ChatPanel {
       const first = shownChat(chats, null);
       // From now on it stays on this chat, also when it ends or another opens.
       if (first !== undefined) this.show(first.id);
+    }
+    if (this.opening !== null && samePlace(this.opening.from, this.place())) {
+      // The chat that starts shows what it waits for.
+      const started = startedChat(chats, this.opening.before);
+      if (started !== null) this.show(started);
     }
     if (this.question !== null && !questionStands(this.question, chats, this.place())) {
       this.question = null;
@@ -394,10 +409,10 @@ export class ChatPanel {
 
   edit(field, text, cx) {
     if (field === "title") return cx.notify();
-    const id = this.talk?.id;
-    if (id === undefined) return;
-    const before = this.typed.get(id) ?? "";
-    this.typed.set(id, text);
+    const key = this.typingIn();
+    if (key === null) return;
+    const before = this.typed.get(key) ?? "";
+    this.typed.set(key, text);
     // Each redraw draws every message: only when the typing changes what is drawn.
     const drawn = (/** @type {string} */ t) => `${t.trim() === ""} ${messageProblem(t)}`;
     if (drawn(before) !== drawn(text)) cx.notify();
@@ -409,14 +424,25 @@ export class ChatPanel {
     this.handle.focus();
   }
 
-  /** What is typed for the shown chat. */
+  /** What the message field is for: the shown chat, or the project's first one. */
+  typingIn() {
+    if (this.talk !== null) return this.talk.id;
+    return this.slug === null ? null : newChatKey(this.slug);
+  }
+
+  /** What is typed there. */
   text() {
-    return (this.talk !== null && this.typed.get(this.talk.id)) || "";
+    const key = this.typingIn();
+    return (key !== null && this.typed.get(key)) || "";
   }
 
   send(cx) {
     const chat = this.chat();
     const text = this.text();
+    if (this.talk === null && this.slug !== null) {
+      if (text.trim() === "" || messageProblem(text) !== null) return;
+      return this.start(newChatRequest(this.slug, text), cx);
+    }
     if (chat === undefined || !chatActions(chat).includes("send")) return;
     if (text.trim() === "" || messageProblem(text) !== null) return;
     this.run([sendRequest(chat, text)], cx);
@@ -474,6 +500,10 @@ export class ChatPanel {
       for (const request of requests) {
         this.busy = request;
         try {
+          if (request.action === "new") {
+            const before = new Set((this.chats() ?? []).map((c) => c.id));
+            this.opening = { from: asked, before };
+          }
           const answer = await this.client.request(request.method, request.path, request.body);
           last = { request, answer };
           this.did(request);
@@ -483,6 +513,11 @@ export class ChatPanel {
           last = null;
           // One of several is said where they were asked for, whichever chat it is about.
           this.outcome = requests.length > 1 ? { ...failed, chat: asked.chat } : failed;
+          if (samePlace(asked, this.place())) {
+            this.question = fullQuestion(request, error, asked);
+            // So that Enter and Esc answer it.
+            if (this.question !== null) this.handle.focus();
+          }
           break;
         }
       }
@@ -491,6 +526,7 @@ export class ChatPanel {
       if (to !== undefined && to !== this.talk?.id) this.show(to);
       await this.follow();
       this.busy = null;
+      this.opening = null;
       cx.notify();
     });
   }
@@ -499,16 +535,22 @@ export class ChatPanel {
   did(/** @type {ChatRequest} */ request) {
     const { action, chat } = request;
     this.outcome = chatDone(request);
+    if (action === "new") return this.sent(newChatKey(request.project), request.body?.message);
     if (chat === null) return;
     if (action === "delete") this.typed.delete(chat);
     if (action === "rename" && this.renaming?.id === chat) this.renaming = null;
     if (action !== "send") return;
-    const left = leftToSend(this.typed.get(chat) ?? "", String(request.body?.text));
-    this.typed.set(chat, left);
-    if (this.talk?.id !== chat) return;
-    this.fields.show("message", left);
+    this.sent(chat, request.body?.text);
     // What was sent is among the latest.
-    if (this.end !== null) this.toEnd();
+    if (this.talk?.id === chat && this.end !== null) this.toEnd();
+  }
+
+  /** Takes what was sent out of what is typed there. */
+  sent(/** @type {string} */ key, /** @type {unknown} */ text) {
+    if (typeof text !== "string") return;
+    const left = leftToSend(this.typed.get(key) ?? "", text);
+    this.typed.set(key, left);
+    if (this.typingIn() === key) this.fields.show("message", left);
   }
 
   /** "Go to agent" (§7.10) on a run of the shown chat. */
@@ -610,7 +652,10 @@ export class ChatPanel {
               "chat-new",
               CHAT_ACTION_LABELS.new,
               (cx) => {
-                if (this.slug !== null) this.start(newChatRequest(this.slug), cx);
+                if (this.slug === null) return;
+                // What is typed for the first chat goes with it.
+                const text = this.talk === null ? this.text() : "";
+                if (messageProblem(text) === null) this.start(newChatRequest(this.slug, text), cx);
               },
               { disabled: this.busy !== null || this.chats() === undefined },
             ),
@@ -666,7 +711,7 @@ export class ChatPanel {
     if (this.talk === null) {
       const text =
         "No chats yet. Ask an agent about this project's tickets, or have it propose new ones as a draft.";
-      return [...stale, note(text), ...bar];
+      return [...stale, note(text), ...bar, ...this.composer(t)];
     }
     if (chat === undefined) return [...stale, note("This chat is gone."), ...bar];
     const unread =
@@ -684,6 +729,10 @@ export class ChatPanel {
 
   warning(t, text) {
     return div().flex_none().px(16).py(4).text_size(SMALL).text_color(t.blocked).child(text);
+  }
+
+  hint(t, text) {
+    return div().flex_none().px(16).py(4).text_size(SMALL).text_color(t.muted).child(text);
   }
 
   /** The title with the chat's menu, or the field to rename it. */
@@ -890,10 +939,13 @@ export class ChatPanel {
       );
   }
 
-  /** The question, else what is under way, else what came of the last action. */
+  /** The question, after the refusal it answers, if any; else what is under way, else what came of the last action. */
   bar(t) {
     const { question, busy, outcome } = this;
-    if (question !== null) return [this.questionBar(t, question)];
+    if (question !== null) {
+      const why = outcome === null ? [] : [formBar(t, outcome, [])];
+      return [...why, this.questionBar(t, question)];
+    }
     if (busy !== null && busy.project === this.slug) {
       return [formBar(t, { text: DOING[busy.action], error: false }, [])];
     }
@@ -903,7 +955,7 @@ export class ChatPanel {
 
   questionBar(t, /** @type {ChatQuestion} */ question) {
     const { go } = question;
-    return formBar(t, { text: question.text, error: true }, [
+    const answers = [
       formButton(t, "chat-keep", question.keep, (cx) => {
         this.question = null;
         cx.notify();
@@ -911,11 +963,23 @@ export class ChatPanel {
       ...(go === undefined
         ? []
         : [formButton(t, "chat-go", go.label, (cx) => this.go(go.chat, cx))]),
-      formButton(t, "chat-confirm", question.act, (cx) => this.run(question.requests, cx), {
-        danger: true,
-        disabled: this.busy !== null,
-      }),
-    ]);
+      ...[question, ...(question.others ?? [])].map(({ act, requests }, i) =>
+        formButton(
+          t,
+          i === 0 ? "chat-confirm" : `chat-confirm-${i + 1}`,
+          act,
+          (cx) => this.run(requests, cx),
+          { danger: true, disabled: this.busy !== null },
+        ),
+      ),
+    ];
+    const text = { text: question.text, error: true };
+    if (question.others === undefined) return formBar(t, text, answers);
+    // Each names a chat: too long to stand beside the text.
+    return v_flex()
+      .flex_none()
+      .child(formBar(t, text, []))
+      .child(h_flex().flex_wrap().px(16).pb(8).gap(8).children(answers));
   }
 
   /** The message field with Send; Reopen in an ended chat; nothing for an invalid file. */
@@ -924,7 +988,9 @@ export class ChatPanel {
     const row = h_flex().flex_none().px(16).pb(12).pt(4).gap(8).items_end();
     if (actions.includes("reopen")) {
       const reopen = (cx) => this.start(reopenRequest(chat), cx);
+      const kept = this.text().trim() === "" ? [] : [this.hint(t, CHAT_KEPT)];
       return [
+        ...kept,
         row.child(
           formButton(t, "chat-reopen", CHAT_ACTION_LABELS.reopen, reopen, {
             primary: true,
@@ -933,7 +999,12 @@ export class ChatPanel {
         ),
       ];
     }
-    if (!actions.includes("send")) return [];
+    return actions.includes("send") ? this.composer(t) : [];
+  }
+
+  /** The message field with Send. */
+  composer(t) {
+    const row = h_flex().flex_none().px(16).pb(12).pt(4).gap(8).items_end();
     const problem = messageProblem(this.text());
     return [
       ...(problem === null ? [] : [this.warning(t, problem)]),

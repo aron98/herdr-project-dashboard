@@ -122,6 +122,12 @@ async function change(view: View) {
   await cx.settle();
 }
 
+/** The same while a request is under way, which `settle` would wait for. */
+async function changeMeanwhile(view: View) {
+  await view.chat.list.reload();
+  await view.chat.sync(cx);
+}
+
 const text = (view: View) => textOf(draw(view));
 const drawn = (view: View, id: string) => having(draw(view), "id", id).length > 0;
 const press = (view: View, key: string, modifiers = {}) => {
@@ -487,6 +493,85 @@ describe("the person's actions", () => {
     click(draw(view), "chat-new", cx);
     await cx.settle();
     expect(text(view)).toContain("Couldn't open a chat: dash has 2 of 2 agents.");
+  });
+
+  test("the first message opens the chat with it; a refusal stands by it and keeps it", async () => {
+    engine.chats = [];
+    const view = await open();
+    expect(() => click(draw(view), "chat-send", cx)).toThrow("nothing to click");
+    typeInto(INPUT, "What is going on?", cx);
+    const chats = [
+      { id: B, title: "Plans", project: "other" },
+      { id: A, title: "Ideas", project: "third" },
+    ];
+    engine.onWrite = (sent) => {
+      if (sent.path.endsWith("/end")) return {};
+      if (engine.sent.length === 1) {
+        throw refusal("at_capacity", "full", { node: "gpu-box", chats });
+      }
+      engine.chats = [chat(C, { open: true })];
+      engine.messages[C] = [message(1, "person", "What is going on?", { queued: true })];
+      return { chat: engine.chats[0] };
+    };
+    click(draw(view), "chat-send", cx);
+    await cx.settle();
+    expect(text(view)).toContain(
+      "Couldn't open a chat: gpu-box has as many open chats as it may: “Plans” in other, “Ideas” in third.",
+    );
+    expect(text(view)).toContain("End “Plans” (other)");
+    expect(textIn(INPUT)).toBe("What is going on?");
+    // Keeping them leaves the reason and the message.
+    press(view, "escape");
+    expect(drawn(view, "chat-confirm")).toBe(false);
+    expect(text(view)).toContain("as many open chats");
+
+    engine.sent = [];
+    click(draw(view), "chat-send", cx);
+    await cx.settle();
+    click(draw(view), "chat-confirm-2", cx);
+    await cx.settle();
+    const first = { method: "POST", path: LIST, body: { message: "What is going on?" } };
+    expect(engine.sent).toEqual([
+      first,
+      { method: "POST", path: `/v1/chats/${A}/end`, body: undefined },
+      first,
+    ]);
+    expect(view.chat.place().chat).toBe(C);
+    expect(textIn(INPUT)).toBe("");
+  });
+
+  test("a chat that starts is shown at once, with what its start waits for", async () => {
+    engine.chats = [chat(B)];
+    const view = await open();
+    let go = () => {};
+    const waits = new Promise<void>((resolve) => (go = resolve));
+    engine.onWrite = async () => {
+      await waits;
+      return { chat: engine.chats[0] };
+    };
+    click(draw(view), "chat-new", cx);
+    const starts = { open: true, agent: "working" } as const;
+    engine.chats = [chat(C, { ...starts, step: "clone" }), chat(B)];
+    await changeMeanwhile(view);
+    expect(view.chat.place().chat).toBe(C);
+    expect(text(view)).toContain("Cloning the project on self…");
+    typeInto(INPUT, "And then?", cx);
+    engine.chats = [chat(C, { ...starts, step: "agent" }), chat(B)];
+    await changeMeanwhile(view);
+    expect(text(view)).toContain("Starting the agent on self…");
+    engine.chats = [chat(C, { ...starts, agent: "blocked", step: "agent" }), chat(B)];
+    await changeMeanwhile(view);
+    expect(text(view)).toContain("The agent asks something in its terminal.");
+    // The start fails: why, and what was typed is still there.
+    const run = { ...chat(C).runs[0], state: "failed", error: "no such repository" };
+    engine.chats = [chat(C, { runs: [run as ChatView["runs"][number]] }), chat(B)];
+    go();
+    await cx.settle();
+    expect(text(view)).toContain("The agent failed: no such repository.");
+    expect(text(view)).toContain("What you typed isn't lost");
+    engine.chats = [chat(C, { open: true }), chat(B)];
+    await change(view);
+    expect(textIn(INPUT)).toBe("And then?");
   });
 
   test("with an open chat, New chat and Reopen offer to go to it or end it first", async () => {

@@ -13,6 +13,7 @@ import { resetText } from "@herdr-board/core/account-views";
 import {
   alreadyEnded,
   CHAT_ACTION_LABELS,
+  CHAT_KEPT,
   CHAT_TITLE_MAX,
   CHAT_WAITS,
   type ChatAction,
@@ -35,19 +36,23 @@ import {
   chatsPath,
   deleteQuestion,
   endQuestion,
+  fullQuestion,
   goesTo,
   lastSeq,
   leftToSend,
   mergeTalk,
   messageProblem,
+  newChatKey,
   newChatRequest,
   newTalk,
   questionStands,
   renameRequest,
   reopenRequest,
+  samePlace,
   sendRequest,
   shownChat,
   showsOutcome,
+  startedChat,
   startQuestion,
   talkPath,
   titleProblem,
@@ -88,7 +93,8 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
   // One the address names stays the place when it is gone, so Delete's answer leads away from it.
   const place: ChatPlace = { project, chat: chat?.id ?? id };
 
-  /** What is typed for each chat, so going to another one and back loses nothing. */
+  const newKey = newChatKey(project);
+  /** What is typed for each chat, and for a project's next one (`newChatKey`), so going to another one and back loses nothing. */
   const [typed, setTyped] = useState<Readonly<Record<string, string>>>({});
   /** The text of each chat's Send that has no answer yet. */
   const [inFlight, setInFlight] = useState<Readonly<Record<string, string>>>({});
@@ -116,6 +122,9 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
     if (renaming !== null && renaming.id !== place.chat) setRenaming(null);
   }, [renaming, place.chat]);
 
+  /** A New chat under way: where it was asked for, and the chats there were. */
+  const opening = useRef<{ from: ChatPlace; before: ReadonlySet<string> } | null>(null);
+
   /**
    * Sends requests as they are, in order, until one is refused. `worked`
    * runs at once when the last one did, and `refused` when one didn't, before
@@ -133,24 +142,37 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
     sending.current.add(key);
     setBusy(new Set(sending.current));
     setOutcome(null);
+    // What a refusal offered goes with the refusal.
+    setQuestion((now) => (now?.about === null ? null : now));
     const from = place;
+    const message = last.action === "new" ? last.body?.message : undefined;
+    const first = typeof message === "string" ? message : "";
+    if (first !== "") setInFlight((all) => ({ ...all, [newKey]: first }));
     try {
       let answer: unknown;
       let before: ChatRequest | undefined;
       for (const request of requests) {
         try {
+          if (request.action === "new") {
+            const known = latest.current?.chats ?? chats;
+            opening.current = { from, before: new Set(known.map((c) => c.id)) };
+          }
           answer = await send(request.method, request.path, request.body);
           before = request;
         } catch (error) {
           if (error instanceof ApiFailure && error.signedOut) onSessionEnded();
           if (request !== last && alreadyEnded(request, error)) continue;
           setOutcome(chatFailed(request, error, new Date(), before));
+          if (latest.current !== null && samePlace(from, latest.current.place)) {
+            setQuestion(fullQuestion(request, error, from));
+          }
           refused?.();
           await list.reload();
           return;
         }
       }
       setOutcome(chatDone(last));
+      if (first !== "") setText(newKey, (now) => leftToSend(now, first));
       worked?.();
       // The list has a new chat by the time its own address opens.
       if (last.action !== "send") await list.reload();
@@ -158,11 +180,22 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
       const next = goesTo(last, answer, from, latest.current.place);
       if (next !== undefined) navigate(chatPagePath(project, next));
     } finally {
+      if (last.action === "new") {
+        opening.current = null;
+        setInFlight(({ [newKey]: _, ...rest }) => rest);
+      }
       sending.current.delete(key);
       setBusy(new Set(sending.current));
       if (latest.current !== null) await talk.reload();
     }
   };
+  // The chat that New chat starts is shown as soon as it is there, with what its start waits for.
+  useEffect(() => {
+    const { current } = opening;
+    if (current === null || !samePlace(current.from, place)) return;
+    const started = startedChat(chats, current.before);
+    if (started !== null) navigate(chatPagePath(project, started));
+  });
   const isBusy = (action: ChatAction, of: string | null = place.chat) =>
     busy.has(busyKey(action, of));
 
@@ -172,13 +205,13 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
     if (first === null) void perform([request]);
     else setQuestion(first);
   };
-  const answer = (given: ChatQuestion) => {
+  const answer = (given: ChatQuestion, requests: readonly ChatRequest[]) => {
     setQuestion(null);
     const now = latest.current;
-    if (now !== null && questionStands(given, now.chats, now.place)) void perform(given.requests);
+    if (now !== null && questionStands(given, now.chats, now.place)) void perform(requests);
   };
 
-  const text = chat === undefined ? "" : (typed[chat.id] ?? "");
+  const text = typed[chat?.id ?? newKey] ?? "";
   const setText = (of: string, next: (now: string) => string) =>
     setTyped((all) => ({ ...all, [of]: next(all[of] ?? "") }));
   const sendText = () => {
@@ -197,9 +230,16 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
     );
   };
 
+  /** New chat, with the first message when one is typed for it: it stays typed until the chat is open. */
+  const startNew = () => {
+    const first = chat === undefined ? text : "";
+    if (messageProblem(first) !== null) return;
+    start(newChatRequest(project, first));
+  };
+
   // Text typed for a chat that is gone has nowhere to go, and text whose Send is out is on its way.
-  const unsent = chats.some(
-    (c) => leftToSend(typed[c.id] ?? "", inFlight[c.id] ?? "").trim() !== "",
+  const unsent = [newKey, ...chats.map((c) => c.id)].some(
+    (key) => leftToSend(typed[key] ?? "", inFlight[key] ?? "").trim() !== "",
   );
   const leaving = useLeaveGuard(unsent, (target) => {
     const route = parseRoute(target.pathname, target.search);
@@ -210,7 +250,7 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
 
   const offered = chat === undefined ? [] : chatActions(chat);
   const status = chat === undefined ? null : chatStatus(chat, now);
-  const opening = isBusy("new", null);
+  const starting = isBusy("new", null);
   const failure = list.error ?? (shown === undefined ? null : talk.error);
   return (
     <div class="chat-page" data-testid="chat">
@@ -220,10 +260,10 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
           <button
             type="button"
             // Until the chats are read, the page can't know that one is open and ask first.
-            disabled={opening || listed === null}
-            onClick={() => start(newChatRequest(project))}
+            disabled={starting || listed === null}
+            onClick={startNew}
           >
-            {opening ? "Opening…" : CHAT_ACTION_LABELS.new}
+            {starting ? "Opening…" : CHAT_ACTION_LABELS.new}
           </button>
         </div>
         {chats.length > 0 && (
@@ -300,35 +340,6 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
             )}
           </div>
         )}
-        {asked !== null && (
-          <div class="chat-question">
-            <Confirm
-              key={asked.text}
-              label={asked.act}
-              question={asked}
-              keep={() => setQuestion(null)}
-              act={() => answer(asked)}
-              other={
-                asked.go && {
-                  label: asked.go.label,
-                  choose: () => {
-                    setQuestion(null);
-                    navigate(chatPagePath(project, asked.go?.chat));
-                  },
-                }
-              }
-            />
-          </div>
-        )}
-        {outcome !== null && showsOutcome(outcome, place) && (
-          <p
-            role={outcome.error ? "alert" : "status"}
-            class={outcome.error ? "problem" : "note"}
-            data-testid="chat-outcome"
-          >
-            {outcome.text}
-          </p>
-        )}
         {chat !== undefined && (
           <Messages
             key={chat.id}
@@ -343,6 +354,39 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
             {status.agent !== null && <a href={agentPath(status.agent)}>Go to agent</a>}
           </p>
         )}
+        {outcome !== null && showsOutcome(outcome, place) && (
+          <p
+            role={outcome.error ? "alert" : "status"}
+            class={outcome.error ? "problem" : "note"}
+            data-testid="chat-outcome"
+          >
+            {outcome.text}
+          </p>
+        )}
+        {asked !== null && (
+          <div class="chat-question">
+            <Confirm
+              key={asked.text}
+              label={asked.act}
+              question={asked}
+              keep={() => setQuestion(null)}
+              act={() => answer(asked, asked.requests)}
+              more={asked.others?.map(({ act, requests }) => ({
+                label: act,
+                choose: () => answer(asked, requests),
+              }))}
+              other={
+                asked.go && {
+                  label: asked.go.label,
+                  choose: () => {
+                    setQuestion(null);
+                    navigate(chatPagePath(project, asked.go?.chat));
+                  },
+                }
+              }
+            />
+          </div>
+        )}
         {leaving.asking && <LeaveConfirm leaving={leaving} edits="sending your message" />}
         {chat !== undefined && offered.includes("send") && (
           <Composer
@@ -352,8 +396,19 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
             onSend={sendText}
           />
         )}
+        {listed !== null && chat === undefined && id === null && (
+          <Composer
+            text={text}
+            busy={starting}
+            onText={(next) => setText(newKey, () => next)}
+            onSend={() => {
+              if (text.trim() !== "") startNew();
+            }}
+          />
+        )}
         {chat !== undefined && offered.includes("reopen") && (
           <div class="chat-reopen">
+            {text.trim() !== "" && <p class="muted">{CHAT_KEPT}</p>}
             <button
               type="button"
               class="primary"

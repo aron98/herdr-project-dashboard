@@ -540,3 +540,104 @@ test("waits, refusals and an unreadable chat say so", async ({ page, request }) 
   for (const name of ["Delete…", "Rename", "Send"]) await expect(button(page, name)).toBeHidden();
   await expectNoSidewaysScroll(page);
 });
+
+test("a refused first message stays typed, and ending a named chat lets it through", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const other = await createProject(request);
+  const busy = await openChat(request, other, "Other talk");
+  const idle = await endedChat(request, other, "Third talk");
+  const chats = [
+    { id: busy, title: "Other talk", project: other },
+    { id: idle, title: "Third talk", project: other },
+  ];
+  await page.route(`**/v1/projects/${slug}/chats`, async (route) => {
+    const refuse = route.request().method() === "POST" && (await isOpen(request, other, busy));
+    if (!refuse) return route.continue();
+    const error = { code: "at_capacity", message: "full", details: { node: "gpu-box", chats } };
+    await route.fulfill({ status: 409, json: { error } });
+  });
+  await signIn(page);
+  await quietInbox(page);
+  await open(page, chatPath(slug));
+  await expect(button(page, "Send")).toBeDisabled();
+  await input(page).fill("What is going on?");
+  await button(page, "Send").click();
+  const outcome = page.getByTestId("chat-outcome");
+  await expect(outcome).toContainText("gpu-box has as many open chats as it may: “Other talk” in");
+  await expect(input(page)).toHaveValue("What is going on?");
+  await expect(page.getByRole("alertdialog")).toContainText("End one of them and start yours?");
+  await expect(button(page, `End “Third talk” (${other})`)).toBeVisible();
+  await expectNoSidewaysScroll(page);
+  // The refusal stands right above the input.
+  const [above, field] = [await outcome.boundingBox(), await input(page).boundingBox()];
+  expect(above && field && above.y < field.y).toBe(true);
+
+  // Keeping them leaves both.
+  await button(page, "Not now").click();
+  await expect(outcome).toBeVisible();
+  await button(page, "Send").click();
+  await button(page, `End “Other talk” (${other})`).click();
+  await expect(title(page)).toHaveText("What is going on?");
+  await expect(log(page)).toContainText("What is going on?");
+  await expect(input(page)).toHaveValue("");
+  expect(await isOpen(request, other, busy)).toBe(false);
+});
+
+test("a chat that starts shows at once, with each step it waits for", async ({ page, request }) => {
+  const slug = await createProject(request);
+  const old = await endedChat(request, slug, "Old talk");
+  let opened = () => {};
+  const held = new Promise<void>((resolve) => {
+    opened = resolve;
+  });
+  const step = { now: "clone" as string | undefined, failed: false };
+  // The engine has the chat already while its answer is held back.
+  await page.route(`**/v1/projects/${slug}/chats`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await page.route(/\/v1\/chats\/c_[0-9a-f]+(\?.*)?$/, async (route) => {
+    const response = await route.fetch();
+    const json = (await response.json()) as { chat: Record<string, unknown> & { runs: object[] } };
+    if (json.chat.id !== old && json.chat.open) {
+      if (step.now !== undefined) json.chat.step = step.now;
+      if (step.failed) {
+        json.chat.open = false;
+        json.chat.runs = [{ ...json.chat.runs[0], state: "failed", error: "no such repository" }];
+      }
+    }
+    await route.fulfill({ response, json });
+  });
+  await signIn(page);
+  await quietInbox(page);
+  await open(page, chatPath(slug, old));
+  await button(page, "New chat").click();
+  await expect(title(page)).toHaveText("New chat");
+  await expect(status(page)).toHaveText("Cloning the project on self…");
+  await input(page).fill("And then?");
+
+  const { chats } = await read<{ chats: { id: string; open: boolean }[] }>(
+    request,
+    `/v1/projects/${slug}/chats`,
+  );
+  const id = chats.find((c) => c.open)?.id as string;
+  step.now = "agent";
+  await agent(request, id, "work");
+  await expect(status(page)).toHaveText("Starting the agent on self…");
+  await agent(request, id, "ask");
+  await expect(status(page)).toContainText("The agent asks something in its terminal.");
+  // The start fails: why, and what was typed isn't lost.
+  step.failed = true;
+  opened();
+  await expect(status(page)).toHaveText("The agent failed: no such repository.");
+  await expect(page.getByTestId("chat")).toContainText("What you typed isn't lost");
+  step.failed = false;
+  step.now = undefined;
+  await agent(request, id, "work");
+  await expect(input(page)).toHaveValue("And then?");
+});
