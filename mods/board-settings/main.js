@@ -3,17 +3,14 @@
  * the palette ("Board: settings") as a tab, and from the board's toolbar
  * with `props: {project}`.
  *
- * - Pages in a side list: **Engine** (status and problems, the restart
- *   notice, the global settings other than nodes and profiles), **Nodes**
- *   (each node's state, **Check now**, **Add node**, per node its settings
- *   and **Remove**), **Agent profiles** (add, edit, remove), **Accounts**
- *   (§7.11: the pool in order, each account's usage-limit mark with
- *   **Clear**, the accounts, `[pool]` and `[tiers.*]`), **Permissions**
- *   (the permission sets: add, edit, remove), one page per
- *   project (its settings, its issue sync (`sync-panel.js`, §14), clones
- *   and profiles, with **Override for this
- *   project** and **Remove override**) and **New project**
- *   (`new-project-panel.js`).
+ * - Pages in a side list, under a search over all settings: **Engine**
+ *   (status and problems, the restart notice), then one per section of
+ *   `lib/settings-layout.js` in its order (Agents, Accounts, Nodes, Review,
+ *   … and **Advanced** last), one page per project (its sections, its issue
+ *   sync (`sync-panel.js`, §14), its **Advanced** part closed) and **New
+ *   project** (`new-project-panel.js`).
+ * - Each section says what it is for and what follows from its settings;
+ *   each setting has a name, its key and an explanation.
  * - The fields come from the engine's schema (`GET /v1/settings/schema`).
  *   Each shows its value and where it comes from (built-in, global or
  *   project); an empty field takes the setting out of the file. Settings
