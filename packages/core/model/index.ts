@@ -13,6 +13,7 @@ export * from "./latest-run.ts";
 export * from "./permission-paths.ts";
 export * from "./permissions.ts";
 export * from "./pr.ts";
+export * from "./reachable-run.ts";
 export * from "./review.ts";
 export * from "./run.ts";
 export * from "./schedule.ts";

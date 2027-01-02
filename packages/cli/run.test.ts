@@ -67,6 +67,20 @@ test("a ticket's key stands for its review run while that can be restarted (§7.
   expect(t.calls.at(-1)).toBe("POST /v1/runs/r_rev/restart");
 });
 
+test("cancel by a ticket's key passes over a review run that is cancelled already (§7.8)", async () => {
+  for (const [state, run] of [
+    ["stopped", "r_rev"],
+    ["cancelled", "r_new"],
+  ]) {
+    const runs = RUNS.map((r) => (r.kind === "review" ? { ...r, state, restartable: true } : r));
+    const t = cli((method, path) =>
+      method === "GET" ? Response.json({ runs }) : engine(method, path),
+    );
+    expect(await main(["run", "cancel", "DASH-4"], t.options)).toBe(0);
+    expect(t.calls.at(-1)).toBe(`POST /v1/runs/${run}/cancel`);
+  }
+});
+
 test("restart prints the permission sets it approved again (§7.12)", async () => {
   const t = cli((method, path) =>
     method === "GET"

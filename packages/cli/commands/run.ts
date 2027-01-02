@@ -4,7 +4,7 @@
  * hand. A ticket's key stands for its latest implementation run, or for a
  * review run of it that can be restarted (`runOfKey`).
  */
-import { type RunKind, TICKET_KEY_PATTERN } from "@herdr-board/core";
+import { type Run, type RunKind, TICKET_KEY_PATTERN } from "@herdr-board/core";
 import {
   RUN_ACTIONS,
   type RunAction,
@@ -36,6 +36,7 @@ interface RunLike {
   id: string;
   kind: RunKind;
   ticket: string | null;
+  state: Run["state"];
   started_at: string;
   restartable?: true;
 }

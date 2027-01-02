@@ -12,6 +12,7 @@ import type { ListedRun, Run, RunKind } from "../model/run.ts";
 import type { StateCategory } from "../model/workflow.ts";
 import { setList } from "../permissions/views.ts";
 
+export { agentReachable, offersAgent } from "../model/reachable-run.ts";
 export * from "../permissions/views.ts";
 
 export const RUN_ACTIONS = ["restart", "take-over", "cancel"] as const;
@@ -122,13 +123,15 @@ export function inboxRunActions(item: {
 /**
  * The run a ticket's key stands for in `board run <KEY>` (§13.4): its latest
  * implementation run, or for restart and cancel its review run while that
- * can be restarted (`restartable`, §7.8), as the ticket then waits for it.
+ * can be restarted (`restartable`, §7.8), as the ticket then waits for it. A
+ * review run that is `cancelled` already can only be restarted.
  */
 export function runOfKey<
-  R extends Pick<Run, "id" | "kind" | "started_at"> & Pick<ListedRun, "restartable">,
+  R extends Pick<Run, "id" | "kind" | "state" | "started_at"> & Pick<ListedRun, "restartable">,
 >(runs: readonly R[], action: RunAction): R | undefined {
   const review = runs.find((r) => r.kind === "review" && r.restartable);
-  return action !== "take-over" && review ? review : latestImplementationRun(runs);
+  const acts = action === "restart" || (action === "cancel" && review?.state !== "cancelled");
+  return review && acts ? review : latestImplementationRun(runs);
 }
 
 /** The ticket's latest implementation run, the one the Runs tab and `board run <KEY>` act on. */

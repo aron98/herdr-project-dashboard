@@ -502,3 +502,59 @@ test("a planning run goes on after an answer, and is restarted with its request"
   );
   expect(await boardAs(second.agent, "draft", "submit", "--file", file)).toBe(0);
 });
+
+test("a planning run cancelled after it submitted its draft isn't restarted", async () => {
+  const w = await world();
+  expect((await boardOf(w, "plan", "dash", "Build the pulse drawer")).code).toBe(0);
+  const { run, agent } = await working(w, "plan");
+  const file = join(w.home, "draft.json");
+  const tickets = [{ ref: "a", type: "task", title: "A", body: "" }];
+  await writeFile(file, JSON.stringify({ tickets }));
+  expect(await boardAs(agent, "draft", "submit", "--file", file)).toBe(0);
+  agent.status("blocked");
+  await waitFor(() => stateOf(w, run) === "blocked", "blocked");
+  expect((await boardOf(w, "run", "cancel", run.id)).code).toBe(0);
+  expect(w.engine.store.run(run.id)).toMatchObject({
+    state: "cancelled",
+    submitted_at: expect.any(String),
+  });
+
+  const refused = await api(w, "POST", `/v1/runs/${run.id}/restart`);
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({
+    error: { code: "not_restartable", message: expect.stringContaining("has submitted") },
+  });
+  expect(w.engine.store.runs().filter((r) => r.kind === "plan")).toHaveLength(1);
+});
+
+test("a run whose terminal ended after the stop grace no longer offers its agent", async () => {
+  const restedOf = (w: World, run: Run) => w.engine.store.run(run.id)?.rested;
+  // The person closes the terminal.
+  const w = await world({ implementer: "waits" });
+  const { run, agent } = await working(w, "implement");
+  await rests(w, run, agent);
+  expect(restedOf(w, run)).toBe(true);
+  agent.exit(0);
+  await waitFor(() => restedOf(w, run) === undefined, "the run not to rest any more");
+  expect(stateOf(w, run)).toBe("stopped");
+  expect((await stoppedItem(w))?.rested).toBeUndefined();
+
+  // A restart ends it, when a later run has started.
+  const r = await world({ implementer: "waits" });
+  const first = await working(r, "implement");
+  await rests(r, first.run, first.agent);
+  expect((await boardOf(r, "run", "restart", "DASH-1")).code).toBe(0);
+  await working(r, "implement", first.run.id);
+  await settled(r);
+  expect(first.agent.live).toBe(false);
+  expect(restedOf(r, first.run)).toBeUndefined();
+
+  // It ends while the engine is stopped.
+  const s = await world({ implementer: "waits" });
+  const unseen = await working(s, "implement");
+  await rests(s, unseen.run, unseen.agent);
+  await s.stop();
+  unseen.agent.exit(0);
+  await s.start();
+  await waitFor(() => restedOf(s, unseen.run) === undefined, "reconciliation to see it");
+});

@@ -26,6 +26,7 @@ import {
   type InboxNotice,
   type InboxTicketSync,
   isRunInProgress,
+  isRunResting,
   loadWorkflow,
   type Project,
   type ProjectConfig,
@@ -2599,7 +2600,7 @@ export class BridgeCodeRefusedError extends Error {
  * may go on with the same token (§7.8). The token opens nothing until then.
  */
 function keepsToken(run: Run): boolean {
-  return isRunInProgress(run) || (run.state === "stopped" && run.rested === true);
+  return isRunInProgress(run) || isRunResting(run);
 }
 
 /** Whether a run in this state has an inbox item (§11). */

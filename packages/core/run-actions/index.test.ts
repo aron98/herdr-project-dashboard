@@ -314,7 +314,12 @@ describe("a review run that can be restarted (§7.8)", () => {
     started_at: "2026-12-01T13:00:00Z",
     restartable: true,
   } as const;
-  const impl = { id: "r_1", kind: "implement", started_at: "2026-12-01T12:00:00Z" } as const;
+  const impl = {
+    id: "r_1",
+    kind: "implement",
+    state: "submitted",
+    started_at: "2026-12-01T12:00:00Z",
+  } as const;
 
   test("the Runs tab offers Restart, and Cancel run unless it is cancelled already", () => {
     for (const active of [true, false, null]) {
@@ -328,6 +333,10 @@ describe("a review run that can be restarted (§7.8)", () => {
     expect(runOfKey([impl, review], "restart")?.id).toBe("r_2");
     expect(runOfKey([impl, review], "cancel")?.id).toBe("r_2");
     expect(runOfKey([impl, review], "take-over")?.id).toBe("r_1");
+    // Cancelled already, it can only be restarted.
+    const cancelled = { ...review, state: "cancelled" } as const;
+    expect(runOfKey([impl, cancelled], "restart")?.id).toBe("r_2");
+    expect(runOfKey([impl, cancelled], "cancel")?.id).toBe("r_1");
     const { restartable: _, ...over } = review;
     expect(runOfKey([impl, over], "restart")?.id).toBe("r_1");
   });

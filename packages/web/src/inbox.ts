@@ -6,6 +6,7 @@
  */
 import type { ElevationView, InboxItem, InboxKind } from "@herdr-board/core";
 import { exhaustedReason } from "@herdr-board/core/account-views";
+import { offersAgent } from "@herdr-board/core/run-actions";
 import {
   ACCOUNTS_SECTION_PATH,
   agentPath,
@@ -216,8 +217,7 @@ export function openPath(item: InboxItem): string {
  * may have asked something (`rested`, §7.8).
  */
 export function agentLink(item: InboxItem): string | null {
-  const asks = item.kind === "agent_blocked" || (item.kind === "agent_stopped" && item.rested);
-  return asks && item.run != null ? agentPath(item.run) : null;
+  return offersAgent(item) ? agentPath(item.run as string) : null;
 }
 
 export function dismissPath(id: string): string {

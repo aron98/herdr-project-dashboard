@@ -368,7 +368,7 @@ scratch project has a clone on both workers (`[nodes.self]` and
       Refined while another implementation run of the project is working,
       and starts once that run has ended (spec §7.4). `[M5-b]`
 - [ ] While the worker's agent runs, double-clicking its `●` card ("Go to
-      agent") opens a pane with `board attach SCR-n` and suggests
+      agent") opens a pane with `board attach SCR-n --run <id>` and suggests
       `board nodes connect`; typing into the pane reaches the agent,
       `ctrl+\` detaches. `[M5-c]`
 - [ ] `board attach SCR-n` in a plain terminal on the laptop shows the
@@ -394,7 +394,8 @@ scratch project has a clone on both workers (`[nodes.self]` and
       the stop grace: its `agent_stopped` item says it may have asked
       something and has **Go to agent**. Answer it there: the run is
       `working` again, the item goes, and its `board submit` is accepted.
-      `[M5-d]`
+      Do it once from `laptop` without `board nodes connect`, where Go to
+      agent attaches through the engine. `[M5-d]`
 
 ## M6: Review loop
 

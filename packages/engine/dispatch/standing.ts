@@ -6,6 +6,7 @@
  */
 import {
   awaitsAcceptance,
+  isRunResting,
   latestRun,
   type Project,
   type Run,
@@ -68,8 +69,8 @@ export function latestBeside(store: Store, run: Run): Run | undefined {
   );
 }
 
-/** States from which a review or planning run is restarted: it ended without submitting. */
-const ENDED_UNSUBMITTED: readonly Run["state"][] = ["stopped", "failed", "cancelled"];
+/** States from which a review or planning run that hasn't submitted is restarted. */
+const ENDED: readonly Run["state"][] = ["stopped", "failed", "cancelled"];
 
 /** Why a run can't be restarted, with the code of its refusal (§13.3). */
 export interface Standing {
@@ -91,12 +92,12 @@ export function restartRefusal(store: Store, run: Run): Standing | undefined {
   if (run.kind !== "review" && run.kind !== "plan") {
     return refuse(`run ${run.id} isn't a review or planning run`);
   }
-  if (!ENDED_UNSUBMITTED.includes(run.state)) {
-    return refuse(
-      run.state === "submitted"
-        ? `run ${run.id} has submitted`
-        : `run ${run.id} is still under way; cancel it first`,
-    );
+  // A run cancelled after it submitted keeps `submitted_at`.
+  if (run.state === "submitted" || run.submitted_at !== undefined) {
+    return refuse(`run ${run.id} has submitted`);
+  }
+  if (!ENDED.includes(run.state)) {
+    return refuse(`run ${run.id} is still under way; cancel it first`);
   }
   const latest = latestBeside(store, run);
   if (latest !== undefined && latest.id !== run.id) {
@@ -131,7 +132,7 @@ export function restartable(store: Store, run: Run): boolean {
  * moved since. Whether its terminal still runs is for the caller to check.
  */
 export function canGoOn(store: Store, run: Run): boolean {
-  if (run.state !== "stopped" || run.rested !== true || run.ended_at === null) return false;
+  if (!isRunResting(run) || run.ended_at === null) return false;
   const project = store.project(run.project);
   if (!project || latestBeside(store, run)?.id !== run.id) return false;
   if (run.ticket === null) return run.kind === "plan";

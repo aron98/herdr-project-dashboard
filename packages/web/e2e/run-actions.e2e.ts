@@ -32,7 +32,7 @@ const BODY = "## Acceptance criteria\n\n- [ ] It works\n";
 async function ticketWithRun(
   request: APIRequestContext,
   state: "starting" | "stopped" | "failed" | "blocked" | "working",
-  over: { kind?: "implement" | "review"; status?: string; terminal?: null } = {},
+  over: { kind?: "implement" | "review"; status?: string; terminal?: null; rested?: true } = {},
 ): Promise<{ slug: string; key: string; run: string }> {
   const project = await createProject(request);
   const key = await createTicket(request, project, { title: "Make it go", body: BODY });
@@ -278,6 +278,27 @@ test.describe("the Runs tab", () => {
     await expect(runs.nth(1).locator(".run-actions")).toHaveCount(0);
     expect(latest.id).not.toBe("");
     await expectNoSidewaysScroll(page);
+  });
+
+  test("a run whose agent rests has Go to agent, in the inbox and here; one that just stopped doesn't", async ({
+    page,
+    request,
+  }) => {
+    await signIn(page);
+    for (const rested of [true, undefined] as const) {
+      const { slug, key, run } = await ticketWithRun(request, "stopped", rested ? { rested } : {});
+      await openInbox(page, slug);
+      const item = inboxItem(page, key);
+      await expect(item).toBeVisible();
+      await openQuiet(page, `/tickets/${key}?tab=runs`);
+      const row = page.getByTestId("runs").locator("li").first();
+      await expect(row).toBeVisible();
+      const link = row.getByRole("link", { name: "Go to agent" });
+      await expect(link).toHaveCount(rested ? 1 : 0);
+      if (rested) await expect(link).toHaveAttribute("href", new RegExp(run));
+      await openInbox(page, slug);
+      await expect(item.getByRole("link", { name: "Go to agent" })).toHaveCount(rested ? 1 : 0);
+    }
   });
 
   test("a review run that ended without a review offers Restart, also once cancelled", async ({

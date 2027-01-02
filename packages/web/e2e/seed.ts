@@ -8,7 +8,7 @@
  *   of its acceptance criteria and has a finding per severity it names.
  * - `POST /draft` `{ project, id, tickets }`: stores a planning run's
  *   draft (§9.1).
- * - `POST /run` `{ project, key, state, kind?, status?, terminal?, permissions? }`: moves
+ * - `POST /run` `{ project, key, state, kind?, status?, terminal?, rested?, permissions? }`: moves
  *   the ticket to `status` (`in_progress` by default) and stores a run of
  *   it of that `kind` (`implement` by default) in that state (`starting`,
  *   `stopped`, `failed`, `blocked`, `working`), on `self`, with a terminal
@@ -229,6 +229,8 @@ interface RunSeed {
   status?: string;
   /** `null`: the run has no terminal (still starting, or its start failed). */
   terminal?: null;
+  /** Only the stop grace ended it: its agent rests in its terminal (§7.8). */
+  rested?: true;
   /** The permission sets it was granted (§7.12). */
   permissions?: Run["permissions"];
 }
@@ -257,6 +259,7 @@ async function seedRun(store: Store, seed: RunSeed): Promise<Run> {
     branch: `board/${seed.key}`,
     state: seed.state,
     ...(seed.state === "failed" && { error: "the agent exited" }),
+    ...(seed.rested && { rested: seed.rested }),
     ...(seed.permissions && { permissions: seed.permissions }),
     started_at: now,
     ended_at: over ? now : null,

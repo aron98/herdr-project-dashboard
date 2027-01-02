@@ -19,6 +19,7 @@
 import {
   isResting,
   isRunInProgress,
+  isRunResting,
   type Run,
   type RunObservation,
   stopGraceMs,
@@ -342,7 +343,7 @@ export class RunTracker {
     const runs = store.runs().filter((r) => r.terminal === address);
     const run =
       runs.find((r) => isRunInProgress(r)) ??
-      runs.find((r) => this.goingOn.has(r.id) || canGoOn(store, r));
+      runs.find((r) => this.goingOn.has(r.id) || isRunResting(r));
     if (run) this.runsByAddress.set(address, run.id);
     return run?.id;
   }
@@ -361,7 +362,10 @@ export class RunTracker {
       if (look !== undefined) look.push({ observation, address, seen });
       else if (run && worksAgain(observation) && canGoOn(store, run)) {
         this.goOn(run, { observation, address, seen });
-      } else this.forget(id);
+      } else {
+        this.forget(id);
+        if (run) await this.noLongerRests(run, observation, address);
+      }
       return;
     }
     const terminal = address ?? run.terminal;
@@ -427,12 +431,35 @@ export class RunTracker {
       .then((works) =>
         this.enqueue(async () => {
           this.goingOn.delete(run.id);
-          if (!works) return this.forget(run.id);
+          if (!works) {
+            this.forget(run.id);
+            for (const s of seen) await this.noLongerRests(run, s.observation, s.address);
+            return;
+          }
           for (const s of seen) await this.apply(run.id, s.observation, s.address, s.seen);
         }),
       )
       .finally(() => this.looks.delete(look));
     this.looks.add(look);
+  }
+
+  /**
+   * The terminal a stopped run's agent rested in ended (§7.8): the agent
+   * can't be answered there any more, so the run isn't `rested`, and no view
+   * offers Go to agent for it (§7.10).
+   */
+  private async noLongerRests(
+    run: Run,
+    observation: RunObservation,
+    address: TerminalAddress | undefined,
+  ): Promise<void> {
+    if (observation.type !== "finished" && observation.type !== "gone") return;
+    if (address !== undefined && address !== run.terminal) return;
+    await this.options.store.updateRun(run.id, (current) => {
+      if (!isRunResting(current)) return undefined;
+      const { rested: _, ...rest } = current;
+      return rest;
+    });
   }
 
   /** Makes a stopped run `working` again, if it goes on; resolves with whether it did. */
@@ -520,8 +547,8 @@ export class RunTracker {
     const { store, runtime } = this.options;
     const own = store.runs().filter((r) => r.project === project);
     const unfinished = await this.failRemovedNodes(own.filter(isRunInProgress));
-    // A stopped run's agent may have gone on unseen (§7.8).
-    const rested = own.filter((r) => canGoOn(store, r) && this.knowsNode(r.node));
+    // A stopped run's agent may have gone on, or its terminal ended, unseen (§7.8).
+    const rested = own.filter((r) => isRunResting(r) && this.knowsNode(r.node));
     if (unfinished.length + rested.length === 0) return;
     const byRun = new Map<string, TerminalInfo>();
     const listed = new Set<string>();
@@ -579,8 +606,12 @@ export class RunTracker {
       }
     }
     for (const run of rested) {
+      if (!listed.has(run.node)) continue;
       const info = byRun.get(run.id);
-      if (info?.state !== "live") continue;
+      if (info?.state !== "live") {
+        await this.noLongerRests(run, { type: "gone" }, undefined);
+        continue;
+      }
       this.runsByAddress.set(info.address, run.id);
       const state = info.status?.state ?? null;
       await this.apply(run.id, { type: "found", state }, info.address, "late");

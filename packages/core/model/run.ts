@@ -135,7 +135,8 @@ export const RunSchema = z
     /**
      * Set on a `stopped` run that only the stop grace ended (§7.8): its agent
      * rested without submitting, and may have asked something. While nothing
-     * came after it, the run goes on when its agent works again.
+     * came after it, the run goes on when its agent works again. Removed
+     * once the terminal ends, as nobody can answer there any more.
      */
     rested: z.literal(true).optional(),
     /** Why the run failed before or while starting (§7.5, §7.6), for the person. */

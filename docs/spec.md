@@ -3079,7 +3079,9 @@ Profiles can point to their own template (§12.3).
   them. Reconciliation finds such an agent too, `working` or `blocked`. A
   run the person restarted, cancelled or took over, one that was handed off
   (§7.11) or ended to ask for permission sets (§7.12), and one whose ticket
-  moved on, also if it came back, stay ended. Going on takes turns with the
+  moved on, also if it came back, stay ended. Once the terminal ends, seen
+  as it happens or at reconciliation, the run is no longer `rested`: nobody
+  can answer there, so Go to agent isn't offered. Going on takes turns with the
   person's actions on the ticket's runs (below), so an answer during a
   restart brings no second agent into the worktree.
 - A stopped or failed run leaves the ticket in `in_progress`. From the inbox,
@@ -3411,25 +3413,34 @@ flowchart LR
 - The web board shows it in a terminal view in the browser, so an agent can be
   answered from a phone.
 - `board attach <KEY>` does the same in any terminal (detach with `ctrl+\`).
+  It attaches to the ticket's latest run under way, else to the latest whose
+  agent rests (`rested`, §7.8), else to the latest with a terminal; `--run
+  <id>` names one.
 
 **Which path "Go to agent" takes:**
 
 | Client | Herdr app knows the worker's machine? | "Go to agent" does |
 |---|---|---|
 | Herdr app | Yes | `agent.focus` on the terminal: the native path |
-| Herdr app | No | Opens a pane running `board attach <KEY>`, and suggests `board nodes connect` |
+| Herdr app | No | Opens a pane running `board attach <KEY> --run <id>`, and suggests `board nodes connect` |
 | Web board | n/a | Opens the attach view |
 
 The board mods find the run's terminal among the app's terminals
 (`terminals()`) by its `board.run` label, else by the run's address: the
 app may name the control node's machines differently (`homelab/t7` for the
 engine's `t7`). If that terminal is among the app's agents (`agents()`),
-they use the native path (D66). "Go to agent" is offered on the inbox's
-`agent_blocked` items, on a double-click of a card with a run in progress,
-and on the ticket dialog's Runs tab, which also peeks at a terminal the app
-shows (`terminal.peek`). A planning or chat run has no ticket, so `board
-attach <KEY>` can't reach it: for one the app doesn't show, the mods say so
-and name `board nodes connect` and the web board instead (D151).
+they use the native path (D66). The engine can attach to a run that has a
+terminal and is under way, or that only the stop grace ended (`rested`,
+§7.8), and every client asks this one rule. "Go to agent" is offered on the
+inbox's `agent_blocked` items and the `agent_stopped` ones of a `rested` run
+(§3.1), on a double-click of a card with a run in progress (the web board:
+in the card's menu), and on the Runs tab of the ticket dialog and the web
+board's Ticket page, for each run the engine can attach to. The ticket
+dialog offers it too on any other run whose terminal the app shows, and
+peeks at such a terminal (`terminal.peek`). A planning or chat run has no
+ticket, so `board attach <KEY>` can't reach it: for one the app doesn't
+show, the mods say so and name `board nodes connect` and the web board
+instead (D151).
 
 **Security:**
 - Attaching is a **human-only** action: run tokens can never attach, because
@@ -6897,8 +6908,9 @@ duplicate as a comment instead. The CLI finds the engine through `BOARD_URL` and
 `board run restart | cancel | take-over <run id or KEY>` acts on a run
 (§7.8) as the inbox and the Runs tab do, for scripts and for when no view
 is at hand; a ticket's key stands for its latest implementation run, or for
-`restart` and `cancel` its review run while that can be restarted. A planning
-run is named by its id. A refusal is printed with its reason and code, and exits with 1.
+`restart` and `cancel` its review run while that can be restarted (`cancel`:
+unless it is `cancelled` already). A planning run is named by its id. A
+refusal is printed with its reason and code, and exits with 1.
 `board accounts` lists the account pool as `GET /v1/accounts` gives it
 (§7.11), and `board accounts clear <name>` clears an account's mark.
 `board permissions` lists the permission sets (§7.12); `board permissions

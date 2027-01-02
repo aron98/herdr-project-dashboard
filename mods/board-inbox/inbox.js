@@ -10,7 +10,7 @@ import { NOT_SHOWN_WITHOUT_TICKET, nativeAddress } from "./lib/board-agent.js";
 import { ticketTab } from "./lib/board-toasts.js";
 import { endQuestion } from "./lib/chat-views.js";
 import { DISMISSIBLE_INBOX_KINDS } from "./lib/contract.js";
-import { elevationActions, inboxRunActions } from "./lib/run-actions.js";
+import { elevationActions, inboxRunActions, offersAgent } from "./lib/run-actions.js";
 
 /** @typedef {import("./lib/contract.js").InboxItem} InboxItem */
 /** @typedef {import("./lib/contract.js").InboxKind} InboxKind */
@@ -113,8 +113,7 @@ export function isDismissible(kind) {
  * @param {{ kind: InboxKind; ticket?: string | null; run?: string | null | undefined; rested?: true | undefined }} item
  */
 export function canGoToAgent(item) {
-  const asks = item.kind === "agent_blocked" || (item.kind === "agent_stopped" && item.rested);
-  return Boolean(asks) && typeof item.run === "string";
+  return offersAgent(item);
 }
 
 /**
