@@ -148,11 +148,20 @@ export class Dispatcher {
 
   /**
    * Restarts a run (§7.8, `POST /v1/runs/:id/restart`): ends it if it is
-   * still under way and starts a new one for its ticket. Throws a
+   * still under way and starts a new one for its ticket, or with a planning
+   * run's request. Throws a
    * `RunActionError` when the run can't be restarted.
    */
   async restart(run: Run): Promise<StartRunResult> {
-    const result = await this.inTurn(() => restartRun(this.startOptions(), run));
+    const result = await this.inTurn(async () =>
+      restartRun(
+        {
+          ...this.startOptions(),
+          ...(run.kind === "plan" ? { reachability: await this.reachability() } : {}),
+        },
+        run,
+      ),
+    );
     if (result.started) this.track(result.delivered);
     return result;
   }

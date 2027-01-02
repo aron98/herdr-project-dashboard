@@ -20,6 +20,7 @@
 
 import type { FixRequest, TicketPr } from "@herdr-board/core";
 import {
+  agentReachable,
   buildPatch,
   type CHOICE_FIELDS,
   CHOICES,
@@ -50,7 +51,6 @@ import {
   problemsAfterEdit,
   pullRequestView,
   type ReviewRound,
-  type Run,
   restartedSets,
   reviewRounds,
   runSetsText,
@@ -1011,11 +1011,6 @@ function CancelConfirm({ keep, cancel }: { keep: () => void; cancel: () => void 
 
 // ── Runs ─────────────────────────────────────────────────────────────────────
 
-/** A run whose agent can be reached: started and not finished. */
-function reachable(run: Run): boolean {
-  return run.terminal !== null && run.ended_at === null;
-}
-
 function RunsTab({
   ticket,
   active,
@@ -1080,7 +1075,7 @@ function RunsTab({
               ))}
               {line.note !== "" && <span class="note muted">{line.note}</span>}
               {sets !== "" && <span class="run-sets muted">{sets}</span>}
-              {reachable(run) && (
+              {agentReachable(run) && (
                 <a class="go" href={agentPath(run.id)}>
                   Go to agent
                 </a>

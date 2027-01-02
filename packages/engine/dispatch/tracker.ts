@@ -3,7 +3,8 @@
  * board.project=<slug>` for every project and maps its agents' statuses onto
  * their runs with the rules of `trackRun` (core). A `turn` to `idle` or
  * `done` starts the stop grace; a run still resting without a submission
- * when it runs out is `stopped`. The inbox derives `agent_blocked` and
+ * when it runs out is `stopped`, and goes on when its agent works again while
+ * nothing came after it ({@link canGoOn}). The inbox derives `agent_blocked` and
  * `agent_stopped` from the runs' states.
  *
  * Reconciliation: at start-up and whenever a subscription starts over with a
@@ -18,6 +19,7 @@
 import {
   isResting,
   isRunInProgress,
+  isRunResting,
   type Run,
   type RunObservation,
   stopGraceMs,
@@ -34,7 +36,9 @@ import type {
   TerminalInfo,
 } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
+import { inTurn } from "./actions.ts";
 import type { LimitSeen } from "./handoff.ts";
+import { canGoOn } from "./standing.ts";
 import { PROJECT_LABEL } from "./start.ts";
 
 /** How long the tracker waits before subscribing again after a stream ended. */
@@ -70,9 +74,28 @@ export interface RunTrackerOptions {
 /** The agent statuses at which the engine looks for a usage limit (§7.11). */
 const RESTING = new Set(["idle", "done"]);
 
+/** Something seen of a run's terminal, as {@link RunTracker} applies it. */
+interface Seen {
+  observation: RunObservation;
+  address: TerminalAddress | undefined;
+  seen: LimitSeen;
+}
+
 interface Subscription {
   stream: EventStream;
   retry?: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Whether an observation shows that a resting agent works again: it reports
+ * `working`, or reconciliation finds it `blocked`, which it only gets to by
+ * working.
+ */
+function worksAgain(observation: RunObservation): boolean {
+  if (observation.type === "found") {
+    return observation.state === "working" || observation.state === "blocked";
+  }
+  return observation.type === "status" && observation.state === "working";
 }
 
 export class RunTracker {
@@ -88,6 +111,13 @@ export class RunTracker {
    * this engine is under way for them, so reconciliation may fail them.
    */
   private readonly orphans = new Set<string>();
+  /**
+   * Stopped runs whose agent works again, while the engine looks whether
+   * they go on ({@link goOn}), with what was seen of them meanwhile.
+   */
+  private readonly goingOn = new Map<string, Seen[]>();
+  /** The looks under way, for {@link idle}. */
+  private readonly looks = new Set<Promise<void>>();
   /** Every change is applied in turn, in the order it came. */
   private chain: Promise<void> = Promise.resolve();
   private unsubscribe: (() => void) | undefined;
@@ -159,7 +189,8 @@ export class RunTracker {
     do {
       chain = this.chain;
       await chain;
-    } while (chain !== this.chain);
+      await Promise.all(this.looks);
+    } while (chain !== this.chain || this.looks.size > 0);
   }
 
   /**
@@ -308,7 +339,11 @@ export class RunTracker {
   private runOf(address: TerminalAddress): string | undefined {
     const known = this.runsByAddress.get(address);
     if (known !== undefined) return known;
-    const run = this.options.store.runs().find((r) => r.terminal === address && isRunInProgress(r));
+    const { store } = this.options;
+    const runs = store.runs().filter((r) => r.terminal === address);
+    const run =
+      runs.find((r) => isRunInProgress(r)) ??
+      runs.find((r) => this.goingOn.has(r.id) || isRunResting(r));
     if (run) this.runsByAddress.set(address, run.id);
     return run?.id;
   }
@@ -323,7 +358,14 @@ export class RunTracker {
     const { store } = this.options;
     const run = store.run(id);
     if (!run || !isRunInProgress(run)) {
-      this.forget(id);
+      const look = this.goingOn.get(id);
+      if (look !== undefined) look.push({ observation, address, seen });
+      else if (run && worksAgain(observation) && canGoOn(store, run)) {
+        this.goOn(run, { observation, address, seen });
+      } else {
+        this.forget(id);
+        if (run) await this.noLongerRests(run, observation, address);
+      }
       return;
     }
     const terminal = address ?? run.terminal;
@@ -360,10 +402,81 @@ export class RunTracker {
         terminal,
         ended_at: ends ? at : null,
         ...(next.error !== undefined ? { error: next.error } : {}),
+        // Only the stop grace ended it: it may go on (§7.8).
+        ...(observation.type === "grace" && next.state === "stopped"
+          ? { rested: true as const }
+          : {}),
       };
     });
     if (!isRunInProgress(updated)) this.forget(id);
     else if (updated.kind === "chat") this.options.onChat?.(updated, observation);
+  }
+
+  /**
+   * The agent of a run the stop grace ended works again (§7.8): the run goes
+   * on as `working`, with its token, while nothing came after it and its
+   * terminal is the same and still runs. That takes its turn among the
+   * person's actions on the ticket's runs, so a restart or a cancel under way
+   * decides first; it doesn't hold up the other runs' events. What is seen
+   * of its terminal meanwhile is applied afterwards.
+   */
+  private goOn(run: Run, first: Seen): void {
+    const seen = [first];
+    this.goingOn.set(run.id, seen);
+    const look = inTurn(this.options.store, run, (current) => this.takeUp(current))
+      .catch((error: unknown) => {
+        this.onError(error);
+        return false;
+      })
+      .then((works) =>
+        this.enqueue(async () => {
+          this.goingOn.delete(run.id);
+          if (!works) {
+            this.forget(run.id);
+            for (const s of seen) await this.noLongerRests(run, s.observation, s.address);
+            return;
+          }
+          for (const s of seen) await this.apply(run.id, s.observation, s.address, s.seen);
+        }),
+      )
+      .finally(() => this.looks.delete(look));
+    this.looks.add(look);
+  }
+
+  /**
+   * The terminal a stopped run's agent rested in ended (§7.8): the agent
+   * can't be answered there any more, so the run isn't `rested`, and no view
+   * offers Go to agent for it (§7.10).
+   */
+  private async noLongerRests(
+    run: Run,
+    observation: RunObservation,
+    address: TerminalAddress | undefined,
+  ): Promise<void> {
+    if (observation.type !== "finished" && observation.type !== "gone") return;
+    if (address !== undefined && address !== run.terminal) return;
+    await this.options.store.updateRun(run.id, (current) => {
+      if (!isRunResting(current)) return undefined;
+      const { rested: _, ...rest } = current;
+      return rest;
+    });
+  }
+
+  /** Makes a stopped run `working` again, if it goes on; resolves with whether it did. */
+  private async takeUp(run: Run): Promise<boolean> {
+    const { store, runtime } = this.options;
+    if (this.stopped || !canGoOn(store, run)) return false;
+    const terminals = await runtime.list(run.node, { [RUN_LABEL]: run.id });
+    const lives = terminals.some(
+      (t) => t.address === run.terminal && t.labels[RUN_LABEL] === run.id && t.state === "live",
+    );
+    if (!lives) return false;
+    const taken = await store.updateRun(run.id, (current) => {
+      if (!canGoOn(store, current)) return undefined;
+      const { rested: _, ...rest } = current;
+      return { ...rest, state: "working", ended_at: null };
+    });
+    return isRunInProgress(taken);
   }
 
   /**
@@ -432,12 +545,16 @@ export class RunTracker {
 
   private async reconcileNow(project: string): Promise<void> {
     const { store, runtime } = this.options;
-    let unfinished = store.runs().filter((r) => r.project === project && isRunInProgress(r));
-    unfinished = await this.failRemovedNodes(unfinished);
-    if (unfinished.length === 0) return;
+    const own = store.runs().filter((r) => r.project === project);
+    const unfinished = await this.failRemovedNodes(own.filter(isRunInProgress));
+    // A stopped run's agent may have gone on, or its terminal ended, unseen (§7.8).
+    const rested = own.filter((r) => isRunResting(r) && this.knowsNode(r.node));
+    if (unfinished.length + rested.length === 0) return;
     const byRun = new Map<string, TerminalInfo>();
     const listed = new Set<string>();
-    const reachable = await this.reachableNodes(new Set(unfinished.map((r) => r.node)));
+    const reachable = await this.reachableNodes(
+      new Set([...unfinished, ...rested].map((r) => r.node)),
+    );
     for (const node of reachable) {
       let terminals: TerminalInfo[];
       try {
@@ -487,6 +604,27 @@ export class RunTracker {
           "late",
         );
       }
+    }
+    for (const run of rested) {
+      if (!listed.has(run.node)) continue;
+      const info = byRun.get(run.id);
+      if (info?.state !== "live") {
+        await this.noLongerRests(run, { type: "gone" }, undefined);
+        continue;
+      }
+      this.runsByAddress.set(info.address, run.id);
+      const state = info.status?.state ?? null;
+      await this.apply(run.id, { type: "found", state }, info.address, "late");
+    }
+  }
+
+  /** Whether the config has the node. */
+  private knowsNode(node: string): boolean {
+    try {
+      this.options.topology.node(node);
+      return true;
+    } catch {
+      return false;
     }
   }
 

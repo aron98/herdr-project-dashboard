@@ -14,6 +14,7 @@ import {
   pruneInbox,
   requestableSets,
 } from "@herdr-board/core";
+import { restartable } from "../dispatch/standing.ts";
 import type { Store } from "../store/store.ts";
 import { openElevations, setsOfRestart, ticketElevation } from "./elevation.ts";
 import { effectiveSettings, inboxWeightSettings } from "./settings.ts";
@@ -71,6 +72,8 @@ export type InboxEntry = InboxItem & {
   restart_sets?: string[];
   /** When its ticket waits for the person's acceptance (§14.7): no run of it can be restarted. */
   awaits_acceptance?: true;
+  /** For an `agent_stopped` item of a review or planning run: the person can restart it (§7.8). */
+  restartable?: true;
 };
 
 /**
@@ -92,7 +95,13 @@ export function inboxEntries(items: readonly InboxItem[], store: Store, now: Dat
     title: titleOf(item, store),
     ...permissionFacts(item, store, now),
     ...acceptanceFact(item, store),
+    ...restartFact(item, store),
   }));
+}
+
+function restartFact(item: InboxItem, store: Store): Pick<InboxEntry, "restartable"> {
+  const run = item.kind === "agent_stopped" && item.run != null ? store.run(item.run) : undefined;
+  return run !== undefined && restartable(store, run) ? { restartable: true } : {};
 }
 
 function acceptanceFact(item: InboxItem, store: Store): Pick<InboxEntry, "awaits_acceptance"> {

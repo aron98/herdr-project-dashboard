@@ -19,7 +19,9 @@
  * (`blocked` becomes `working` again), no stop grace applies and nothing
  * makes it `submitted`; it is `failed` when its terminal ends by itself.
  *
- * A finished run never changes.
+ * A finished run never changes, but for one: a run that only the stop grace
+ * ended goes on when its agent works again, which the engine decides, since
+ * it depends on the run's ticket and later runs.
  */
 import { durationMs } from "../model/common.ts";
 import { CONFIG_DEFAULTS, type GlobalConfig, type Project } from "../model/config.ts";

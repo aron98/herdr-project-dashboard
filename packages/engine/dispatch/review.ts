@@ -67,9 +67,11 @@ import {
   worktreeNodeLacks,
 } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
+import { leftReview, reviewSince } from "./standing.ts";
 import {
   checkSandbox,
   deliver,
+  endRestingAgents,
   endStart,
   grantBridgeCode,
   launch,
@@ -198,26 +200,6 @@ function latestImplementation(store: Store, project: Project, ticket: Ticket): R
 }
 
 /**
- * When the ticket entered its review state, for "one review run each time
- * it enters the state" (§8.2): the engine's record (§11). Without one (a
- * ticket written into the state by hand, an older data folder) it is the
- * latest submission, else the start of time: never the ticket's `updated`,
- * which every edit moves, so editing a ticket can't start another run.
- */
-export function reviewSince(store: Store, project: Project, ticket: Ticket): string {
-  const entered = store.enteredAt(project.slug, ticket.key);
-  if (entered !== undefined) return entered;
-  const submitted = implementations(store, project, ticket)
-    .map((r) => r.submitted_at)
-    .filter((at): at is string => at !== undefined)
-    .reduce<string | undefined>(
-      (latest, at) => (latest === undefined || Date.parse(at) > Date.parse(latest) ? at : latest),
-      undefined,
-    );
-  return submitted ?? new Date(0).toISOString();
-}
-
-/**
  * The commit a ticket's review reads (§8.2.1): the one its latest
  * implementation run submitted (recorded before the submission moves the
  * ticket, so it is there when the review starts), when that submission is
@@ -240,6 +222,24 @@ export function submittedCommit(
 }
 
 /**
+ * The reviewers of a project's `runs` (of one ticket, with `key`) that rest
+ * after their review (§7.8): the ticket's next review run ends them.
+ */
+export function restingReviewers(runs: readonly Run[], key?: string): Set<string> {
+  return new Set(
+    runs
+      .filter(
+        (r) =>
+          r.kind === "review" &&
+          isRunInProgress(r) &&
+          r.submitted_at !== undefined &&
+          (key === undefined || r.ticket === key),
+      )
+      .map((r) => r.id),
+  );
+}
+
+/**
  * The project's next review run (§8.2): the first ticket, in key order, in a
  * state with a `review` effect that has had no review run since it entered
  * that state, whose node is a reachable worker with room. Nothing starts
@@ -256,18 +256,7 @@ export function planReview(
   const runs = store.runs().filter((r) => r.project === project.slug);
   // A reviewer resting after its review (§7.8) ends when its ticket's next
   // round starts (§8.2), so it doesn't hold that round back.
-  const resting = (key?: string) =>
-    new Set(
-      runs
-        .filter(
-          (r) =>
-            r.kind === "review" &&
-            isRunInProgress(r) &&
-            r.submitted_at !== undefined &&
-            (key === undefined || r.ticket === key),
-        )
-        .map((r) => r.id),
-    );
+  const resting = (key?: string) => restingReviewers(runs, key);
   if (capacityFor(store, topology, project, "review", undefined, resting()) !== true) {
     return undefined;
   }
@@ -323,7 +312,8 @@ export function reviewBrief(
  *
  * 1. records the run (`review`, `starting`) with a new run token;
  * 2. ends the ticket's earlier review runs still under way (an agent resting
- *    after its submission, §7.8), whose folder the new round replaces;
+ *    after its submission, §7.8), and the agents that stopped ones left
+ *    resting, whose folder the new run replaces;
  * 3. prepares a separate worktree detached at the submitted commit (§8.2),
  *    with the reviewer's brief, and records the base and head;
  * 4. starts the profile's command there, without a parent and with the
@@ -408,6 +398,7 @@ export async function startReviewRun(
     await due(checkSandbox(runtime, profile, node.name));
 
     await due(endEarlierReviews(options, run));
+    await due(endRestingAgents(options, run));
     const checkout = await prepareReviewCheckout(runtime, {
       node: node.name,
       aliases: nodeAliases(options.topology, node, reviewNode(store, project, ticket)),
@@ -437,19 +428,6 @@ export async function startReviewRun(
   } catch (error) {
     return endStart(options, run, error);
   }
-}
-
-/**
- * Whether the ticket has left the review `run` was started for (§8.2): it is
- * in a state without a `review` effect, or came back to one since, which
- * gets a run of its own.
- */
-function leftReview(store: Store, project: Project, ticket: Ticket, run: Run): boolean {
-  const current = store.project(project.slug) ?? project;
-  return (
-    reviewProfile(current.workflow, ticket.status) === undefined ||
-    Date.parse(run.started_at) < Date.parse(reviewSince(store, current, ticket))
-  );
 }
 
 /**

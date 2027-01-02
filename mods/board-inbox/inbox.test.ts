@@ -559,6 +559,20 @@ describe("go to agent", () => {
     // A blocked planning run has no ticket (§3.1 offers it for every such item).
     expect(canGoToAgent({ ...item, ticket: null })).toBe(true);
     expect(canGoToAgent({ ...item, kind: "agent_stopped" })).toBe(false);
+    // Its agent rests and may have asked something (§7.8).
+    expect(canGoToAgent({ ...item, kind: "agent_stopped", rested: true })).toBe(true);
+  });
+
+  test("r restarts a stopped review run the engine can restart (§7.8)", () => {
+    const item = {
+      kind: "agent_stopped",
+      ticket: "DASH-42",
+      run: "r_1",
+      run_kind: "review",
+    } as const;
+    expect(runActionForKey(item, "r")).toBeNull();
+    expect(runActionForKey({ ...item, restartable: true }, "r")).toBe("restart");
+    expect(runActionForKey({ ...item, restartable: true }, "t")).toBeNull();
   });
 
   test("without a ticket, the app's agent.focus on the run's labelled terminal", () => {

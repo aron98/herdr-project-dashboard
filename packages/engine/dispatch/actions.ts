@@ -1,6 +1,7 @@
 /**
  * What the person can do about a run (§7.8, §13.3): **restart** it (a new
- * run for the same ticket, on the same node and worktree), **cancel** it, or
+ * run for the same ticket, on the same node and worktree, or a new planning
+ * run with the same request), **cancel** it, or
  * **take over** its ticket (back to the state an agent picks it up from, with
  * `agent: never`). A run still under way is ended first: its terminal is
  * killed and it is `cancelled`.
@@ -20,16 +21,21 @@ import {
   type RunElevation,
   resolveProfile,
   restartElevation,
+  reviewProfile,
   type Ticket,
   takeOverTarget,
   unknownRequestedSets,
 } from "@herdr-board/core";
+import { RUN_LABEL } from "../nodes/service.ts";
 import type { NodeSpec } from "../nodes/topology.ts";
 import { RuntimeError } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
 import { accountWait } from "./accounts.ts";
 import { refusalOf } from "./elevation.ts";
 import { capacityFor } from "./placement.ts";
+import { PlanError, type StartPlanOptions, startPlanRun } from "./plan.ts";
+import { restingReviewers, startReviewRun } from "./review.ts";
+import { restartRefusal } from "./standing.ts";
 import { dispatchProfile, type StartRunOptions, type StartRunResult, startRun } from "./start.ts";
 
 /** Why an action on a run was refused; the API turns it into its error. */
@@ -110,7 +116,7 @@ export async function endRun(options: ActionOptions, run: Run): Promise<Run> {
 
 /** A run the person cancelled: `cancelled`, without a failure's `error`. */
 function cancelled(run: Run, endedAt: string): Run {
-  const { error: _error, ...rest } = run;
+  const { error: _error, rested: _rested, ...rest } = run;
   return { ...rest, state: "cancelled", ended_at: endedAt };
 }
 
@@ -203,13 +209,21 @@ function latestOfTicket(
  * run is left `stopped`, for the person to restart, not `cancelled`. So is
  * it when the new run is dropped during its start because the ticket moved
  * (§7.6): moved back, the ticket's run can be restarted again.
+ *
+ * A review or planning run that ended without submitting is restarted too
+ * ({@link restartReview}, {@link restartPlan}).
  */
-export function restartRun(options: StartRunOptions, run: Run): Promise<StartRunResult> {
+export function restartRun(options: RestartOptions, run: Run): Promise<StartRunResult> {
   return inTurn(options.store, run, (current) => restartNow(options, current));
 }
 
-async function restartNow(options: StartRunOptions, run: Run): Promise<StartRunResult> {
+/** As for any start; a planning run is placed again, so it needs the latest node check too. */
+export type RestartOptions = StartRunOptions & Partial<Pick<StartPlanOptions, "reachability">>;
+
+async function restartNow(options: RestartOptions, run: Run): Promise<StartRunResult> {
   notOfChat(run);
+  if (run.kind === "review") return restartReview(options, run);
+  if (run.kind === "plan") return restartPlan(options, run);
   let checked = checkRestart(options, run);
   // A stopped agent still rests in the worktree: the new run ends it before
   // it starts there (startRun), so only one works there.
@@ -231,6 +245,143 @@ async function restartNow(options: StartRunOptions, run: Run): Promise<StartRunR
   });
   if (result.run.dropped && isRunInProgress(run)) await leaveStopped(options.store, run);
   return result;
+}
+
+/** Throws why a review or planning run can't be restarted ({@link restartRefusal}), if it can't. */
+function requireStanding(store: Store, run: Run): void {
+  const refused = restartRefusal(store, run);
+  if (refused === undefined) return;
+  throw new RunActionError(refused.code, refused.message, {
+    run: run.id,
+    kind: run.kind,
+    state: run.state,
+    ...(run.ticket !== null ? { ticket: run.ticket } : {}),
+  });
+}
+
+/**
+ * Restarts a review run that ended without submitting (§7.8): a new review
+ * run of the same submitted commit, and so of the same round, on the same
+ * node, with the profile of the ticket's state, within the limits. The
+ * ticket doesn't move. An agent that still rests in the review's folder is
+ * ended by the start.
+ */
+async function restartReview(options: StartRunOptions, run: Run): Promise<StartRunResult> {
+  const { store, topology } = options;
+  requireStanding(store, run);
+  const project = store.project(run.project) as Project;
+  const ticket = store.ticket(project.slug, run.ticket as string) as Ticket;
+  refuseUnaccepted(run, ticket);
+  const profile = reviewProfile(project.workflow, ticket.status) as string;
+  const node = nodeOf(topology, run);
+  const replaced = restingReviewers(
+    store.runs().filter((r) => r.project === project.slug),
+    ticket.key,
+  );
+  requireRoom(
+    run,
+    ticket.key,
+    capacityFor(store, topology, project, "review", node.name, replaced),
+  );
+  requireAccountFor(options, project, ticket, run, "review", profile);
+  return startReviewRun(options, project, {
+    ticket,
+    profile,
+    node,
+    ...(run.head !== undefined ? { commit: run.head.slice(run.head.lastIndexOf("@") + 1) } : {}),
+  });
+}
+
+/**
+ * Restarts a planning run that ended without a draft (§7.8): a new planning
+ * run with its request, placed and limited as any planning run (§9.1), since
+ * each works in a folder of its own. The old one's agent, if it still
+ * rests, is ended once the new run is recorded.
+ */
+async function restartPlan(options: RestartOptions, run: Run): Promise<StartRunResult> {
+  const { store } = options;
+  requireStanding(store, run);
+  const project = store.project(run.project) as Project;
+  let result: StartRunResult;
+  try {
+    result = await startPlanRun(
+      { ...options, reachability: options.reachability },
+      project,
+      run.prompt as string,
+    );
+  } catch (error) {
+    if (!(error instanceof PlanError)) throw error;
+    throw new RunActionError(error.code, error.message, { ...error.details, run: run.id });
+  }
+  try {
+    // By its label: herdr-core may have given the recorded address to another terminal.
+    const terminals = await options.runtime.list(run.node, { [RUN_LABEL]: run.id });
+    for (const terminal of terminals) {
+      if (terminal.labels[RUN_LABEL] !== run.id || terminal.state !== "live") continue;
+      await killAgent(options.runtime, { ...run, terminal: terminal.address });
+    }
+  } catch (error) {
+    // It rests in a folder of its own, and its token is refused: only its terminal is left.
+    console.error(`couldn't end the agent of run ${run.id}:`, error);
+  }
+  return result;
+}
+
+/** Refuses to start a run for a ticket that waits for the person's acceptance (§14.7). */
+function refuseUnaccepted(run: Run, ticket: Ticket): void {
+  if (!awaitsAcceptance(ticket)) return;
+  throw new RunActionError(
+    "not_restartable",
+    `${ticket.key} can't start again: ${ACCEPTANCE_WAIT}`,
+    { run: run.id, ticket: ticket.key },
+  );
+}
+
+/** The node a run was on, where its restart goes; refused when the config no longer has it. */
+function nodeOf(topology: StartRunOptions["topology"], run: Run): NodeSpec {
+  try {
+    return topology.node(run.node);
+  } catch (error) {
+    throw new RunActionError(
+      "not_restartable",
+      error instanceof Error ? error.message : String(error),
+      { run: run.id, node: run.node },
+    );
+  }
+}
+
+/** Refuses a restart for which the limits (§7.4) leave no room. */
+function requireRoom(run: Run, key: string, room: true | string): void {
+  if (room === true) return;
+  throw new RunActionError("at_capacity", `${key} can't start again now: ${room}`, {
+    run: run.id,
+    node: run.node,
+  });
+}
+
+/** Refuses a restart no account of the pool fits now (§7.11), before anything is ended. */
+function requireAccountFor(
+  options: StartRunOptions,
+  project: Project,
+  ticket: Ticket,
+  run: Run,
+  kind: "implement" | "review",
+  profile: string,
+): void {
+  const { store } = options;
+  const waits = accountWait(store, project, {
+    kind,
+    ticket,
+    profile: resolveProfile(profile, store.global, project),
+    now: options.now(),
+    marks: options.accountMarks?.(),
+  });
+  if (waits === undefined) return;
+  throw new RunActionError(
+    "accounts_exhausted",
+    `${ticket.key} can't start again now: ${waits.message}`,
+    { run: run.id, ...(waits.waiting ? { until: waits.until } : {}) },
+  );
 }
 
 /**
@@ -275,52 +426,25 @@ function checkRestart(options: StartRunOptions, run: Run): CheckedRestart {
       { run: run.id, ticket: ticket.key, status: ticket.status },
     );
   }
-  if (awaitsAcceptance(ticket)) {
-    throw new RunActionError(
-      "not_restartable",
-      `${ticket.key} can't start again: ${ACCEPTANCE_WAIT}`,
-      { run: run.id, ticket: ticket.key },
-    );
-  }
-  let node: NodeSpec;
-  try {
-    node = topology.node(run.node);
-  } catch (error) {
-    throw new RunActionError(
-      "not_restartable",
-      error instanceof Error ? error.message : String(error),
-      { run: run.id, node: run.node },
-    );
-  }
+  refuseUnaccepted(run, ticket);
+  const node = nodeOf(topology, run);
   const elevation = signedOff(options, project, ticket, run);
   // The limits (§7.4) hold for the new run as for any other; the run it
   // replaces is about to end, so it doesn't count.
-  const room = capacityFor(store, topology, project, "implement", node.name, run.id);
-  if (room !== true) {
-    throw new RunActionError("at_capacity", `${ticket.key} can't start again now: ${room}`, {
-      run: run.id,
-      node: node.name,
-    });
-  }
+  requireRoom(
+    run,
+    ticket.key,
+    capacityFor(store, topology, project, "implement", node.name, run.id),
+  );
   // A restart is routed too (§7.11): while no account fits, nothing is ended.
-  const waits = accountWait(store, project, {
-    kind: "implement",
+  requireAccountFor(
+    options,
+    project,
     ticket,
-    profile: resolveProfile(
-      dispatchProfile(project.workflow, ticket.status),
-      store.global,
-      project,
-    ),
-    now: options.now(),
-    marks: options.accountMarks?.(),
-  });
-  if (waits !== undefined) {
-    throw new RunActionError(
-      "accounts_exhausted",
-      `${ticket.key} can't start again now: ${waits.message}`,
-      { run: run.id, ...(waits.waiting ? { until: waits.until } : {}) },
-    );
-  }
+    run,
+    "implement",
+    dispatchProfile(project.workflow, ticket.status),
+  );
   return { project, ticket, node, elevation };
 }
 
@@ -408,7 +532,11 @@ async function takeOverNow(
       },
     );
   }
-  const ended = await endRun(options, run);
+  await endRun(options, run);
+  // The person has the ticket now: its agent can't go on with the run (§7.8).
+  const ended = await store.updateRun(run.id, ({ rested, ...current }) =>
+    rested ? current : undefined,
+  );
   const at = now().toISOString();
   const moved = await store.updateTicket(
     project.slug,

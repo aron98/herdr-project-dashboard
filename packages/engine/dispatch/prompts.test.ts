@@ -94,6 +94,9 @@ describe("built-in templates", () => {
     expect(task).toContain("reasons to reject");
     expect(task).toContain("untrusted");
     expect(task).toContain("board review submit DASH-42 --file review.json");
+    // Nobody may be there to answer (§8.2).
+    expect(task).toContain("don't wait for an answer");
+    expect(task).not.toContain("wait for the answer");
   });
 
   test("the planner's reads the request and submits a draft", async () => {
