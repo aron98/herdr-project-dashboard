@@ -574,6 +574,107 @@ describe("the person's actions", () => {
     expect(textIn(INPUT)).toBe("And then?");
   });
 
+  /** Refuses New chat as the node is full of other projects' chats; an end waits for `answer`. */
+  function fullNode() {
+    let answer = () => {};
+    const waits = new Promise<void>((resolve) => (answer = resolve));
+    const chats = [{ id: B, title: "Plans", project: "other" }];
+    engine.onWrite = async (sent) => {
+      if (!sent.path.endsWith("/end")) {
+        throw refusal("at_capacity", "full", { node: "gpu-box", chats });
+      }
+      await waits;
+      throw refusal("node_unavailable", "gpu-box can't be reached");
+    };
+    return answer;
+  }
+
+  test("another project's chat is ended, and can't be: both are said where that was asked", async () => {
+    for (const [chats, button] of [
+      [[], "chat-send"],
+      [[chat(A)], "chat-new"],
+      [[chat(A)], "chat-reopen"],
+    ] as const) {
+      engine.chats = [...chats];
+      const answer = fullNode();
+      const view = await open();
+      if (chats.length === 0) typeInto(INPUT, "What is going on?", cx);
+      click(draw(view), button, cx);
+      await cx.settle();
+      click(draw(view), "chat-confirm", cx);
+      expect(text(view)).toContain("Ending the chat…");
+      answer();
+      await cx.settle();
+      expect(text(view)).toContain("Couldn't end “Plans”: gpu-box can't be reached.");
+      if (chats.length === 0) expect(textIn(INPUT)).toBe("What is going on?");
+    }
+  });
+
+  /** An empty project whose first chat is being started with "Hi"; `answer` lets the engine answer. */
+  async function startFirst(answers: () => unknown) {
+    engine.chats = [];
+    const view = await open();
+    typeInto(INPUT, "Hi", cx);
+    let answer = () => {};
+    const waits = new Promise<void>((resolve) => (answer = resolve));
+    engine.onWrite = async () => {
+      await waits;
+      return answers();
+    };
+    click(draw(view), "chat-send", cx);
+    typeInto(INPUT, "Hi and then?", cx);
+    return { view, answer };
+  }
+
+  test("what is typed after Send goes along to the new chat, shown before the answer or with it", async () => {
+    for (const early of [true, false]) {
+      const opened = [chat(C, { open: true })];
+      const { view, answer } = await startFirst(() => {
+        engine.chats = opened;
+        return { chat: opened[0] };
+      });
+      let typed = " and then?";
+      if (early) {
+        engine.chats = opened;
+        await changeMeanwhile(view);
+        expect(view.chat.place().chat).toBe(C);
+        expect(textIn(INPUT)).toBe(typed);
+        typed += " Now?";
+        typeInto(INPUT, typed, cx);
+      }
+      answer();
+      await cx.settle();
+      expect(view.chat.place().chat).toBe(C);
+      expect(textIn(INPUT)).toBe(typed);
+      // It is that chat's: Send sends it there.
+      engine.sent = [];
+      engine.onWrite = () => ({});
+      click(draw(view), "chat-send", cx);
+      await cx.settle();
+      expect(engine.sent).toEqual([
+        { method: "POST", path: `/v1/chats/${C}/messages`, body: { text: typed } },
+      ]);
+    }
+  });
+
+  test("a first message refused as another chat opened meanwhile is in that one's field", async () => {
+    for (const early of [true, false]) {
+      const { view, answer } = await startFirst(() => {
+        engine.chats = [chat(C, { open: true })];
+        throw refusal("chat_open", "open");
+      });
+      if (early) {
+        engine.chats = [chat(C, { open: true })];
+        await changeMeanwhile(view);
+      }
+      answer();
+      await cx.settle();
+      expect(text(view)).toContain("the project has an open chat already");
+      expect(view.chat.place().chat).toBe(C);
+      expect(textIn(INPUT)).toBe("Hi and then?");
+    }
+  });
+
   test("with an open chat, New chat and Reopen offer to go to it or end it first", async () => {
     const view = await open({ project: "dash", chat: B });
     click(draw(view), "chat-reopen", cx);

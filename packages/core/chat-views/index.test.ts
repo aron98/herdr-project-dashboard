@@ -7,6 +7,7 @@ import {
   type ChatMessage,
   type ChatTalk,
   type ChatView,
+  carriedOver,
   chatActions,
   chatAgentRun,
   chatDone,
@@ -374,6 +375,15 @@ describe("the questions", () => {
     }
   });
 
+  test("what is typed after Send goes to the new chat; the message sent stays until it is answered", () => {
+    const moved = carriedOver("Hi and more", "", "Hi");
+    expect(moved).toEqual({ next: "Hi", chat: " and more" });
+    // Again, with more typed there, and once it is answered: nothing is lost or doubled.
+    expect(carriedOver(moved.next, moved.chat, "Hi")).toEqual(moved);
+    expect(carriedOver("", moved.chat, "")).toEqual({ next: "", chat: " and more" });
+    expect(carriedOver("Typed before", "!", "")).toEqual({ next: "", chat: "Typed before!" });
+  });
+
   test("the chat New chat starts is the open one that wasn't there", () => {
     const before = new Set(["c_1"]);
     expect(startedChat([chat()], before)).toBeNull();
@@ -406,6 +416,33 @@ describe("what came of an action", () => {
     expect(showsOutcome(open, { project: "other", chat: null })).toBe(false);
   });
 
+  test("a chat of another project that can't be ended says so where that was asked", () => {
+    const chats = [{ id: "c_a", title: "Plans", project: "web" }];
+    for (const [start, place] of [
+      [newChatRequest("dash", "Hi"), { ...at, chat: null }],
+      [reopenRequest(ended()), at],
+    ] as const) {
+      const full = refused("at_capacity", "full", { node: "gpu-box", chats });
+      const [end] = fullQuestion(start, full, place)?.requests ?? [];
+      if (!end) throw new Error("no requests");
+      const failed = chatFailed(end, refused("node_unavailable", "gpu-box is off"), NOW, {
+        asked: place,
+      });
+      expect(failed).toEqual({
+        text: "Couldn't end “Plans”: gpu-box is off.",
+        error: true,
+        ...place,
+      });
+      expect(showsOutcome(failed, place)).toBe(true);
+      expect(showsOutcome(failed, { project: "web", chat: "c_a" })).toBe(false);
+    }
+  });
+
+  test("New chat's refusal shows with any chat of the project, wherever it was asked for", () => {
+    const failed = chatFailed(newChatRequest("dash"), refused("chat_open"), NOW, { asked: at });
+    expect(showsOutcome(failed, { ...at, chat: "c_2" })).toBe(true);
+  });
+
   test("a used up pool says until when, in local time", () => {
     const until = new Date(2026, 11, 1, 15, 0).toISOString();
     const error = refused("accounts_exhausted", "…", { until });
@@ -420,7 +457,9 @@ describe("what came of an action", () => {
     const question = startQuestion(newChatRequest("dash"), [chat()], at);
     const [end, start] = question?.requests ?? [];
     if (!end || !start) throw new Error("no requests");
-    const failed = chatFailed(start, refused("at_capacity", "dash is full"), NOW, end);
+    const failed = chatFailed(start, refused("at_capacity", "dash is full"), NOW, {
+      before: end,
+    });
     expect(failed).toMatchObject({
       text: "Ended “Why is it stuck?”. Couldn't open a chat: dash is full.",
       error: true,

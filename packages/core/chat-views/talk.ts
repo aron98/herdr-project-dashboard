@@ -113,3 +113,18 @@ export function newChatKey(project: string): string {
 export function leftToSend(typed: string, sent: string): string {
   return typed.startsWith(sent) ? typed.slice(sent.length) : typed;
 }
+
+/**
+ * What is typed for a project's next chat (`next`) and in the chat a view
+ * shows (`chat`), once it shows one: the text goes along, as the field for
+ * the next one is gone from view. Of a New chat under way, the message
+ * `sent` stays behind until the engine has answered, as it may still be
+ * refused; it is `""` otherwise.
+ */
+export function carriedOver(
+  next: string,
+  chat: string,
+  sent: string,
+): { next: string; chat: string } {
+  return { next: sent, chat: leftToSend(next, sent) + chat };
+}

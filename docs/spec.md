@@ -537,9 +537,11 @@ first, with their titles and whether one is open, and **New chat**.
 - A refusal stands right by the input, and what was typed stays there. When
   the node has as many open chats as it may (§9.3), the refusal names them
   with their projects and offers to end one, which then goes on with the
-  new or reopened chat. Text typed in a chat that then ended or failed to
-  start is kept too: the view says so next to Reopen, and it is in the
-  input again after it.
+  new or reopened chat. When that one can't be ended, the reason stands in
+  the same place, whichever project the chat is of. Text typed after Send
+  while the first chat still opens goes along into that chat's input. Text
+  typed in a chat that then ended or failed to start is kept too: the view
+  says so next to Reopen, and it is in the input again after it.
 
 #### Schedules
 

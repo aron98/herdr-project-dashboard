@@ -25,6 +25,7 @@ import {
   CHAT_ACTION_LABELS,
   CHAT_KEPT,
   CHAT_WAITS,
+  carriedOver,
   chatActions,
   chatDone,
   chatEntries,
@@ -142,11 +143,15 @@ export class ChatPanel {
     this.outcome = null;
     /** @type {ChatRequest | null} The request under way. */
     this.busy = null;
+    /** @type {string | null} The project it was asked for in; it may be about another's chat. */
+    this.busyIn = null;
     /**
      * A New chat under way: where it was asked for, and the chats there were.
      * @type {{ from: import("./lib/chat-views.js").ChatPlace; before: Set<string> } | null}
      */
     this.opening = null;
+    /** Its first message, and under what that is kept, until the engine has answered. */
+    this.first = { key: "", text: "" };
     this.menuOpen = false;
     this.narrow = false;
     this.scroll = ScrollHandle.new();
@@ -259,6 +264,7 @@ export class ChatPanel {
     this.question = null;
     this.renaming = null;
     this.menuOpen = false;
+    this.carry();
     this.fields.show("message", this.text());
   }
 
@@ -491,6 +497,7 @@ export class ChatPanel {
     if (this.busy !== null || first === undefined) return;
     const asked = this.place();
     this.busy = first;
+    this.busyIn = asked.project;
     this.outcome = null;
     this.question = null;
     cx.notify();
@@ -503,16 +510,19 @@ export class ChatPanel {
           if (request.action === "new") {
             const before = new Set((this.chats() ?? []).map((c) => c.id));
             this.opening = { from: asked, before };
+            const text = String(request.body?.message ?? "");
+            this.first = { key: newChatKey(request.project), text };
           }
           const answer = await this.client.request(request.method, request.path, request.body);
           last = { request, answer };
           this.did(request);
         } catch (error) {
           if (requests.length > 1 && alreadyEnded(request, error)) continue;
-          const failed = chatFailed(request, error, new Date(), last?.request);
+          const before = last?.request;
+          this.outcome = chatFailed(request, error, new Date(), { asked, before });
           last = null;
-          // One of several is said where they were asked for, whichever chat it is about.
-          this.outcome = requests.length > 1 ? { ...failed, chat: asked.chat } : failed;
+          this.first = { key: "", text: "" };
+          this.carry();
           if (samePlace(asked, this.place())) {
             this.question = fullQuestion(request, error, asked);
             // So that Enter and Esc answer it.
@@ -535,7 +545,11 @@ export class ChatPanel {
   did(/** @type {ChatRequest} */ request) {
     const { action, chat } = request;
     this.outcome = chatDone(request);
-    if (action === "new") return this.sent(newChatKey(request.project), request.body?.message);
+    if (action === "new") {
+      this.first = { key: "", text: "" };
+      this.sent(newChatKey(request.project), request.body?.message);
+      return this.carry();
+    }
     if (chat === null) return;
     if (action === "delete") this.typed.delete(chat);
     if (action === "rename" && this.renaming?.id === chat) this.renaming = null;
@@ -551,6 +565,18 @@ export class ChatPanel {
     const left = leftToSend(this.typed.get(key) ?? "", text);
     this.typed.set(key, left);
     if (this.typingIn() === key) this.fields.show("message", left);
+  }
+
+  /** What is typed for the project's next chat goes to the chat shown, but for a message on its way. */
+  carry() {
+    if (this.talk === null || this.slug === null) return;
+    const key = newChatKey(this.slug);
+    const { id } = this.talk;
+    const sent = this.first.key === key ? this.first.text : "";
+    const typed = carriedOver(this.typed.get(key) ?? "", this.typed.get(id) ?? "", sent);
+    this.typed.set(key, typed.next);
+    this.typed.set(id, typed.chat);
+    this.fields.show("message", typed.chat);
   }
 
   /** "Go to agent" (§7.10) on a run of the shown chat. */
@@ -946,7 +972,7 @@ export class ChatPanel {
       const why = outcome === null ? [] : [formBar(t, outcome, [])];
       return [...why, this.questionBar(t, question)];
     }
-    if (busy !== null && busy.project === this.slug) {
+    if (busy !== null && this.busyIn === this.slug) {
       return [formBar(t, { text: DOING[busy.action], error: false }, [])];
     }
     if (outcome !== null && showsOutcome(outcome, this.place())) return [formBar(t, outcome, [])];

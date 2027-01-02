@@ -641,3 +641,109 @@ test("a chat that starts shows at once, with each step it waits for", async ({ p
   await agent(request, id, "work");
   await expect(input(page)).toHaveValue("And then?");
 });
+
+test("a named chat of another project that can't be ended says so, and the message stays", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  const other = await createProject(request);
+  const busy = await openChat(request, other, "Other talk");
+  const chats = [{ id: busy, title: "Other talk", project: other }];
+  const refuse = (code: string, message: string, details = {}) => ({
+    status: 409,
+    json: { error: { code, message, details } },
+  });
+  await page.route(`**/v1/projects/${slug}/chats`, (route) =>
+    route.request().method() === "POST"
+      ? route.fulfill(refuse("at_capacity", "full", { node: "gpu-box", chats }))
+      : route.fallback(),
+  );
+  await page.route(`**/v1/chats/${busy}/end`, (route) =>
+    route.fulfill(refuse("node_unavailable", "gpu-box can't be reached")),
+  );
+  await signIn(page);
+  await quietInbox(page);
+  await open(page, chatPath(slug));
+  await input(page).fill("What is going on?");
+  await button(page, "Send").click();
+  await button(page, `End “Other talk” (${other})`).click();
+  await expect(page.getByTestId("chat-outcome")).toHaveText(
+    /^Couldn't end “Other talk”: gpu-box can't be reached\.$/i,
+  );
+  await expect(input(page)).toHaveValue("What is going on?");
+  await expectNoSidewaysScroll(page);
+});
+
+test("what is typed after Send goes along to the first chat, and typing goes on in it", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  let reach = () => {};
+  const reached = new Promise<void>((resolve) => {
+    reach = resolve;
+  });
+  let start = () => {};
+  const starts = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  await page.route(`**/v1/projects/${slug}/chats`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    reach();
+    await starts;
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await signIn(page);
+  await quietInbox(page);
+  await open(page, chatPath(slug));
+  await input(page).fill("Hi");
+  await button(page, "Send").click();
+  await reached;
+  await input(page).focus();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" and");
+  await expect(input(page)).toHaveValue("Hi and");
+  // The chat shows while the answer is still out.
+  start();
+  await expect(title(page)).toHaveText("Hi");
+  await expect(input(page)).toHaveValue(" and");
+  await expect(input(page)).toBeFocused();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" then?");
+  const answered = page.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url().endsWith(`/projects/${slug}/chats`),
+  );
+  answer();
+  await answered;
+  await expect(button(page, "New chat")).toBeEnabled();
+  await expect(input(page)).toHaveValue(" and then?");
+  await button(page, "Send").click();
+  await expect(log(page)).toContainText("and then?");
+  await expect(input(page)).toHaveValue("");
+});
+
+test("a first message refused as another chat opened meanwhile is in that one's input", async ({
+  page,
+  request,
+}) => {
+  const slug = await createProject(request);
+  await page.route(`**/v1/projects/${slug}/chats`, async (route) => {
+    if (route.request().method() === "POST") await openChat(request, slug, "Their talk");
+    return route.fallback();
+  });
+  await signIn(page);
+  await quietInbox(page);
+  await open(page, chatPath(slug));
+  await input(page).fill("What is going on?");
+  await button(page, "Send").click();
+  await expect(title(page)).toHaveText("Their talk");
+  await expect(page.getByTestId("chat-outcome")).toContainText("has an open chat already");
+  await expect(input(page)).toHaveValue("What is going on?");
+});

@@ -241,8 +241,9 @@ export function questionStands(
 export interface ChatOutcome {
   text: string;
   error: boolean;
+  /** The project and the chat in which it is shown. */
   project: string;
-  /** The chat it is about; `null` for one about the project's chats. */
+  /** `null` for one about the project's chats, shown with any of them. */
   chat: string | null;
 }
 
@@ -270,16 +271,19 @@ export function chatDone(done: ChatRequest): ChatOutcome | null {
 /**
  * What a refused or failed request says, with the engine's reason.
  *
- * @param before The request of the same {@link ChatQuestion} that had worked
- *   by then: what it did stands, so the line says that first.
+ * @param more.asked What the view showed when the person asked: the line
+ *   belongs there, also when the request was about another chat, maybe of
+ *   another project, that stood in the way.
+ * @param more.before The request of the same {@link ChatQuestion} that had
+ *   worked by then: what it did stands, so the line says that first.
  */
 export function chatFailed(
   failed: ChatRequest,
   error: unknown,
   now: Date,
-  before?: ChatRequest,
+  { asked, before }: { asked?: ChatPlace; before?: ChatRequest | undefined } = {},
 ): ChatOutcome {
-  const { action, project, chat, title } = failed;
+  const { action, title } = failed;
   const what: Readonly<Record<ChatAction, string>> = {
     new: "Couldn't open a chat",
     send: "Not sent",
@@ -290,6 +294,8 @@ export function chatFailed(
   };
   const done = before === undefined ? null : chatDone(before);
   const first = done === null ? "" : `${done.text} `;
+  const { project } = asked ?? failed;
+  const chat = failed.chat === null ? null : (asked ?? failed).chat;
   return { text: `${first}${what[action]}: ${refusal(error, now)}`, error: true, project, chat };
 }
 

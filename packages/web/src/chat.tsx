@@ -26,6 +26,7 @@ import {
   type ChatSubject,
   type ChatTalk,
   type ChatView,
+  carriedOver,
   chatActions,
   chatDone,
   chatEntries,
@@ -162,7 +163,7 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
         } catch (error) {
           if (error instanceof ApiFailure && error.signedOut) onSessionEnded();
           if (request !== last && alreadyEnded(request, error)) continue;
-          setOutcome(chatFailed(request, error, new Date(), before));
+          setOutcome(chatFailed(request, error, new Date(), { asked: from, before }));
           if (latest.current !== null && samePlace(from, latest.current.place)) {
             setQuestion(fullQuestion(request, error, from));
           }
@@ -172,7 +173,11 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
         }
       }
       setOutcome(chatDone(last));
-      if (first !== "") setText(newKey, (now) => leftToSend(now, first));
+      if (first !== "") {
+        // Both at once: what is left is no longer weighed against the message.
+        setText(newKey, (now) => leftToSend(now, first));
+        setInFlight(({ [newKey]: _, ...rest }) => rest);
+      }
       worked?.();
       // The list has a new chat by the time its own address opens.
       if (last.action !== "send") await list.reload();
@@ -214,6 +219,17 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
   const text = typed[chat?.id ?? newKey] ?? "";
   const setText = (of: string, next: (now: string) => string) =>
     setTyped((all) => ({ ...all, [of]: next(all[of] ?? "") }));
+  // What is typed for the project's next chat goes to the chat shown, but for a message on its way.
+  const shownId = chat?.id;
+  const sent = inFlight[newKey] ?? "";
+  const over = leftToSend(typed[newKey] ?? "", sent);
+  useLayoutEffect(() => {
+    if (shownId === undefined || over === "") return;
+    setTyped((all) => {
+      const { next, chat } = carriedOver(all[newKey] ?? "", all[shownId] ?? "", sent);
+      return { ...all, [newKey]: next, [shownId]: chat };
+    });
+  }, [shownId, over, sent, newKey]);
   const sendText = () => {
     if (chat === undefined || text.trim() === "" || messageProblem(text) !== null) return;
     const { id: to } = chat;
@@ -390,6 +406,8 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
         {leaving.asking && <LeaveConfirm leaving={leaving} edits="sending your message" />}
         {chat !== undefined && offered.includes("send") && (
           <Composer
+            // The same field as the first chat's, so typing goes on in it when that chat opens.
+            key="message"
             text={text}
             busy={isBusy("send")}
             onText={(next) => setText(chat.id, () => next)}
@@ -398,6 +416,7 @@ export function ChatPage({ project, id, revision, now, navigate, onSessionEnded 
         )}
         {listed !== null && chat === undefined && id === null && (
           <Composer
+            key="message"
             text={text}
             busy={starting}
             onText={(next) => setText(newKey, () => next)}
