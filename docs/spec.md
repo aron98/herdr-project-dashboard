@@ -2035,7 +2035,8 @@ config's profiles' `argv[0]`, `claude` for a built-in profile it doesn't
 replace, none for an omac profile, §7.9); and for Claude Code its login
 (below) and whether it trusts
 `worktree_root` or a folder above it (`~/.claude.json`); `--trust` adds that
-trust. The engine's readiness check (§4.3) runs it on each worker, when
+trust. With `CLAUDE_CONFIG_DIR` in its environment, which the agents inherit,
+all of Claude Code's files are in that folder, its `.claude.json` too. The engine's readiness check (§4.3) runs it on each worker, when
 `board` there has it, and reports what it finds as **warnings**: a heuristic
 holds no run back. Only a login known to have expired does, for the runs of
 that agent there (§7.8). The same check reads the worker's clock; one more than
@@ -2806,7 +2807,8 @@ The node:
 3. Otherwise the first worker, in the order of the global config, that has
    every required capability, is reachable and ready (§4.3), has room
    (§7.4) and where the run's agent isn't known to be signed out (§7.8);
-   when there is none of these, the ticket waits.
+   when there is none of these, the ticket waits. Planning runs and chats
+   choose the same way.
 
 Review and rework runs go to the node of the ticket's latest
 implementation run, where its worktree is (a ticket the person moved into
@@ -3068,24 +3070,29 @@ Profiles can point to their own template (§12.3).
   Code's: its message after `∷` ("Login expired · Sign in again to
   continue", "Login reached its time limit · Please run /login", "Please run
   /login · API Error: 401 …") or its sign-in dialog. The run records it
-  (`sign_in`, §5.3), never the screen, and its `agent_blocked` item, or its
-  `agent_stopped` item when the agent rested there until the stop grace ran
-  out, names the worker and says that the agent must be signed in there.
-  While a login is known to be out on a worker, by the node check (§4.7) or
-  by such a run, **no new run that would use it starts there**: a ticket
-  waits (with the reason of §7.3, unless the run's own item says so), and so
-  do a review, a rework run and a hand-off; a planning run or a chat is
-  refused (`node_unavailable`). Other agents, an account with a login of its
-  own (`env`, §7.11) and the omac sandbox aren't held back by the worker's
-  own login, nor it by theirs; the router doesn't go to another account for
-  it. The worker is free again:
-  - when the agent goes on, as the person answered it;
-  - when a node check finds a login there that was stored since and hasn't
-    expired;
-  - once the person has dealt with the run that ended (cancelled, restarted
-    or taken over): when a check made after its end finds a login, or can't
-    look at that one (an account's, a sandbox's);
-  - for a login the check found expired: when a check finds another.
+  (`sign_in`, §5.3), never the screen, and its item names the worker and
+  says that the agent must be signed in there: `agent_blocked` while the
+  agent stands there, also when it only rests, before the stop grace runs
+  out; `agent_stopped` once the run ended there.
+  While a login is known to be out on a worker, **no new run that would use
+  it starts there**: a ticket waits, and so do a review, a rework run and a
+  hand-off; a planning run or a chat is refused (`node_unavailable`). Other
+  agents, an account with a login of its own (`env`, §7.11) and the omac
+  sandbox aren't held back by the worker's own login, nor it by theirs; the
+  router doesn't go to another account for it. A login is known to be out
+  by either of:
+  - **a run** that stands, or ended, at the sign-in screen, only while its
+    own item is open, which then says why tickets wait, and only until
+    something since shows that the login works: a later run with it that got
+    to work (it submitted, stopped for another reason, or has been at work for
+    2 min after its start), or a node check that finds a login stored since that hasn't
+    expired. The person's answer (the agent goes on, or the run is
+    cancelled, restarted or taken over) closes the item;
+  - **the node check** (§4.7), when its last result is that the login has
+    expired. Unless such a run's item says so, each waiting ticket has a
+    notice of its own (§7.3). A check from before such a run's stop isn't
+    reused (§4.3). A login that is only not found is a guess and
+    holds nothing by itself.
 
   The person's **restart** is an answer too: it starts whatever a run saw,
   and is refused (`agent_signed_out`) only when a new check still finds the
@@ -5491,7 +5498,7 @@ cause is resolved:
 | `human_review` | A ticket in a `review` state whose `on_enter` has `notify` (D32) | The ticket stays in that state, unless an `integration_failed`, `pr_closed` or `pr_blocked` item explains it |
 | `review_exhausted` | The same, when the latest review rejected and no rounds are left | The ticket stays in that state |
 | `triage` | A ticket in any other state whose `on_enter` has `notify` (D32), or that waits for the person to accept an outsider's text (`from_outside`, §14.7), in any state that isn't `done` or `cancelled` | The ticket stays in that state, or waits |
-| `agent_blocked` | A run in state `blocked`, also a planning run | The run is blocked |
+| `agent_blocked` | A run in state `blocked`, also a planning run, or one whose agent rests at its sign-in screen (§7.8) | The run is blocked, or its agent stands there |
 | `agent_stopped` | A `stopped` or `failed` run, unless it recorded a `limit` (§7.11): its hand-off, or the `accounts_exhausted` item while that waits, stands for it, until that hand-off is refused (`handoff_refused`, §7.12) or, for an implementation run, while the ticket is `agent: never`; never a chat run, whose chat shows how it ended (§9.3) | It is the ticket's latest run and the ticket is in an `active` or `review` state, so restarting, taking over or cancelling resolves it (§7.8); for a planning run, no later planning run of the project has started, so restarting or cancelling resolves it |
 | `due` | A ticket within `due_warning` of `due`; a date alone starts at midnight in the host's time zone (D39) | The ticket isn't done or cancelled; a ticket in a state the workflow doesn't have counts as not done (D38) |
 | `draft` | A draft (§9.1) | It is accepted or discarded |

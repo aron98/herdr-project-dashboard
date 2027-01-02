@@ -86,13 +86,13 @@ export function planRework(
     if (replaced.some((r) => r.terminal === null)) continue;
     const implementation = latestImplementationRun(runs.filter((r) => r.ticket === ticket.key));
     const ids = new Set(replaced.map((r) => r.id));
-    const node = runNode(store, project, ticket, options, "implement", ids);
+    const profile = implementation?.profile ?? dispatchProfile(project.workflow, ticket.status);
+    const node = runNode(store, project, ticket, options, "implement", profile, ids);
     if (!node) continue;
     // Its node can take it: only now the person is asked for its sets (§7.12).
     if (signOffWait(store, project, ticket) !== undefined) continue;
     if (capacityFor(store, topology, project, "implement", undefined, ids) !== true) continue;
     if (capacityFor(store, topology, project, "implement", node.name, ids) !== true) continue;
-    const profile = implementation?.profile ?? dispatchProfile(project.workflow, ticket.status);
     if (waitsForAccount(store, project, ticket, "implement", profile, options)) continue;
     if (waitsForSignIn(store, project, ticket, "implement", profile, node, options)) continue;
     const ended = implementation?.state === "stopped" || implementation?.state === "failed";

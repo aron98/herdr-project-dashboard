@@ -67,7 +67,7 @@ import {
   worktreeNodeLacks,
 } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
-import { signedOutFor } from "./sign-in.ts";
+import { type SignedOut, signedOutFor } from "./sign-in.ts";
 import {
   checkSandbox,
   deliver,
@@ -135,6 +135,26 @@ export function waitsForAccount(
   return noteUnroutable(options, project.slug, ticket, kind, refused) !== undefined;
 }
 
+/** Whether the agent of a ticket's run is signed out on `node` (§7.8). */
+function ticketRunSignedOut(
+  store: Store,
+  project: Project,
+  ticket: Ticket,
+  kind: RunKind,
+  profile: string,
+  node: string,
+  options: ReviewPlanOptions,
+): SignedOut | undefined {
+  return signedOutFor({ ...options, store }, project, {
+    kind,
+    ticket,
+    profile,
+    node,
+    now: options.now ?? new Date(),
+    marks: options.accountMarks,
+  });
+}
+
 /**
  * Whether a ticket's run of `kind` would stop at its agent's sign-in screen
  * on `node` (§7.8), so it waits; `options.waiting` gets the reason, unless a
@@ -149,14 +169,7 @@ export function waitsForSignIn(
   node: NodeSpec,
   options: ReviewPlanOptions,
 ): boolean {
-  const out = signedOutFor({ ...options, store }, project, {
-    kind,
-    ticket,
-    profile,
-    node: node.name,
-    now: options.now ?? new Date(),
-    marks: options.accountMarks,
-  });
+  const out = ticketRunSignedOut(store, project, ticket, kind, profile, node.name, options);
   if (out === undefined) return false;
   if (!out.shown) options.waiting?.push({ ticket, reason: out.reason });
   return true;
@@ -178,7 +191,7 @@ export function reviewNode(store: Store, project: Project, ticket: Ticket): stri
  * The node a ticket's review or rework run goes to, when it can take the run
  * now: where its worktree is (its latest implementation run's node), which
  * must have what the ticket's runs need (§7.3); without a worktree, the node
- * chosen as for an implementation run. A reachable, ready worker; a ticket
+ * chosen as for an implementation run, for a run with `profile`. A reachable, ready worker; a ticket
  * that waits for a missing capability goes to `options.waiting`.
  */
 export function runNode(
@@ -187,6 +200,7 @@ export function runNode(
   ticket: Ticket,
   options: ReviewPlanOptions,
   kind: RunKind,
+  profile: string,
   replaced: ReadonlySet<string>,
 ): NodeSpec | undefined {
   const { topology, reachability } = options;
@@ -201,7 +215,9 @@ export function runNode(
     node = worktree;
   } else {
     const placement = placeTicket(topology, store, project, ticket, reachability, {
-      hasRoom: (n) => capacityFor(store, topology, project, kind, n, replaced) === true,
+      hasRoom: (n) =>
+        capacityFor(store, topology, project, kind, n, replaced) === true &&
+        ticketRunSignedOut(store, project, ticket, kind, profile, n, options) === undefined,
     });
     if (!placement.ok) {
       if (!placement.unchecked && isCapabilityReason(placement.reason)) {
@@ -310,7 +326,7 @@ export function planReview(
     // ({@link settleReviews}), not for another review.
     if (reviewedSince(reviews, ticket.key, since)) continue;
     const replaced = resting(ticket.key);
-    const node = runNode(store, project, ticket, options, "review", replaced);
+    const node = runNode(store, project, ticket, options, "review", needed.profile, replaced);
     if (!node) continue;
     if (capacityFor(store, topology, project, "review", undefined, replaced) !== true) continue;
     if (capacityFor(store, topology, project, "review", node.name, replaced) !== true) continue;

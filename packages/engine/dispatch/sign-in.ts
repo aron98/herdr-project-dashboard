@@ -6,6 +6,7 @@
  */
 import {
   accountPool,
+  deriveInbox,
   isRunInProgress,
   LIMIT_READ_LINES,
   type Project,
@@ -22,6 +23,7 @@ import type { NodesResponse, NodeView } from "../nodes/service.ts";
 import type { Topology } from "../nodes/topology.ts";
 import type { NodeRuntime, TerminalAddress } from "../runtime/types.ts";
 import type { Store } from "../store/store.ts";
+import { inboxInput } from "../views/inbox.ts";
 import { type RouteRunRequest, routeRun } from "./accounts.ts";
 
 /** One login of an agent on a node: the node's own, an account's (§7.11) or a sandbox's (§7.9). */
@@ -126,62 +128,97 @@ function checked(view: NodeLogins | undefined, login: AgentLogin) {
   return view?.logins?.find((l) => l.agent === login.agent);
 }
 
-/** Whether the person has dealt with an ended run: cancelled, restarted or taken over (§7.8). */
-function dealtWith(store: Store, run: Run): boolean {
-  if (run.state === "cancelled" || run.kind === "chat") return true;
-  const started = Date.parse(run.started_at);
-  const later = store
-    .runs()
-    .some(
-      (r) =>
-        r.id !== run.id &&
-        r.project === run.project &&
-        r.ticket === run.ticket &&
-        r.kind === run.kind &&
-        Date.parse(r.started_at) > started,
-    );
-  if (later || run.ticket === null) return later;
-  const project = store.project(run.project);
-  const status = store.ticket(run.project, run.ticket)?.status;
-  const category = project?.workflow.states.find((s) => s.id === status)?.category;
-  return category !== "active" && category !== "review";
+/**
+ * Whether something since the run's stop shows that its login works: a check
+ * that finds one stored since, or a later run with it that got to work.
+ */
+function worksSince(
+  store: Store,
+  topology: Topology,
+  run: Run,
+  view: NodeLogins | undefined,
+  now: Date,
+): boolean {
+  const signIn = run.sign_in as RunSignIn;
+  const since = Date.parse(signIn.at);
+  const login = checked(view, signIn);
+  const usable = login?.state === "valid" || login?.state === "unknown";
+  if (usable && login.changed_at !== undefined && Date.parse(login.changed_at) > since) return true;
+  const node = nodeName(topology, run.node);
+  return store.runs().some((r) => {
+    if (Date.parse(r.started_at) <= since || !gotToWork(r, now)) return false;
+    if (nodeName(topology, r.node) !== node) return false;
+    const profile = resolveProfile(r.profile, store.global, store.project(r.project));
+    const used = profile && agentLogin(store, profile, r.account);
+    return used !== undefined && sameLogin(used, signIn);
+  });
 }
 
 /**
- * Whether a run that saw the sign-in screen still says that its login
- * doesn't work. It stops to once a check finds a login stored since; or,
- * when the person has dealt with the ended run, a check made after its end
- * that finds no missing or expired one.
+ * How long after its start a run that works, and hasn't come to its sign-in
+ * screen, counts as one whose login works: it is `working` as soon as its
+ * agent is launched, and a refused login shows at the first request.
  */
-function stillOut(store: Store, run: Run, view: NodeLogins | undefined): boolean {
-  const signIn = run.sign_in as RunSignIn;
-  const login = checked(view, signIn);
-  const gone = login?.state === "expired" || login?.state === "none";
-  if (gone) return true;
-  if (login?.changed_at != null && Date.parse(login.changed_at) > Date.parse(signIn.at)) {
-    return false;
-  }
-  if (isRunInProgress(run) || !dealtWith(store, run)) return true;
-  const at = view?.readiness_at;
-  return at === undefined || Date.parse(at) <= Date.parse(run.ended_at ?? run.started_at);
+export const GOT_TO_WORK_MS = 2 * 60_000;
+
+/** Whether a run's agent worked with its login; a blocked one may still be at a question before that. */
+function gotToWork(run: Run, now: Date): boolean {
+  if (run.sign_in !== undefined) return false;
+  return (
+    run.submitted_at !== undefined ||
+    (run.state === "working" && now.getTime() - Date.parse(run.started_at) >= GOT_TO_WORK_MS) ||
+    run.state === "submitted" ||
+    run.state === "stopped"
+  );
 }
 
-/** The runs on a node whose agent stood at its sign-in screen and whose login isn't known to work again. */
+/**
+ * The runs that hold a login on a node back (§7.8): their agent stands, or
+ * ended, at its sign-in screen, their own inbox item is open and says so,
+ * and nothing since shows that the login works. So no ticket waits for one
+ * without the inbox saying why.
+ */
 export function signedOutRuns(
   store: Store,
   topology: Topology,
   node: string,
   view: NodeLogins | undefined,
+  now: Date,
 ): Run[] {
-  return store
+  const runs = store
     .runs()
     .filter(
       (r) =>
         r.sign_in !== undefined &&
-        store.project(r.project) !== undefined &&
         nodeName(topology, r.node) === node &&
-        stillOut(store, r, view),
+        !worksSince(store, topology, r, view, now),
     );
+  if (runs.length === 0) return [];
+  const said = new Map(deriveInbox(inboxInput(store, now)).map((item) => [item.run, item.reason]));
+  return runs.filter((r) => said.get(r.id) === signInReason(r.sign_in as RunSignIn, r.node));
+}
+
+/**
+ * Whether the next node check must look at a node again, however recent the
+ * last one (§4.3): a run holds a login there, or came to its sign-in screen
+ * since, so what the last check said of it is out of date.
+ */
+export function signInCheckDue(
+  store: Store,
+  topology: Topology,
+  last: NodeLogins,
+  now: Date,
+): boolean {
+  const at = Date.parse(last.readiness_at ?? "");
+  const since = store
+    .runs()
+    .some(
+      (r) =>
+        r.sign_in !== undefined &&
+        nodeName(topology, r.node) === last.node &&
+        Date.parse(r.sign_in.at) >= at,
+    );
+  return since || signedOutRuns(store, topology, last.node, last, now).length > 0;
 }
 
 function nodeName(topology: Topology, name: string): string {
@@ -205,12 +242,13 @@ export function signedOut(
   reachability: NodesResponse | undefined,
   node: string,
   login: AgentLogin,
+  now: Date,
   options: { bySeen?: boolean } = {},
 ): SignedOut | undefined {
   const view = reachability?.nodes.find((n) => n.node === node);
   const shown =
     options.bySeen !== false &&
-    signedOutRuns(store, topology, node, view).some((r) =>
+    signedOutRuns(store, topology, node, view, now).some((r) =>
       sameLogin(r.sign_in as RunSignIn, login),
     );
   if (!shown && checked(view, login)?.state !== "expired") return undefined;
@@ -242,7 +280,7 @@ export function signedOutFor(
   if (routing.pooled && !routing.ok) return undefined;
   const login = agentLogin(store, profile, routing.pooled ? routing.routed.account : undefined);
   if (login === undefined) return undefined;
-  return signedOut(store, topology, reachability, request.node, login, by);
+  return signedOut(store, topology, reachability, request.node, login, request.now, by);
 }
 
 /**

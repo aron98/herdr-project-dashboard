@@ -611,7 +611,16 @@ export async function resolveNodeNotices(
     const ticket = p && n.ticket !== null ? store.ticket(n.project, n.ticket) : undefined;
     if (!p || !ticket) return true;
     if (isSignedOutReason(n.reason)) {
-      return stillSignedOut(n.reason as string, topology, reachability);
+      // A run of its started since, on a worker where its agent is signed in: it no longer waits.
+      const started = store
+        .runs()
+        .some(
+          (r) =>
+            r.project === n.project &&
+            r.ticket === n.ticket &&
+            Date.parse(r.started_at) > Date.parse(n.since),
+        );
+      return !started && stillSignedOut(n.reason as string, topology, reachability);
     }
     const now = waitReason(store, topology, p, ticket, reachability);
     // A notice whose reason no longer holds goes; the next pass raises the right one.

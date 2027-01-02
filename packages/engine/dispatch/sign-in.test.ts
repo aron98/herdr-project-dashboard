@@ -16,12 +16,13 @@ import { removeDir, tempDir } from "../store/test-support.test-helpers.ts";
 import { inboxItems } from "../views/inbox.ts";
 import { cancelRun } from "./actions.ts";
 import { Dispatcher } from "./dispatcher.ts";
-import { checkSignIn, signedOutRuns } from "./sign-in.ts";
+import { checkSignIn, signInCheckDue } from "./sign-in.ts";
 import { RunTracker } from "./tracker.ts";
 
 const topology = Topology.fromConfig({});
 const START = Date.parse("2026-12-20T12:00:00Z");
 const REASON = "claude on self is signed out: sign in there (run claude, then /login)";
+const NOTICE = "agent signed out: claude on self";
 const RULE = "─".repeat(40);
 const SIGN_IN = `❯ Do it.\n\n∷ Login expired · Sign in again to continue\n\n${RULE}\n  Login\n\n  Your login expired. Sign in again to continue.\n\n  Select login method:\n\n  ❯ 1. Claude account\n\n  esc to cancel\n`;
 const TIME_LIMIT = `❯ Do it.\n\n∷ Login reached its time limit · Please run /login\n\n${RULE}\n❯ \n${RULE}\n`;
@@ -86,7 +87,7 @@ async function open(keys: string[], global: GlobalConfig = {}): Promise<void> {
   runtime = new FakeRuntime({ topology }).onExec(answers);
   nodes = new NodesService(topology, runtime, {
     now,
-    lookAgain: (node, last) => signedOutRuns(store, topology, node, { node, ...last }).length > 0,
+    lookAgain: (node, last) => signInCheckDue(store, topology, { node, ...last }, now()),
   });
   dispatcher = new Dispatcher({
     store,
@@ -193,15 +194,81 @@ describe("a run at its agent's sign-in screen", () => {
     expect(await pass()).toEqual(["DASH-2"]);
   });
 
-  test("cancelled, it holds the worker until the next check finds a login", async () => {
+  test("cancelled, it holds nothing any more: the check decides, and a waiting ticket says why", async () => {
     await open(["DASH-1"]);
     const run = await stopsAt(SIGN_IN, "blocked");
     await cancelRun({ store, runtime, now }, run);
-    expect((await dispatcher.pass()).length).toBe(0);
-    login = { state: "none" };
+    login = { state: "expired" };
     expect(await pass()).toEqual([]);
+    expect(items()).toContainEqual(["agent_stopped", "DASH-2", NOTICE]);
     login = { state: "unknown" };
     expect(await pass()).toContain("DASH-2");
+    expect(items()).toEqual([]);
+  });
+
+  test("a login that expires again long after is reported again", async () => {
+    await open(["DASH-1"]);
+    const run = await stopsAt(SIGN_IN, "blocked");
+    await cancelRun({ store, runtime, now }, run);
+    await store.updateTicket("dash", "DASH-1", (t) => ({ ...t, status: "done" }), "human");
+    login = { state: "valid", changed_at: at(130_000) };
+    expect(await pass()).toEqual(["DASH-2"]);
+    clock += 30 * 24 * 3_600_000;
+    await addTicket("DASH-3");
+    login = { state: "expired", changed_at: at(130_000) };
+    expect(await pass()).toEqual([]);
+    expect(items()).toEqual([["agent_stopped", "DASH-3", NOTICE]]);
+  });
+
+  test("restarted, it frees the worker, though the check finds no login", async () => {
+    graceMs = 20;
+    login = { state: "none" };
+    await open(["DASH-1"]);
+    await stopsAt(TIME_LIMIT, "idle");
+    await Bun.sleep(60);
+    await settle();
+    expect(await pass()).toEqual([]);
+    expect((await dispatcher.restart(runOf("DASH-1"))).started).toBe(true);
+    agent("DASH-1").status("working");
+    await settle();
+    clock += 3_600_000;
+    expect(await pass()).toEqual(["DASH-2"]);
+  });
+
+  test("a later run with its login that works frees the worker, while its item is open", async () => {
+    login = { state: "none" };
+    await open(["DASH-1", "DASH-2"]);
+    expect(await pass()).toEqual(["DASH-1", "DASH-2"]);
+    for (const key of ["DASH-1", "DASH-2"]) agent(key).print(SIGN_IN).status("blocked");
+    await settle();
+    await addTicket("DASH-3");
+    expect(await pass()).toEqual([]);
+    expect((await dispatcher.restart(runOf("DASH-1"))).started).toBe(true);
+    // Not yet: it may stop at the same screen.
+    agent("DASH-1").status("working");
+    await settle();
+    expect(await pass()).toEqual([]);
+    clock += 120_000;
+    expect(items()).toEqual([["agent_blocked", "DASH-2", REASON]]);
+    expect(await pass()).toEqual(["DASH-3"]);
+  });
+
+  test("one whose terminal ended there says so too", async () => {
+    await open(["DASH-1"]);
+    await stopsAt(SIGN_IN, "blocked");
+    agent("DASH-1").exit(1);
+    await settle();
+    expect(runOf("DASH-1").state).toBe("failed");
+    expect(items()).toEqual([["agent_stopped", "DASH-1", REASON]]);
+    expect(await pass()).toEqual([]);
+  });
+
+  test("resting there, its item is open before the stop grace is over", async () => {
+    await open(["DASH-1"]);
+    await stopsAt(TIME_LIMIT, "idle");
+    expect(runOf("DASH-1").state).toBe("working");
+    expect(items()).toEqual([["agent_blocked", "DASH-1", REASON]]);
+    expect(await pass()).toEqual([]);
   });
 
   test("an agent that rests at its refusal stops, and its item says why; it goes on holding", async () => {
@@ -223,8 +290,6 @@ describe("a run at its agent's sign-in screen", () => {
 });
 
 describe("a login the node check found expired", () => {
-  const NOTICE = "agent signed out: claude on self";
-
   test("holds new runs, says so once per ticket, and ends with the next check", async () => {
     await open(["DASH-1"]);
     login = { state: "expired" };

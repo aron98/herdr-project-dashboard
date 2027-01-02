@@ -130,7 +130,7 @@ export interface NodesServiceOptions {
   agentCheck?: AgentCheck;
   /**
    * Whether a ready node must be looked at again at the next check, whatever
-   * its age: a run there stopped at its agent's sign-in screen (§7.8).
+   * its age: a run there stands, or ended, at its agent's sign-in screen (§7.8).
    */
   lookAgain?: (node: string, last: NodeReadiness) => boolean;
   /**

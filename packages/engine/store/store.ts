@@ -1062,7 +1062,7 @@ export class Store {
     })}\n`;
     await appendFile(this.folder.runs, line, { mode: RUNS_FILE_MODE });
     const index = this.runList.findIndex((r) => r.id === run.id);
-    const before = this.runList[index]?.state;
+    const before = this.runList[index];
     if (index === -1) this.runList.push(run);
     else this.runList[index] = run;
     const previous = this.runTokens.get(run.id);
@@ -1076,7 +1076,9 @@ export class Store {
     } else if (run.chat !== undefined) {
       this.changes.record({ kind: "chat", project: run.project, id: run.chat });
       // Its `agent_blocked` item comes or goes (§11).
-      if ((before === "blocked") !== (run.state === "blocked")) {
+      const waits = (r: Run | undefined) =>
+        r?.state === "blocked" || (r?.sign_in !== undefined && isRunInProgress(r));
+      if (waits(before) !== waits(run)) {
         this.changes.record({ kind: "inbox" });
       }
     }

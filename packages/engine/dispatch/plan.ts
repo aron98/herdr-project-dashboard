@@ -28,7 +28,7 @@ import {
 import { preparePlanCheckout } from "./checkout.ts";
 import { capacityFor, placeTicket } from "./placement.ts";
 import { renderTask } from "./prompts.ts";
-import { signedOutFor } from "./sign-in.ts";
+import { type SignedOut, signedOutFor } from "./sign-in.ts";
 import {
   checkSandbox,
   deliver,
@@ -89,16 +89,39 @@ const PROJECT_RUNS = {
   chat: { on: "can't chat on", start: "can't start the chat" },
 } as const;
 
+type ProjectRunOptions = Pick<
+  StartPlanOptions,
+  "store" | "now" | "accountMarks" | "topology" | "reachability"
+>;
+
+/** Whether the agent of a run without a ticket is signed out on `node` (§7.8). */
+function projectRunSignedOut(
+  options: ProjectRunOptions,
+  project: Project,
+  kind: "plan" | "chat",
+  profile: string,
+  node: string,
+): SignedOut | undefined {
+  return signedOutFor(options, project, {
+    kind,
+    ticket: null,
+    profile,
+    node,
+    now: options.now(),
+    marks: options.accountMarks?.(),
+  });
+}
+
 /**
  * Where a run without a ticket goes (§7.3): as a ticket without labels, the
  * project's `default_node`, else the global one, or, when that node lacks
  * what the run needs ({@link planRequirements}), the first worker that has
- * it. The project's and the node's `max_agents` hold for it (§7.4). Throws a
+ * it, one where its agent isn't signed out first (§7.8). The project's and the node's `max_agents` hold for it (§7.4). Throws a
  * {@link PlanError}: `node_unavailable` unless the node is a reachable, ready
  * worker, `at_capacity` when it or the project is full.
  */
 export function placeProjectRun(
-  options: Pick<StartPlanOptions, "store" | "topology" | "reachability">,
+  options: ProjectRunOptions,
   project: Project,
   kind: "plan" | "chat",
   profile: string,
@@ -106,7 +129,9 @@ export function placeProjectRun(
   const { store, topology } = options;
   const placement = placeTicket(topology, store, project, { labels: [] }, options.reachability, {
     requires: planRequirements(store, project, profile),
-    hasRoom: (n) => capacityFor(store, topology, project, kind, n) === true,
+    hasRoom: (n) =>
+      capacityFor(store, topology, project, kind, n) === true &&
+      projectRunSignedOut(options, project, kind, profile, n) === undefined,
   });
   const words = PROJECT_RUNS[kind];
   if (!placement.ok) {
@@ -131,21 +156,14 @@ export function placeProjectRun(
  * `node_unavailable` when its agent is signed out on `node` (§7.8).
  */
 export function routeProjectRun(
-  options: Pick<StartPlanOptions, "store" | "now" | "accountMarks" | "topology" | "reachability">,
+  options: ProjectRunOptions,
   project: Project,
   kind: "plan" | "chat",
   profile: ResolvedProfile | undefined,
   node: string,
 ): AccountRouting | undefined {
   if (profile === undefined) return undefined;
-  const out = signedOutFor(options, project, {
-    kind,
-    ticket: null,
-    profile: profile.name,
-    node,
-    now: options.now(),
-    marks: options.accountMarks?.(),
-  });
+  const out = projectRunSignedOut(options, project, kind, profile.name, node);
   if (out !== undefined) {
     const words = PROJECT_RUNS[kind].start;
     throw new PlanError("node_unavailable", `${words}: ${out.message}`, { node });
