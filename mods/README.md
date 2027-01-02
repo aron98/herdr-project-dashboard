@@ -139,7 +139,8 @@ don't match it, it installs the mods of the engine's release instead
 self-update verifies a release), and when those can't be had it installs
 nothing, saying which side is older and to update the engine
 (`board engine update`) or to install from a checkout of the engine's
-version. The mods themselves send their contract
+version. A release's `board` has no mods of its own, so without `--from` it
+always installs those of the engine's release. The mods themselves send their contract
 (`BOARD_CONTRACT` in `lib/contract.js`) with every request; against an
 engine of another contract the client stops calling it, reads only
 `/v1/health` now and then, and the pulse's Inbox row says what to run.

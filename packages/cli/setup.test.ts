@@ -126,6 +126,8 @@ async function setup(
     /** Answers a script instead of the machine's shell. */
     script?: (input: string) => ExecResult | undefined;
     startTimeoutMs?: number;
+    /** Pretend this board is a compiled binary. */
+    compiled?: boolean;
   } = {},
 ) {
   const out: string[] = [];
@@ -160,6 +162,7 @@ async function setup(
     },
     prompt: async () => prompts.shift(),
     ...(answers.fetch ? { fetch: answers.fetch } : {}),
+    ...(answers.compiled ? { compiled: true } : {}),
   });
   const steps = out.filter((l) => l.startsWith("step: ")).map((l) => l.slice("step: ".length));
   return { code, out: out.join("\n"), asked, steps };
@@ -328,6 +331,25 @@ describe("board setup, the engine on another machine, through tunnels", () => {
     expect(installed.steps).toContain(
       "Asking the engine at http://127.0.0.1:7317 whether it runs…",
     );
+  });
+
+  test("a compiled board without --bin says to give the engine's binary, before the tunnel's steps", async () => {
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"], { compiled: true });
+    expect(t.code).toBe(1);
+    expect(t.out).toContain("give it one with --bin");
+    expect(t.asked).toEqual([]);
+    expect(await readdir(join(home, ".ssh")).catch(() => "none")).toBe("none");
+    expect(await read(join(node, ".ssh", "authorized_keys"))).toBe("");
+  });
+
+  test("a compiled board without --bin still sets up the tunnel to an engine installed already", async () => {
+    await Bun.write(join(node, ".local", "bin", "board-engine"), "");
+    const t = await setup(["--engine", "homelab", "--reach", "tunnel"], {
+      compiled: true,
+      ask: () => false,
+    });
+    expect(t.code).toBe(0);
+    expect(t.asked).toEqual(["Make it (~/.ssh/board-tunnel-engine)?"]);
   });
 
   test("a no makes no key, no ~/.ssh and no login", async () => {

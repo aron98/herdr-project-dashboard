@@ -38,6 +38,7 @@ import {
 import { agentCommands } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError } from "../client.ts";
+import { isCompiled } from "../compiled.ts";
 import type { CliContext, ExecResult } from "../context.ts";
 import { type Asker, askerFor, indent } from "../setup/ask.ts";
 import {
@@ -81,7 +82,7 @@ import {
   shQuote,
   why,
 } from "./engine-install.ts";
-import { BOARD_BIN, nodesSetup, runningCompiled, selfPath } from "./nodes-setup.ts";
+import { BOARD_BIN, nodesSetup, selfPath } from "./nodes-setup.ts";
 
 export const ADD_USAGE = `Usage: board nodes add <name> (--ssh <target> | --tunnel) [--control <host>]
                        [--tunnel-host <host>] [--tunnel-proxy <command>]
@@ -562,7 +563,7 @@ async function installBoard(
     );
     return installed === true;
   }
-  const self = bin ?? ((context.compiled ?? runningCompiled()) ? selfPath(context) : undefined);
+  const self = bin ?? (isCompiled(context) ? selfPath(context) : undefined);
   if (!self) {
     asker.todo.push(
       `put a board binary at ~/${BOARD_BIN} on this machine (bun run build:binaries, then copy dist/board-<platform>)`,

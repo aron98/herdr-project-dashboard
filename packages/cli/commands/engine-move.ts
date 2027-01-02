@@ -84,11 +84,13 @@ kept as it was.
 
 --to    The node, as ssh reaches it (a host, user@host or a Host from
         ~/.ssh/config); it must log in with a key and have git.
---bin   The engine binary for the node's platform; default: compiled from
-        this checkout.
+--bin   The engine binary for the node's platform (from bun run
+        build:binaries or a release); default: compiled from this checkout
+        (a release's board has none, so it needs --bin).
 --bind  Where the engine listens, when the node has no config yet.
 --url   The engine's address from this machine; default: the node config's
-        public_url, else its bind address.
+        public_url, else its bind address; for a loopback one (an SSH
+        tunnel), the address client.toml has for this node.
 --update  The node's update channel, as for board engine install.`;
 
 /** Where the copy waits on the node, from its home folder. */

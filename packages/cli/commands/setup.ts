@@ -47,6 +47,7 @@ import {
 import { expandHome, loadGlobalConfig, resolveBind } from "@herdr-board/engine/main";
 import { parseArgs, positionals, UsageError } from "../args.ts";
 import { CliError, engineToken, loadClientConfig, tokenFile } from "../client.ts";
+import { isCompiled } from "../compiled.ts";
 import type { CliContext } from "../context.ts";
 import { execFor, progressFor } from "../progress.ts";
 import { type Asker, askerFor } from "../setup/ask.ts";
@@ -87,11 +88,13 @@ import {
   restartEngineHere,
 } from "./engine.ts";
 import {
+  BIN,
   CONFIG,
   checkNodeName,
   clientNode,
   engineInstall,
   HEALTH_TIMEOUT_MS,
+  needsBin,
   START_SCRIPT,
   shQuote,
   why,
@@ -902,6 +905,15 @@ async function setUpThere(
     } catch {
       throw new UsageError(`--bind ${bind}: a tunnel forwards to an IPv4 address and port`);
     }
+    if (
+      bin === undefined &&
+      isCompiled(context) &&
+      (await hasNoEngine(host)) &&
+      !(await installedThere(node, url, context))
+    ) {
+      // Said before the tunnel's key and service are made, not after.
+      throw new CliError(needsBin(node));
+    }
     if (!(await clientTunnel(node, host, port, engineAt, asker, context))) {
       // board engine install would point client.toml at a tunnel that isn't there.
       const rest = `once the tunnel is complete, run board setup again: it installs the engine on ${node} (board engine install --on ${node} --bind ${bind} --url ${url}) and writes client.toml`;
@@ -916,6 +928,7 @@ async function setUpThere(
     );
     return 0;
   }
+  if (bin === undefined && isCompiled(context)) throw new CliError(needsBin(node));
   const install = [
     "--on",
     node,
@@ -952,6 +965,14 @@ async function setUpThere(
     },
   );
   return 0;
+}
+
+/** Whether the node has no engine binary yet; a node that can't be asked isn't known to lack it. */
+async function hasNoEngine(host: SshHost): Promise<boolean> {
+  const look = await host.run(`[ -e "$HOME/${BIN}" ] || echo missing\n`, {
+    step: `Looking for board-engine on ${host.name}`,
+  });
+  return look.code === 0 && look.stdout.trim() === "missing";
 }
 
 /**
